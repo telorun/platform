@@ -1,0 +1,29 @@
+# Runtime artifacts
+tmp/
+*.db
+.data
+# The authoring agent writes into a working-directory-relative ./workspace.
+/workspace/
+
+# Common
+.DS_Store
+Thumbs.db
+.telo-debug/
+.telo/
+.telo.debug.jsonl
+.telo.startup-profile.json
+.cache
+.env.local
+/.env
+.playwright-mcp
+
+# AI agents
+.claude/*.lock
+.claude/loops
+
+# NodeJS
+node_modules/
+dist
+
+# Rust
+target/

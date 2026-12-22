@@ -1,0 +1,25 @@
+# Nothing under telo/ is a member: it installs itself (the root `preinstall`) with
+# its own lockfile, and its packages are reached by `link:`.
+packages:
+  - apps/studio
+
+overrides:
+  # One esbuild: the version telo's kernel and module builds are held to.
+  esbuild: ^0.25.12
+  # monaco-editor pins dompurify 3.2.7 exactly; 3.5.x carries the sanitizer fixes
+  # within the same major.
+  dompurify: ^3.5.0
+  # An optional @types/node peer would otherwise resolve to 26.x.
+  "@types/node@>=26": ^24.12.0
+  # telo's packages pin yaml 2.8.3 exactly and hand yaml nodes to Studio; a second
+  # yaml in the tree breaks their types.
+  "yaml@^2.8.3": 2.8.3
+  # The React packages stay on the releases telo's UI modules are proven against.
+  lucide-react: 1.8.0
+  radix-ui: 1.4.3
+
+onlyBuiltDependencies: [bun, esbuild]
+# A version is installable only once it is three days old, inside which a
+# compromised release is usually pulled. Telo's own packages are exempt.
+minimumReleaseAge: 4320
+minimumReleaseAgeExclude: ["@telorun/*"]

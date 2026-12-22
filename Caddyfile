@@ -1,0 +1,21 @@
+# The studio dev server, told which control plane it belongs to (its /config.json).
+http://studio.telo.localhost:{$PROXY_PORT:8070} {
+	handle /config.json {
+		header Content-Type application/json
+		respond `{"controlPlaneUrl":"http://cp.telo.localhost:{$PROXY_PORT:8070}","accountsUrl":null}`
+	}
+	handle {
+		reverse_proxy studio:5173
+	}
+}
+
+# The control plane, which also serves its own built Studio at /. It listens on the port its address names.
+http://cp.telo.localhost:{$PROXY_PORT:8070} {
+	reverse_proxy control-plane:{$PROXY_PORT:8070}
+}
+
+# Editor sessions and applications: <label>.apps.telo.localhost, led by the agent's listener at the
+# gateway of the compose network (docker-compose.yml). Host is kept.
+http://*.apps.telo.localhost:{$PROXY_PORT:8070} {
+	reverse_proxy 10.214.0.1:8071
+}

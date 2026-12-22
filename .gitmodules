@@ -1,0 +1,3 @@
+[submodule "telo"]
+	path = telo
+	url = https://github.com/telorun/telo.git

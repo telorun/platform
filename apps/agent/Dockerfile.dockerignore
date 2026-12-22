@@ -1,0 +1,59 @@
+# Read instead of the root's .dockerignore: this image builds from the repository root
+# (`docker build -f apps/agent/Dockerfile .`) and needs only what is admitted below. Everything else in the
+# context is part of the image's release payload, so an unrelated file here would plan the image again.
+*
+# The licence the image carries at /LICENSE.
+!apps/agent/LICENSE
+!apps/agent/Cargo.toml
+!apps/agent/build.rs
+!apps/agent/src
+!apps/agent/config-schema.json
+!apps/agent/upstream-releases.json
+!apps/agent/upstream-archives.json
+!apps/control-plane/Cargo.toml
+!apps/control-plane/src/lib.rs
+!apps/control-plane/src/main.rs
+# The session router the agent embeds, built whole by its own script.
+!apps/router/Cargo.toml
+!apps/router/src
+!apps/router/scripts/build.sh
+# Other members' manifests, target roots and declared tests: cargo reads them.
+!apps/studio-server/Cargo.toml
+!apps/studio-server/src/lib.rs
+!apps/studio-server/src/main.rs
+!apps/agent/tests/router_stdio.rs
+!apps/agent/tests/host_sessions.rs
+!apps/agent/tests/host_preparation.rs
+!apps/studio-server/tests/stack.rs
+!packages/process-containment/tests/containment.rs
+# The workspace's manifest and lockfile. What is under `telo/` is Telo's, read from the submodule.
+!Cargo.toml
+!Cargo.lock
+# The crates the program is built from, whole, and what they embed.
+!packages/sessions/Cargo.toml
+!packages/sessions/src
+!packages/process-containment/Cargo.toml
+!packages/process-containment/src
+!packages/agent-protocol/Cargo.toml
+!packages/agent-protocol/src
+!packages/agent-protocol/conformance/hpke.json
+!telo/packages/deploy-protocol/rust/Cargo.toml
+!telo/packages/deploy-protocol/rust/src
+!telo/packages/deploy-protocol/conformance/requests.json
+!telo/packages/application-archive/rust/Cargo.toml
+!telo/packages/application-archive/rust/src
+!telo/packages/http-transport/Cargo.toml
+!telo/packages/http-transport/src
+!telo/packages/oci-client/rust/Cargo.toml
+!telo/packages/oci-client/rust/src
+!telo/packages/release-signature/rust/Cargo.toml
+!telo/packages/release-signature/rust/src
+!telo/packages/release-signature/rust/build.rs
+!telo/packages/release-signature/release-roots.json
+!telo/packages/release-signature/release-keys.dsse.json
+# The test roots, embedded only by a build with the cargo feature test-roots.
+!telo/packages/release-signature/test-roots.json
+!telo/packages/release-signature/test-release-keys.dsse.json
+!telo/packages/secret-seed/rust/Cargo.toml
+!telo/packages/secret-seed/rust/src
+**/target

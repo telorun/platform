@@ -1124,7 +1124,7 @@ context holds the Telo half of the prompt only once `pnpm install` (or
 `node scripts/stage-authoring-primer.mjs`) has staged it:
 
 ```bash
-docker build -t telorun/authoring-agent apps/authoring-agent
+docker build -f apps/authoring-agent/Dockerfile -t telorun/authoring-agent .
 ```
 
 The control plane offers it as every editor session's co-resident agent, from the
@@ -1142,9 +1142,9 @@ against the live hub. It imports the standard library by published ref. `Mcp` an
 `HttpClient` (the chat library), and the same names in every test that imports the
 chat library, all name one version, since a module loaded at two versions is two
 identities for one kind. The live case skips itself when `ANTHROPIC_API_KEY` is
-unset. CI runs it as the `Authoring Agent E2E` workflow on every pull request
-touching the agent or the checkout's `telo` (never a fork's, which holds no
-API key), and it can be started by hand against any branch.
+unset. CI runs it as the `Linux: authoring agent end to end` job of `.github/workflows/test.yaml`
+on every pull request (never a fork's, which holds no API key) and every push to `main`,
+and it can be started by hand against any branch.
 
 The offline cases run whole turns against `chat/tests/__fixtures__/provider-stub`,
 a local stand-in for Anthropic's Messages endpoint reached through `MODEL_ENDPOINT`: it replies, calls one tool, refuses, or holds a reply until a test calls its `POST /release` (an aborted turn's request ends with the abort) depending on the message, and keeps every request it was sent for a test to read.

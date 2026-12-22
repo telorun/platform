@@ -9,6 +9,9 @@ ARG TELO_NODE_VERSION=latest
 # agent's own state directory (its SQLite DB and journal) — that per-instance
 # isolation is what makes it multi-user.
 #
+# Build context: the repository root (`docker build -f apps/authoring-agent/Dockerfile .`), after
+# `node scripts/stage-authoring-primer.mjs`.
+#
 # Runtime: inject ANTHROPIC_API_KEY (BUDGET_LIMIT optional), listen on $PORT
 # (default 8080).
 
@@ -16,7 +19,7 @@ FROM telorun/node:${TELO_NODE_VERSION}-slim as build
 
 WORKDIR /build
 
-COPY --chown=node:node . ./telo-authoring-agent
+COPY --chown=node:node apps/authoring-agent ./telo-authoring-agent
 
 # Pre-fetch every controller declared in the manifest graph so boot does
 # no network I/O. Cache is baked under telo-authoring-agent/.telo.
@@ -47,5 +50,7 @@ ENV TELO_HOST_STATE_DIR=/var/lib/telo-agent
 
 ENV PORT=8080
 EXPOSE 8080
+
+LABEL org.opencontainers.image.source="https://github.com/telorun/platform"
 
 CMD ["telo", "telo.yaml"]

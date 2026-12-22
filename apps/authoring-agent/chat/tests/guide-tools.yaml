@@ -4,7 +4,7 @@ metadata:
   version: 1.0.0
   description: |
     The system prompt the agent's model receives is
-    `docs/authoring-primer.md` and `chat/primer.md` joined by a newline.
+    `telo/docs/authoring-primer.md` and `chat/primer.md` joined by a newline.
     The hub's guide tools reach the agent, offline against the provider stub
     and the local hub stand-in, which offers one guide tool, `guide_build_ui`.
     The agent's model is offered it with the hub's description and parameters
@@ -43,7 +43,7 @@ variables:
     env: CHAT_TEST_GUIDE_TOOLS_TELO_PRIMER
     type: string
     x-telo-type: Telo.HostPath
-    default: docs/authoring-primer.md
+    default: telo/docs/authoring-primer.md
   agentPrimer:
     env: CHAT_TEST_GUIDE_TOOLS_AGENT_PRIMER
     type: string

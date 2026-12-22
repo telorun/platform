@@ -4,9 +4,25 @@ on:
   pull_request:
   push:
     branches: [main]
+  # The nightly run against Telo's `main` (telo-main.yml) reuses every job.
+  workflow_call:
+    inputs:
+      telo-ref:
+        description: A branch of telorun/telo to move telo/ to for this run; empty keeps the pin.
+        type: string
+        default: ""
+    secrets:
+      ANTHROPIC_API_KEY:
+        required: false
 
 permissions:
   contents: read
+
+# A new push to a pull request cancels its superseded run. Every other run is its own
+# group: GitHub cancels a pending run in a shared group whatever `cancel-in-progress` says.
+concurrency:
+  group: test-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   telo-pin:
@@ -18,3 +34,485 @@ jobs:
           persist-credentials: false
 
       - run: node scripts/check-telo-pin.mjs
+
+  checks:
+    name: Static checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Move telo/ to the requested ref
+        uses: $/.github/actions/move-telo
+        with:
+          ref: ${{ inputs.telo-ref }}
+
+      # The root `preinstall` installs and builds telo/ first.
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Every directory under apps/ and packages/ carries the root license's text, and so
+      # does every package and crate that points at it.
+      - name: Check the licenses
+        run: pnpm run check:licenses
+
+      # The programs are static executables whose only C is listed, with one crypto library.
+      - name: Check the programs' native dependencies
+        run: pnpm run check:native-dependencies
+
+      # The charts in every configuration, as strictly as Flux's post-render reads them.
+      - name: Render the charts' configurations
+        run: node scripts/chart-e2e.mjs render
+
+      # The scripts' own tests.
+      - name: Test the scripts
+        run: node --test scripts/tests/*.test.mjs
+
+      # The authoring agent's Application and its tests, as the image runs them. The
+      # `__fixtures__` manifests are not checked alone: one is a deliberate refusal, and each
+      # runs through the test that imports it.
+      - name: Check the authoring agent's manifests
+        run: pnpm run telo check apps/authoring-agent/telo.yaml apps/authoring-agent/test-suite-e2e.yaml apps/authoring-agent/chat/tests/*.yaml
+
+  # Decides which jobs the diff reaches: only Studio's desktop shell is narrowed, as every
+  # other job takes its inputs from far and wide. A push, or a diff that cannot be read, runs it.
+  changes:
+    name: Select the shell job
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      shell: ${{ steps.shell.outputs.shell }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Read whether the diff reaches the shell
+        id: shell
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then
+            echo "shell=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --name-only "$BASE"...HEAD -- apps/studio/src-tauri .github/workflows/test.yaml)
+          if [ -n "$changed" ]; then
+            echo "shell=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "shell=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  studio:
+    name: "Linux: Studio unit tests"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Move telo/ to the requested ref
+        uses: $/.github/actions/move-telo
+        with:
+          ref: ${{ inputs.telo-ref }}
+
+      # The root `preinstall` installs and builds telo/ first.
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The type-check and the web build.
+      - name: Build Studio
+        run: pnpm --filter @telorun/studio run build
+
+      - name: Run Studio's unit tests
+        run: pnpm --filter @telorun/studio run test
+
+  # The authoring agent's own tests, on the pinned CLI and with no model key: the cases that
+  # drive a live model skip themselves, so a fork's pull request runs the rest.
+  authoring-agent:
+    name: "Linux: authoring agent tests"
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Move telo/ to the requested ref
+        uses: $/.github/actions/move-telo
+        with:
+          ref: ${{ inputs.telo-ref }}
+
+      # The root `preinstall` installs and builds telo/ first.
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run the authoring agent's tests
+        run: |
+          # Not `pnpm exec`: it puts a RELATIVE `./node_modules/.bin` first on PATH, and Bun's
+          # spawn stops at it with ENOENT for a child whose working directory differs.
+          export PATH="$PWD/node_modules/.bin:$PATH"
+          bun ./telo/cli/nodejs/bin/telo.ts ./apps/authoring-agent/test-suite-e2e.yaml
+
+  # The agent drives a real model against the live hub and registry. A fork's pull request
+  # holds no API key, so the job is skipped there rather than run with every live case skipping.
+  authoring-agent-e2e:
+    name: "Linux: authoring agent end to end"
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      KEY_HELD: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+    steps:
+      # No key, no run: a repository without the secret still passes its checks.
+      - name: Is the model key held
+        if: env.KEY_HELD != 'true'
+        run: echo "::notice::ANTHROPIC_API_KEY is not set; the keyed end-to-end suite is skipped."
+
+      - name: Checkout code
+        if: env.KEY_HELD == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Setup pnpm
+        if: env.KEY_HELD == 'true'
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node.js
+        if: env.KEY_HELD == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Move telo/ to the requested ref
+        if: env.KEY_HELD == 'true'
+        uses: $/.github/actions/move-telo
+        with:
+          ref: ${{ inputs.telo-ref }}
+
+      # The root `preinstall` installs and builds telo/ first.
+      - name: Install dependencies
+        if: env.KEY_HELD == 'true'
+        run: pnpm install --frozen-lockfile
+
+      - name: Run the authoring agent's end-to-end suite
+        if: env.KEY_HELD == 'true'
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p e2e-logs
+          export PATH="$PWD/node_modules/.bin:$PATH"
+          bun ./telo/cli/nodejs/bin/telo.ts --debug ./apps/authoring-agent/test-suite-e2e.yaml 2>&1 | tee e2e-logs/authoring-agent.log
+
+      # `workspace/` holds what the agent built in each test, so a failed run shows the files it could not get green.
+      - name: Upload logs on failure
+        if: failure() && env.KEY_HELD == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e2e-authoring-agent-logs
+          retention-days: 14
+          if-no-files-found: ignore
+          include-hidden-files: true
+          path: |
+            e2e-logs/
+            apps/authoring-agent/.telo.debug.jsonl
+            workspace/
+
+  rust:
+    name: "Linux: Rust tests"
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      # The control plane's tests run on both of its databases.
+      postgres:
+        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        env:
+          POSTGRES_PASSWORD: control-plane
+        ports:
+          - 127.0.0.1::5432
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 30
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Move telo/ to the requested ref
+        uses: $/.github/actions/move-telo
+        with:
+          ref: ${{ inputs.telo-ref }}
+
+      # The root `preinstall` installs and builds telo/ first.
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # `--locked` on every invocation: without it cargo silently repairs a `Cargo.lock` that
+      # disagrees with a member's version and the job stays green.
+      - name: Run tests
+        env:
+          CONTROL_PLANE_TEST_POSTGRES_URL: postgres://postgres:control-plane@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
+          # A missing Node, build or database fails the test instead of skipping it.
+          TELO_REQUIRE_CONFORMANCE: "1"
+        run: cargo test --workspace --locked --exclude telo-agent
+
+      - name: Run the control plane's unreleased-runtime tests
+        env:
+          CONTROL_PLANE_TEST_POSTGRES_URL: postgres://postgres:control-plane@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
+          TELO_REQUIRE_CONFORMANCE: "1"
+        run: cargo test --locked -p telo-control-plane --features unreleased-runtime --lib --test engine
+
+      - name: Test the session supervisor with its test support
+        run: cargo test --locked -p telo-sessions --features test-support
+
+  # The control plane's and the agent's tests that need this machine's container engine, a
+  # containerd of their own and the packet filter (`TELO_REQUIRE_DOCKER_TESTS=1`, so a missing
+  # tool fails rather than skips), as root, on both of the control plane's databases.
+  deploy-docker:
+    name: "Linux: control plane and agent on Docker"
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      # The control plane's tests run on both of its databases.
+      postgres:
+        image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+        env:
+          POSTGRES_PASSWORD: control-plane
+        ports:
+          - 127.0.0.1::5432
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 30
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Move telo/ to the requested ref
+        uses: $/.github/actions/move-telo
+        with:
+          ref: ${{ inputs.telo-ref }}
+
+      # The root `preinstall` installs and builds telo/ first.
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Built as the runner's user, run as root: the tests take user 0 for the packet
+      # filter, a containerd of their own and volumes they give to user 1000.
+      - name: Build the tests
+        run: cargo test --locked -p telo-control-plane -p telo-agent --no-run
+
+      # The session router the docker tests run, built as a release builds it.
+      - name: Build the session router
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          apps/router/scripts/build.sh x86_64-unknown-linux-musl "$RUNNER_TEMP/telo-router"
+
+      - name: Run the tests as root
+        env:
+          CONTROL_PLANE_TEST_POSTGRES_URL: postgres://postgres:control-plane@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
+          TELO_REQUIRE_CONFORMANCE: "1"
+          TELO_REQUIRE_DOCKER_TESTS: "1"
+          TELO_AGENT_TEST_ROUTER: ${{ runner.temp }}/telo-router
+        run: sudo -E env "PATH=$PATH" "HOME=$HOME" cargo test --locked -p telo-control-plane -p telo-agent
+
+  # The crates the agent, the session front, the router and Studio's server are made of, on the
+  # two platforms their libraries run on: the Job Object half of `telo-process-containment` on
+  # Windows, its process-group and keeper half on macOS, the agent's portable host driver, the
+  # supervisor library, and a build of the programs' own crates. Linux runs all of it in `rust`.
+  rust-platforms:
+    name: "${{ matrix.name }}: agent, sessions and process containment (Rust)"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows, os: windows-latest }
+          - { name: macOS, os: macos-latest }
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Move telo/ to the requested ref
+        uses: $/.github/actions/move-telo
+        with:
+          ref: ${{ inputs.telo-ref }}
+          node: "false"
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # The harness-less `containment` test is the owner, the keeper and the children it kills:
+      # the whole crate runs, so each platform runs its own half.
+      - name: Test process containment
+        run: cargo test --locked -p telo-process-containment
+
+      # `rollout` is Windows's and Linux's: its instances listen on `127.<pool>.x.y`, which macOS
+      # does not answer. `a_link_replaces_the_one_before` makes a directory symlink, which the
+      # runner's administrator may.
+      - name: Test the agent's library and transfers
+        run: cargo test --locked -p telo-agent --lib --test transfers
+
+      - name: Test the agent's rollouts
+        if: runner.os == 'Windows'
+        run: cargo test --locked -p telo-agent --test rollout
+
+      # One test at a time with the agent's own log, under a limit: a stall shows where it stopped.
+      - name: Test the agent's host driver
+        timeout-minutes: 15
+        env:
+          TELO_AGENT_TEST_LOG: "1"
+        run: cargo test --locked -p telo-agent --test host --test host_preparation -- --nocapture --test-threads=1
+
+      - name: Test the session supervisor's library
+        run: cargo test --locked -p telo-sessions --features test-support --lib
+
+      - name: Test Studio's server library
+        run: cargo test --locked -p telo-studio-server --lib
+
+      - name: Check the programs' crates
+        run: |
+          cargo check --locked -p telo-router --all-targets
+          cargo check --locked -p telo-studio-server --all-targets
+          cargo check --locked -p telo-control-plane --lib
+
+  # Studio's desktop shell (`apps/studio/src-tauri`), its own Cargo workspace that no other job
+  # compiles. Windows and macOS need no GTK; Linux's webkit stack is not installed here, so its
+  # half runs only in the release build. Tauri's build script wants the sidecar and the web
+  # build's directory to exist, so empty stand-ins are laid down: no test starts the sidecar.
+  studio-shell:
+    name: "${{ matrix.name }}: Studio's desktop shell (Rust)"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    needs: changes
+    if: needs.changes.outputs.shell == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows, os: windows-latest, exe: '.exe' }
+          - { name: macOS, os: macos-latest, exe: '' }
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: apps/studio/src-tauri
+
+      - name: Lay down what the build script checks for
+        env:
+          EXE: ${{ matrix.exe }}
+        run: |
+          triple=$(rustc -vV | sed -n 's/^host: //p')
+          mkdir -p apps/studio/dist apps/studio/src-tauri/binaries
+          : > "apps/studio/src-tauri/binaries/telo-studio-server-$triple$EXE"
+
+      - name: Test the shell
+        working-directory: apps/studio/src-tauri
+        run: cargo test --locked
+
+  # The one required check of the main ruleset: it fails unless every other job succeeded or
+  # was skipped, so a job added above is covered with no change to the ruleset.
+  results:
+    name: Test results
+    runs-on: ubuntu-latest
+    needs: [telo-pin, checks, changes, studio, authoring-agent, authoring-agent-e2e, rust, deploy-docker, rust-platforms, studio-shell]
+    if: always()
+    steps:
+      - name: Require every job
+        shell: bash
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          failed=$(jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key): \(.value.result)"' <<<"$NEEDS")
+          if [ -n "$failed" ]; then
+            echo "$failed"
+            exit 1
+          fi

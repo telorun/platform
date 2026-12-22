@@ -1,0 +1,205 @@
+name: Build, scan and push an image
+description: >-
+  Builds an image once per platform and scans each build with Trivy: a fixable Critical or
+  High finding fails the step. By default it builds and scans only, and pushes nothing, so a
+  pull request never needs a credential. With `record: "true"` it also uploads every finding
+  as code scanning (the calling job holds `security-events: write`). With `push: "true"` it
+  pushes the image with SBOM and provenance attestations once the scan passed, and with
+  `push-by-digest: "true"` one platform's image to `name` by digest alone, answering that
+  digest; both need a registry login the calling job made.
+
+inputs:
+  context:
+    description: Build context.
+    required: true
+  file:
+    description: Dockerfile path.
+    required: true
+  target:
+    description: Dockerfile target stage.
+    required: true
+  build-args:
+    description: Newline-separated build arguments.
+    default: ""
+  platforms:
+    description: Comma-separated platforms, from `linux/amd64` and `linux/arm64`.
+    default: linux/amd64
+  tags:
+    description: Newline-separated tags to push; ignored without a push.
+    default: ""
+  push:
+    description: '"true" pushes the scanned image to `tags`; otherwise it only builds and scans.'
+    default: "false"
+  record:
+    description: '"true" uploads the amd64 findings (every severity, unfixed too) as code scanning.'
+    default: "false"
+  repository:
+    description: The image repository (`telorun/studio-web`), the code-scanning category's second part.
+    required: true
+  variant:
+    description: Names one build of a repository that publishes several; empty otherwise.
+    default: ""
+  push-by-digest:
+    description: '"true" pushes the one platform built to `name` by digest, with no tag; `tags` is then ignored.'
+    default: "false"
+  name:
+    description: The image's full name (`docker.io/telorun/control-plane`) a push by digest goes to.
+    default: ""
+
+outputs:
+  digest:
+    description: The digest a push by digest pushed; empty otherwise.
+    value: ${{ steps.push.outputs.digest }}
+
+runs:
+  using: composite
+  steps:
+    # A platform with no scan below would still be pushed, so one outside the scanned set stops the run.
+    - name: Require every platform to be scanned
+      shell: bash
+      env:
+        PLATFORMS: ${{ inputs.platforms }}
+        PUSH: ${{ inputs.push }}
+        TAGS: ${{ inputs.tags }}
+        BY_DIGEST: ${{ inputs.push-by-digest }}
+        NAME: ${{ inputs.name }}
+      run: |
+        IFS=',' read -ra requested <<< "$PLATFORMS"
+        if [ "$BY_DIGEST" = "true" ]; then
+          [ "$PUSH" = "true" ] || { echo "::error::a push by digest is a push."; exit 1; }
+          [ -n "$NAME" ] || { echo "::error::a push by digest needs the image's name."; exit 1; }
+          [ "${#requested[@]}" -eq 1 ] || { echo "::error::a push by digest builds one platform."; exit 1; }
+        elif [ "$PUSH" = "true" ] && [ -z "${TAGS//[[:space:]]/}" ]; then
+          echo "::error::a push needs tags."; exit 1
+        fi
+        [ "${#requested[@]}" -gt 0 ] || { echo "::error::platforms is empty."; exit 1; }
+        for platform in "${requested[@]}"; do
+          platform="${platform//[[:space:]]/}"
+          case "$platform" in
+            linux/amd64 | linux/arm64) ;;
+            *) echo "::error::platform '$platform' has no scan step; nothing is pushed unscanned."; exit 1 ;;
+          esac
+        done
+
+    - id: category
+      shell: bash
+      env:
+        REPOSITORY: ${{ inputs.repository }}
+        VARIANT: ${{ inputs.variant }}
+      run: echo "value=trivy/$REPOSITORY${VARIANT:+/$VARIANT}" >> "$GITHUB_OUTPUT"
+
+    # The scan builds have no registry, no attestations and no cache import: the images they
+    # leave are archives for Trivy, and a push reuses their layers from the builder.
+    - name: Build linux/amd64 for the scan
+      if: contains(inputs.platforms, 'linux/amd64')
+      uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+      with:
+        context: ${{ inputs.context }}
+        file: ${{ inputs.file }}
+        target: ${{ inputs.target }}
+        build-args: ${{ inputs.build-args }}
+        platforms: linux/amd64
+        tags: platform-scan:amd64
+        outputs: type=docker,dest=${{ runner.temp }}/scan-amd64.tar
+        provenance: false
+        sbom: false
+
+    # Every severity and every unfixed finding is recorded, under one category per image.
+    - name: Record the linux/amd64 findings
+      if: contains(inputs.platforms, 'linux/amd64') && inputs.record == 'true'
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      with:
+        input: ${{ runner.temp }}/scan-amd64.tar
+        format: sarif
+        output: ${{ runner.temp }}/trivy-amd64.sarif
+        scanners: vuln
+        vuln-type: os,library
+        trivyignores: .trivyignore.yaml
+        cache: "false"
+
+    - name: Upload the findings
+      if: contains(inputs.platforms, 'linux/amd64') && inputs.record == 'true'
+      uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+      with:
+        sarif_file: ${{ runner.temp }}/trivy-amd64.sarif
+        category: ${{ steps.category.outputs.value }}
+
+    - name: Refuse a fixable Critical or High finding on linux/amd64
+      if: contains(inputs.platforms, 'linux/amd64')
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      with:
+        input: ${{ runner.temp }}/scan-amd64.tar
+        format: table
+        exit-code: "1"
+        ignore-unfixed: "true"
+        severity: CRITICAL,HIGH
+        scanners: vuln
+        vuln-type: os,library
+        trivyignores: .trivyignore.yaml
+        cache: "false"
+
+    - name: Free the linux/amd64 scan archive
+      if: always()
+      shell: bash
+      run: rm -f "$RUNNER_TEMP/scan-amd64.tar" "$RUNNER_TEMP/trivy-amd64.sarif"
+
+    - name: Build linux/arm64 for the scan
+      if: contains(inputs.platforms, 'linux/arm64')
+      uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+      with:
+        context: ${{ inputs.context }}
+        file: ${{ inputs.file }}
+        target: ${{ inputs.target }}
+        build-args: ${{ inputs.build-args }}
+        platforms: linux/arm64
+        tags: platform-scan:arm64
+        outputs: type=docker,dest=${{ runner.temp }}/scan-arm64.tar
+        provenance: false
+        sbom: false
+
+    - name: Refuse a fixable Critical or High finding on linux/arm64
+      if: contains(inputs.platforms, 'linux/arm64')
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      with:
+        input: ${{ runner.temp }}/scan-arm64.tar
+        format: table
+        exit-code: "1"
+        ignore-unfixed: "true"
+        severity: CRITICAL,HIGH
+        scanners: vuln
+        vuln-type: os,library
+        trivyignores: .trivyignore.yaml
+        cache: "false"
+
+    - name: Free the linux/arm64 scan archive
+      if: always()
+      shell: bash
+      run: rm -f "$RUNNER_TEMP/scan-arm64.tar"
+
+    - name: Push with SBOM and provenance
+      if: inputs.push == 'true' && inputs.push-by-digest != 'true'
+      uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+      with:
+        context: ${{ inputs.context }}
+        file: ${{ inputs.file }}
+        target: ${{ inputs.target }}
+        build-args: ${{ inputs.build-args }}
+        platforms: ${{ inputs.platforms }}
+        tags: ${{ inputs.tags }}
+        push: true
+        sbom: true
+        provenance: mode=max
+
+    - name: Push by digest with SBOM and provenance
+      id: push
+      if: inputs.push-by-digest == 'true'
+      uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+      with:
+        context: ${{ inputs.context }}
+        file: ${{ inputs.file }}
+        target: ${{ inputs.target }}
+        build-args: ${{ inputs.build-args }}
+        platforms: ${{ inputs.platforms }}
+        outputs: type=image,name=${{ inputs.name }},push-by-digest=true,name-canonical=true,push=true
+        sbom: true
+        provenance: mode=max

@@ -10,11 +10,15 @@
   "packageManager": "pnpm@10.28.2",
   "scripts": {
     "preinstall": "node -e \"if(!require('fs').existsSync('telo/pnpm-workspace.yaml'))throw new Error('telo/ is empty: run git submodule update --init')\" && cd telo && pnpm install --frozen-lockfile && pnpm --filter \"@telorun/cli...\" --filter \"./packages/**\" run build",
+    "check:licenses": "node scripts/check-licenses.mjs",
+    "check:native-dependencies": "node scripts/check-native-dependencies.mjs",
+    "check:suppressions": "node scripts/check-suppressions.mjs",
     "prepare": "node scripts/stage-authoring-primer.mjs",
     "telo": "node telo/cli/nodejs/bin/telo.mjs",
     "upgrade:imports": "node scripts/upgrade-imports.mjs"
   },
   "devDependencies": {
-    "bun": "^1.4.2"
+    "bun": "^1.4.2",
+    "yaml": "^2.8.3"
   }
 }

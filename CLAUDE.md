@@ -28,6 +28,12 @@ A path a guide names that does not exist here is Telo's: read it under `telo/`.
 
 `docker-compose.yml` and `Caddyfile` run Studio's editor stack (compose project `platform`, proxy on port 8070), described in `apps/studio/README.md`. It runs beside Telo's own stack. **One agent runs per Docker engine**: the `agent` service starts only when named (`docker compose up agent`), and never on a machine where another agent's containers or `/var/lib/telo-agent` are still there.
 
+## Images
+
+Every image builds with this repository's root as its one context (`docker build -f apps/<name>/Dockerfile .`), reading `telo/` as a source tree; each `Dockerfile.dockerignore` admits only what its image builds from, so a file it does not admit never reaches the image. The authoring agent's image sits on the published `telorun/node` of the pinned telo (`--build-arg TELO_NODE_VERSION=<version of telo/cli/nodejs>`) and needs `node scripts/stage-authoring-primer.mjs` first. The studio server has no image.
+
+`.github/workflows/images.yml` builds and scans every image on each pull request and push to `main`; `.github/workflows/e2e.yml` installs both Helm charts on kind clusters from images built in the same run (`scripts/chart-e2e.mjs`). Neither pushes anything or uses a secret: the repository holds no publishing credential. A workflow reads `telo/` only as source and never runs one of Telo's scripts or workflows; what a job needs of Telo's tooling is copied into `scripts/` and `.github/actions/`, rooted here. `.trivyignore.yaml` holds the scans' suppressions: one advisory id, a reason and an expiry each.
+
 ## Imported content
 
 Until the cutover from `telorun/telo`, the directories under `apps/` and `packages/`, the pages in `docs/` and `.changes/`
@@ -77,7 +83,7 @@ A decided question leaves the plan: it reflects the current state, not its histo
 - Units: `apps/studio`, `apps/control-plane` and `apps/agent` (one version), `apps/studio-server`, `apps/authoring-agent`, `packages/agent-protocol`. A change to `apps/router`, `packages/sessions` or `packages/process-containment` ships its fragment on `apps/agent`, which carries them.
 - **Breaking changes ship as minors** (`maxBump: minor`): write one as `Added` and describe the break. Never hand-edit a version.
 - `requires.telo` is never hand-written: `node telo/cli/nodejs/bin/telo.mjs release floor` measures it and `release check` holds it.
-- The platform releases from `main`: no release branches, candidates or cherry-picks.
+- The platform releases from `main`: no release branches, candidates or cherry-picks. Only the merge of the release pull request releases; `RELEASING.md` holds the procedure, the credentials and the recovery.
 
 ## Manifests
 
@@ -122,6 +128,7 @@ Read the guide of a directory before working in it.
 | `packages/agent-protocol/` | `packages/agent-protocol/README.md` (the spec) |
 | `packages/process-containment/` | `packages/process-containment/README.md` |
 | `packages/sessions/` | `packages/sessions/CLAUDE.md` |
+| `.github/`, CI | `.github/CLAUDE.md` |
 | anything of Telo's | the guide beside it under `telo/`, starting at `telo/CLAUDE.md` |
 
 ## Domain lenses

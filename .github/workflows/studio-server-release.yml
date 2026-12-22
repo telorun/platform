@@ -1,0 +1,325 @@
+name: Release the Studio server
+
+# The release of `telo-studio-server`, `apps/studio-server@<version>`, built from the release commit.
+# Called by Publish when the release moved the unit (`publish: true`), and by the release pull
+# request's checks (`publish: false`), which build every executable and render the files but attach
+# nothing. In order:
+#
+#   1. Studio's web build of the release commit, and the PINNED telo release the server bundles
+#      (the version of `telo/`), pulled as its signed OCI artifact: its archives are verified as an
+#      installation verifies them, and `prepare` lays down for each target the telo executable and
+#      Caddy (the pinned archives, held to their SHA-256).
+#   2. One build per target on a runner of its own OS: `telo-studio-server-<version>-linux-{amd64,arm64}-{gnu,musl}`,
+#      `-darwin-{amd64,arm64}` and `-windows-{amd64,arm64}.exe` with TELO_REQUIRE_RELEASE_ROOTS=1 (an
+#      executable trusting the committed test root keys does not compile), the telo executable of the
+#      same libc, its signed `release.dsse.json`, Caddy, the session router and Studio's web build embedded.
+#   3. The files (`scripts/studio-server-release.mjs files`): the eight executables, `studio.sh` and
+#      `studio.ps1` with the version and the release's address in place, and the `checksums.txt` listing
+#      the executables, which the installers hold each download to.
+#   4. The GitHub release `apps/studio-server@<version>`: a draft until every file is on it and nothing
+#      else is (`release-assets.mjs`), never `latest`; then the telo.sh redirects `studio.sh` and
+#      `studio.ps1`, forward only.
+#
+# Artifacts are named `studio-server-*`; no other workflow's download pattern may match them.
+# No job restores or saves a cache: what these jobs build is what ships.
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        description: 'The commit the release is built from: the merge of the release pull request, or a pull request''s head.'
+        type: string
+        required: true
+      publish:
+        description: 'Whether to publish the GitHub release; false builds and checks only.'
+        type: boolean
+        default: false
+      redirect:
+        description: 'Whether the telo.sh redirects move (the redirect credential is held).'
+        type: boolean
+        default: false
+    secrets:
+      CLOUDFLARE_API_TOKEN:
+        description: 'Cloudflare token that edits the telo.sh redirect rules.'
+        required: false
+      CLOUDFLARE_ZONE_ID:
+        description: 'The Cloudflare zone holding the telo.sh redirect rules.'
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  context:
+    name: Determine the release
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      tag: ${{ steps.release.outputs.tag }}
+      telo: ${{ steps.release.outputs.telo }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.commit }}
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Read the release
+        id: release
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' apps/studio-server/Cargo.toml | head -n 1)
+          [ -n "$version" ] || { echo "::error::apps/studio-server/Cargo.toml holds no version."; exit 1; }
+          # The server bundles the telo release `telo/` is pinned at, not the newest final one.
+          telo=$(jq -r .version telo/cli/nodejs/package.json)
+          [[ "$telo" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::telo/cli/nodejs/package.json holds '$telo', not a final version."; exit 1; }
+          {
+            echo "version=$version"
+            echo "tag=apps/studio-server@$version"
+            echo "telo=$telo"
+          } >> "$GITHUB_OUTPUT"
+
+  # Studio's web build of the release commit, which every executable serves at `/`.
+  web:
+    name: Studio's web build
+    needs: context
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.commit }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      # codeql[actions/cache-poisoning/poisonable-step] the job runs the release commit, and no job here restores or saves a cache.
+      - name: Build
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter "@telorun/studio..." build
+          test -f apps/studio/dist/index.html
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: studio-server-web
+          path: apps/studio/dist
+          if-no-files-found: error
+
+  # What every build embeds, laid down once: the telo executables and Caddy of each target, and the telo
+  # release's signed document.
+  embedded:
+    name: The telo release and Caddy
+    needs: context
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read # reads the telo release artifact before its package is public
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.commit }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Install the release tools
+        uses: $/.github/actions/install-release-tools
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pull the telo release and lay down the inputs
+        env:
+          TELO: ${{ needs.context.outputs.telo }}
+        run: |
+          set -euo pipefail
+          node scripts/release-artifact.mjs pull --product telo --version "$TELO" --dir "$RUNNER_TEMP/telo"
+          node scripts/studio-server-release.mjs prepare --telo "$RUNNER_TEMP/telo" --telo-version "$TELO" --out "$RUNNER_TEMP/inputs"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: studio-server-inputs
+          path: ${{ runner.temp }}/inputs
+          if-no-files-found: error
+
+  # One build per target on a runner of its OS: the C of aws-lc and SQLite is compiled for the build's own
+  # machine. A Linux gnu build is dynamic on Ubuntu 22.04, so its floor is glibc 2.35, which Studio's own Linux
+  # build image (also 22.04) and every later distribution meets; it bundles the glibc telo. A Linux musl build is
+  # static (musl-gcc) and bundles the musl telo, the asset `telo-<version>-linux-<arch>-musl` of the telo release.
+  # macOS amd64 is cross-built on the arm64 runner.
+  build:
+    name: Build ${{ matrix.key }}
+    needs: [context, web, embedded]
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { key: linux-amd64-gnu, os: linux, arch: amd64, runner: ubuntu-22.04, triple: x86_64-unknown-linux-gnu, router: x86_64-unknown-linux-musl, libc: gnu, exe: '' }
+          - { key: linux-amd64-musl, os: linux, arch: amd64, runner: ubuntu-22.04, triple: x86_64-unknown-linux-musl, router: x86_64-unknown-linux-musl, libc: musl, exe: '' }
+          - { key: linux-arm64-gnu, os: linux, arch: arm64, runner: ubuntu-22.04-arm, triple: aarch64-unknown-linux-gnu, router: aarch64-unknown-linux-musl, libc: gnu, exe: '' }
+          - { key: linux-arm64-musl, os: linux, arch: arm64, runner: ubuntu-22.04-arm, triple: aarch64-unknown-linux-musl, router: aarch64-unknown-linux-musl, libc: musl, exe: '' }
+          - { key: darwin-amd64, os: darwin, arch: amd64, runner: macos-latest, triple: x86_64-apple-darwin, router: x86_64-apple-darwin, libc: '', exe: '' }
+          - { key: darwin-arm64, os: darwin, arch: arm64, runner: macos-latest, triple: aarch64-apple-darwin, router: aarch64-apple-darwin, libc: '', exe: '' }
+          - { key: windows-amd64, os: windows, arch: amd64, runner: windows-latest, triple: x86_64-pc-windows-msvc, router: x86_64-pc-windows-msvc, libc: '', exe: '.exe' }
+          - { key: windows-arm64, os: windows, arch: arm64, runner: windows-11-arm, triple: aarch64-pc-windows-msvc, router: aarch64-pc-windows-msvc, libc: '', exe: '.exe' }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.commit }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: studio-server-inputs
+          path: ${{ runner.temp }}/inputs
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: studio-server-web
+          path: ${{ runner.temp }}/studio
+      - name: Install the build tools
+        if: matrix.os == 'linux'
+        env:
+          LIBC: ${{ matrix.libc }}
+        run: |
+          packages=(cmake clang)
+          [ "$LIBC" != musl ] || packages+=(musl-tools)
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends "${packages[@]}"
+      - name: Add the targets
+        env:
+          TRIPLE: ${{ matrix.triple }}
+          ROUTER: ${{ matrix.router }}
+        run: |
+          # One download per target: naming a target twice races rustup on the same file.
+          if [ "$TRIPLE" = "$ROUTER" ]; then rustup target add "$TRIPLE"; else rustup target add "$TRIPLE" "$ROUTER"; fi
+      # codeql[actions/cache-poisoning/poisonable-step] the job runs the release commit, and no job here restores or saves a cache.
+      - name: Build
+        env:
+          TELO_REQUIRE_RELEASE_ROOTS: "1"
+          TELO_STUDIO_SERVER_TELO: ${{ runner.temp }}/inputs/${{ matrix.key }}/telo${{ matrix.exe }}
+          TELO_STUDIO_SERVER_TELO_RELEASE: ${{ runner.temp }}/inputs/release.dsse.json
+          TELO_STUDIO_SERVER_TELO_LIBC: ${{ matrix.libc }}
+          TELO_STUDIO_SERVER_CADDY: ${{ runner.temp }}/inputs/${{ matrix.key }}/caddy${{ matrix.exe }}
+          TELO_STUDIO_SERVER_ROUTER: ${{ runner.temp }}/telo-router${{ matrix.exe }}
+          TELO_CONTROL_PLANE_STUDIO: ${{ runner.temp }}/studio
+          VERSION: ${{ needs.context.outputs.version }}
+          TRIPLE: ${{ matrix.triple }}
+          ROUTER: ${{ matrix.router }}
+          LIBC: ${{ matrix.libc }}
+          EXE: ${{ matrix.exe }}
+          KEY: ${{ matrix.key }}
+        run: |
+          set -euo pipefail
+          # A musl build compiles its C (aws-lc, SQLite) with musl's own compiler, and links static.
+          if [ "$LIBC" = musl ]; then export "CC_${TRIPLE//-/_}=musl-gcc"; fi
+          # The session router the server carries, by its reproducible build.
+          apps/router/scripts/build.sh "$ROUTER" "$TELO_STUDIO_SERVER_ROUTER"
+          cargo build --locked --profile release-program -p telo-studio-server --target "$TRIPLE"
+          mkdir -p out
+          cp "target/$TRIPLE/release-program/telo-studio-server$EXE" "out/telo-studio-server-$VERSION-$KEY$EXE"
+      # The tree is the release's, so the executable says the version the release is. A build the runner
+      # cannot run (macOS amd64, cross-built) is not asked.
+      - name: Smoke test
+        if: matrix.key != 'darwin-amd64'
+        env:
+          VERSION: ${{ needs.context.outputs.version }}
+          KEY: ${{ matrix.key }}
+          EXE: ${{ matrix.exe }}
+        run: |
+          set -euo pipefail
+          [ "$(out/telo-studio-server-"$VERSION"-"$KEY""$EXE" version)" = "$VERSION" ]
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: studio-server-executable-${{ matrix.key }}
+          path: out/*
+          if-no-files-found: error
+
+  files:
+    name: Render the release files
+    needs: [context, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: studio-server-executable-*
+          path: ${{ runner.temp }}/executables
+          merge-multiple: true
+      - name: Render
+        env:
+          VERSION: ${{ needs.context.outputs.version }}
+        run: node scripts/studio-server-release.mjs files --version "$VERSION" --executables "$RUNNER_TEMP/executables" --out "$RUNNER_TEMP/files"
+      # The set the release will attach: all of it and nothing else.
+      - name: Check the files against the release's list
+        env:
+          VERSION: ${{ needs.context.outputs.version }}
+        run: node scripts/release-assets.mjs check --unit apps/studio-server --version "$VERSION" --dir "$RUNNER_TEMP/files"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: inputs.publish
+        with:
+          name: studio-server-files
+          path: ${{ runner.temp }}/files/*
+          if-no-files-found: error
+
+  release:
+    name: Publish the GitHub release
+    needs: [context, files]
+    if: inputs.publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # zizmor: ignore[excessive-permissions] creates the release and attaches its files
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.commit }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: studio-server-files
+          path: ${{ runner.temp }}/assets
+
+      # A draft until every file is attached and nothing else is, then published: never `latest`.
+      - name: Create, attach and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.context.outputs.version }}
+        run: |
+          set -euo pipefail
+          node scripts/release-notes.mjs --unit apps/studio-server --version "$VERSION" > "$RUNNER_TEMP/notes.md"
+          node scripts/release-assets.mjs publish --unit apps/studio-server --version "$VERSION" \
+            --dir "$RUNNER_TEMP/assets" --title "Studio server $VERSION" --notes "$RUNNER_TEMP/notes.md"
+
+  # `telo.sh/studio.sh` and `/studio.ps1` move to this release's files, forward only.
+  redirect:
+    name: Point telo.sh at this release's installers
+    needs: [context, release]
+    if: inputs.publish && inputs.redirect
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.commit }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - name: Update the redirect rules
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ZONE: ${{ secrets.CLOUDFLARE_ZONE_ID }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          VERSION: ${{ needs.context.outputs.version }}
+        run: node scripts/telo-sh-redirects.mjs move --unit apps/studio-server --version "$VERSION"

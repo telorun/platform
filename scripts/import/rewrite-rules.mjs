@@ -20,6 +20,25 @@
 import { ImportError } from "./import-error.mjs";
 
 export const REWRITES = [
+  // What the move makes false: where the source of a program and its charts lives.
+  {
+    files: ["apps/agent/chart/Chart.yaml", "apps/control-plane/chart/Chart.yaml", "apps/studio/chart/Chart.yaml"],
+    from: "  - https://github.com/telorun/telo\n",
+    to: "  - https://github.com/telorun/platform\n",
+    times: 1,
+  },
+  {
+    files: ["apps/studio/package.json"],
+    from: /github\.com\/telorun\/telo(?=\.git"|#readme"|\/issues")/g,
+    to: "github.com/telorun/platform",
+    times: 3,
+  },
+  {
+    files: ["apps/authoring-agent/telo.yaml", "apps/authoring-agent/chat/telo.yaml"],
+    from: "  repository: https://github.com/telorun/telo\n",
+    to: "  repository: https://github.com/telorun/platform\n",
+    times: 1,
+  },
   // A moved page named in prose rather than linked.
   {
     files: ["apps/agent/CLAUDE.md", "apps/control-plane/README.md"],
@@ -36,6 +55,16 @@ export const REWRITES = [
     files: ["apps/authoring-agent/CLAUDE.md", "apps/authoring-agent/README.md"],
     from: "`docs/authoring-primer.md`",
     to: "`telo/docs/authoring-primer.md`",
+  },
+  // The tests read the page (the text and the default of a path variable) from the checkout's root.
+  {
+    files: [
+      "apps/authoring-agent/chat/tests/boundary-auth.yaml",
+      "apps/authoring-agent/chat/tests/guide-tools.yaml",
+    ],
+    from: "docs/authoring-primer.md",
+    to: "telo/docs/authoring-primer.md",
+    times: 2,
   },
   // This link is about a control plane variable, whose section moves.
   {
@@ -123,6 +152,80 @@ export const REWRITES = [
     to: "COPY --from=web /platform/apps/studio/dist",
     times: 1,
   },
+  // Studio's web image reads telo's packages from the submodule, as the control plane's `web` stage does.
+  {
+    files: ["apps/studio/Dockerfile"],
+    from:
+      "WORKDIR /telo\n\n" +
+      "RUN corepack enable\n\n" +
+      "COPY . .\n\n" +
+      'RUN pnpm install --frozen-lockfile --filter "@telorun/studio..."\n',
+    to:
+      "WORKDIR /platform\n\n" +
+      "RUN corepack enable\n\n" +
+      "COPY . .\n\n" +
+      "# The packages of telo's that Studio links, installed and built in telo's workspace by its own lockfile.\n" +
+      "RUN set -eu; \\\n" +
+      "    filters=\"$(node -p 'const s = require(\"./apps/studio/package.json\"); Object.entries({ ...s.dependencies, ...s.devDependencies }).filter(([, v]) => v.startsWith(\"link:../../telo/\")).map(([n]) => `--filter=${n}...`).join(\" \")')\"; \\\n" +
+      "    cd telo; \\\n" +
+      "    pnpm install --frozen-lockfile $filters; \\\n" +
+      "    pnpm $filters run build\n" +
+      "# Not the root's install scripts: they install the whole of telo and stage the authoring agent's primer.\n" +
+      'RUN pnpm install --frozen-lockfile --ignore-scripts --filter "@telorun/studio"\n',
+    times: 1,
+  },
+  {
+    files: ["apps/studio/Dockerfile"],
+    from: '# Studio\'s own build imports the built output of its workspace dependencies.\nRUN pnpm --filter "@telorun/studio..." build',
+    to: "RUN pnpm --filter @telorun/studio build",
+    times: 1,
+  },
+  {
+    files: ["apps/studio/Dockerfile"],
+    from: "COPY --from=build /telo/apps/studio/dist",
+    to: "COPY --from=build /platform/apps/studio/dist",
+    times: 1,
+  },
+  // The authoring agent's image builds from platform's root too, from its own directory.
+  {
+    files: ["apps/authoring-agent/Dockerfile"],
+    from: "COPY --chown=node:node . ./telo-authoring-agent",
+    to: "COPY --chown=node:node apps/authoring-agent ./telo-authoring-agent",
+    times: 1,
+  },
+  {
+    files: ["apps/authoring-agent/Dockerfile"],
+    from: "# Runtime: inject",
+    to:
+      "# Build context: the repository root (`docker build -f apps/authoring-agent/Dockerfile .`), after\n" +
+      "# `node scripts/stage-authoring-primer.mjs`.\n#\n# Runtime: inject",
+    times: 1,
+  },
+  {
+    files: ["apps/authoring-agent/Dockerfile.dockerignore"],
+    from: "!**/*.yaml\n!chat/*.md",
+    to: "!apps/authoring-agent/**/*.yaml\n!apps/authoring-agent/chat/*.md",
+    times: 1,
+  },
+  // The images' source repository.
+  {
+    files: ["apps/studio/Dockerfile"],
+    from: "\nEXPOSE 8080\n",
+    to: '\nLABEL org.opencontainers.image.source="https://github.com/telorun/platform"\nEXPOSE 8080\n',
+    times: 1,
+  },
+  {
+    files: ["apps/authoring-agent/Dockerfile"],
+    from: '\nCMD ["telo", "telo.yaml"]\n',
+    to: '\nLABEL org.opencontainers.image.source="https://github.com/telorun/platform"\n\nCMD ["telo", "telo.yaml"]\n',
+    times: 1,
+  },
+  {
+    files: ["apps/agent/Dockerfile", "apps/control-plane/Dockerfile"],
+    from: 'org.opencontainers.image.source="https://github.com/telorun/telo"',
+    to: 'org.opencontainers.image.source="https://github.com/telorun/platform"',
+    times: 1,
+  },
   // The images' build contexts (`image-contexts.mjs` repoints what they admit).
   {
     files: ["apps/agent/Dockerfile.dockerignore", "apps/control-plane/Dockerfile.dockerignore"],
@@ -133,7 +236,7 @@ export const REWRITES = [
     times: 1,
   },
   {
-    files: ["apps/control-plane/Dockerfile.dockerignore"],
+    files: ["apps/control-plane/Dockerfile.dockerignore", "apps/studio/Dockerfile.dockerignore"],
     from: "# The root `prepare`, which every `pnpm install` runs, reads these.\n",
     to: "# Telo's root `prepare`, which its `pnpm install` runs, reads these.\n",
     times: 1,
@@ -365,6 +468,29 @@ export const REWRITES = [
     files: ["apps/authoring-agent/CLAUDE.md"],
     from: " (`App` from the checkout, since `needs:` is newer than the published `app`)",
     to: "",
+    times: 1,
+  },
+  // Where the build runs from and which workflow runs what, here.
+  {
+    files: ["apps/authoring-agent/README.md"],
+    from: "docker build -t telorun/authoring-agent apps/authoring-agent\n",
+    to: "docker build -f apps/authoring-agent/Dockerfile -t telorun/authoring-agent .\n",
+    times: 1,
+  },
+  {
+    files: ["apps/authoring-agent/README.md"],
+    from:
+      "CI runs it as the `Authoring Agent E2E` workflow on every pull request\ntouching the agent or the checkout's `telo` (never a fork's, which holds no\nAPI key), and it can be started by hand against any branch.",
+    to:
+      "CI runs it as the `Linux: authoring agent end to end` job of `.github/workflows/test.yaml`\non every pull request (never a fork's, which holds no API key) and every push to `main`,\nand it can be started by hand against any branch.",
+    times: 1,
+  },
+  {
+    files: ["apps/studio/CLAUDE.md"],
+    from:
+      "`publish-docker.yml` builds the `studio-web` image and pushes its chart from those `docker` and `helm` rows of `telo release order`.",
+    to:
+      "`publish-images.yml` builds the `studio-web` image from the unit's `docker` row of `telo release order`, and `publish.yml` pushes its chart from the `helm` row.",
     times: 1,
   },
 ];

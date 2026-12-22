@@ -1,0 +1,16 @@
+name: Install the release tools
+description: >-
+  Installs what the release scripts read and builds the two Telo packages the signing scripts
+  import (`@telorun/release-signature`, `@telorun/oci-client`). No dependency's install script
+  runs, so a job that publishes or holds a credential never executes one. Run it after Node and
+  pnpm are set up, in a checkout with the `telo/` submodule.
+
+runs:
+  using: composite
+  steps:
+    - name: Install this repository's scripts' dependencies and Telo's
+      shell: bash
+      run: |
+        pnpm install --frozen-lockfile --ignore-scripts
+        pnpm --dir telo install --frozen-lockfile --ignore-scripts
+        pnpm --dir telo --filter @telorun/release-signature --filter @telorun/oci-client run build

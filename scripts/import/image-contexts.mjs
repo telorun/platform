@@ -10,7 +10,11 @@ import { ImportError } from "./import-error.mjs";
 /** telo directory the source is mounted at in platform. */
 const MOUNT = "telo";
 
-const CONTEXTS = ["apps/agent/Dockerfile.dockerignore", "apps/control-plane/Dockerfile.dockerignore"];
+const CONTEXTS = [
+  "apps/agent/Dockerfile.dockerignore",
+  "apps/control-plane/Dockerfile.dockerignore",
+  "apps/studio/Dockerfile.dockerignore",
+];
 
 /** `path = "…"` of a Cargo manifest, resolved from the manifest's directory. */
 const dependencyPaths = (text, directory) =>

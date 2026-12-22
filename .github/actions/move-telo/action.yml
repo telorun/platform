@@ -1,0 +1,41 @@
+name: Move telo/ to a ref of Telo
+description: >-
+  Moves the `telo/` submodule to a ref of `telorun/telo` for this run only (nothing is committed)
+  and re-resolves the lockfiles it changes: the Cargo workspace's, Telo's own pnpm lockfile
+  and this repository's. An empty `ref` does nothing, so telo/ stays at the pin and the
+  caller's later `--frozen-lockfile` and `--locked` steps hold. Run it after Node and pnpm
+  are set up and before installing.
+
+inputs:
+  ref:
+    description: A branch or tag of `telorun/telo` (`main`); empty keeps the pin.
+    default: ""
+  node:
+    description: '"false" for a job with no pnpm: only telo/ and the Cargo lockfile move.'
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Move telo/
+      if: inputs.ref != ''
+      shell: bash
+      env:
+        REF: ${{ inputs.ref }}
+      run: |
+        git -C telo fetch --quiet origin "$REF"
+        git -C telo checkout --quiet --detach FETCH_HEAD
+        echo "telo/ is at $(git -C telo rev-parse HEAD), ref $REF"
+
+    # Resolves what the move changed, without bumping what it did not.
+    - name: Re-resolve the Cargo lockfile
+      if: inputs.ref != ''
+      shell: bash
+      run: cargo update --workspace
+
+    - name: Re-resolve the pnpm lockfiles
+      if: inputs.ref != '' && inputs.node == 'true'
+      shell: bash
+      run: |
+        pnpm --dir telo install --lockfile-only --no-frozen-lockfile
+        pnpm install --lockfile-only --no-frozen-lockfile

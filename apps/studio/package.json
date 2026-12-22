@@ -14,12 +14,12 @@
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/telorun/telo.git",
+    "url": "git+https://github.com/telorun/platform.git",
     "directory": "apps/studio"
   },
-  "homepage": "https://github.com/telorun/telo#readme",
+  "homepage": "https://github.com/telorun/platform#readme",
   "bugs": {
-    "url": "https://github.com/telorun/telo/issues"
+    "url": "https://github.com/telorun/platform/issues"
   },
   "scripts": {
     "dev": "vite",

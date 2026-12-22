@@ -1,0 +1,87 @@
+name: Renovate
+
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: renovate
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  renovate:
+    runs-on: ubuntu-latest
+    steps:
+      # Renovate opens pull requests, which the workflow's own token cannot do for the checks
+      # they must trigger: it runs as a GitHub App. Until the repository grants one, the
+      # job skips cleanly and every step after this one is skipped.
+      - name: Check for the GitHub App credential
+        id: credential
+        env:
+          APP_ID: ${{ vars.RENOVATE_APP_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
+        run: |
+          if [ -n "$APP_ID" ] && [ -n "$APP_PRIVATE_KEY" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Renovate skipped: this repository has no GitHub App configured (variable RENOVATE_APP_ID and secret RENOVATE_APP_PRIVATE_KEY)."
+          fi
+
+      - name: Create the GitHub App token
+        id: app
+        if: ${{ steps.credential.outputs.configured == 'true' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.RENOVATE_APP_ID }}
+          private-key: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+          permission-workflows: write
+          permission-checks: write
+          permission-statuses: write
+          permission-vulnerability-alerts: read
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ steps.credential.outputs.configured == 'true' }}
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: ${{ steps.credential.outputs.configured == 'true' }}
+        with:
+          node-version: 24
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: ${{ steps.credential.outputs.configured == 'true' }}
+
+      # The post-upgrade tasks run `telo`, the pinned CLI put on PATH; it reads Renovate's
+      # clone, which scripts/renovate-release-fragments.mjs installs first (the root
+      # `preinstall` installs and builds the clone's telo/ submodule).
+      - name: Install and put the pinned telo CLI on PATH
+        if: ${{ steps.credential.outputs.configured == 'true' }}
+        run: |
+          pnpm install --frozen-lockfile
+          mkdir -p "$RUNNER_TEMP/bin"
+          ln -s "$GITHUB_WORKSPACE/telo/cli/nodejs/bin/telo.mjs" "$RUNNER_TEMP/bin/telo"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Run Renovate
+        if: ${{ steps.credential.outputs.configured == 'true' }}
+        env:
+          RENOVATE_TOKEN: ${{ steps.app.outputs.token }}
+          RENOVATE_PLATFORM: github
+          RENOVATE_REPOSITORIES: ${{ github.repository }}
+          RENOVATE_ONBOARDING: "false"
+          RENOVATE_REQUIRE_CONFIG: required
+          # The post-upgrade task installs the whole workspace and builds telo/ in the clone.
+          RENOVATE_EXECUTION_TIMEOUT: "60"
+          RENOVATE_ALLOWED_COMMANDS: '["^node apps/agent/scripts/pin-upstream-releases\\.mjs$", "^node scripts/renovate-release-fragments\\.mjs --kind (Security|Fixed) --body [^;&|`$<>]+$"]'
+        # 44.239.1 was published 2026-11-13, past the repository's three-day age rule.
+        run: npx --yes renovate@44.239.1

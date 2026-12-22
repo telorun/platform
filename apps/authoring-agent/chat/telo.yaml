@@ -1,7 +1,7 @@
 kind: Telo.Library
 metadata:
   name: Chat
-  repository: https://github.com/telorun/telo
+  repository: https://github.com/telorun/platform
   description: >-
     Chat backend of a Telo authoring agent: a workspace-confined model agent that
     reads, searches, changes, moves and copies files, checks manifests and

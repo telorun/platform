@@ -1,0 +1,95 @@
+name: Telo main
+
+# Runs the platform's own test suite (test.yaml, every job) with telo/ moved to Telo's `main`,
+# so a break is found before Telo releases it. NOT a required check, and it never changes the
+# pin: telo/ moves for this run only and nothing is committed.
+#
+# It covers the CLI, kernel, packages and crates, not modules: the authoring agent imports
+# published ones, so a module break is found by its tests in the pin-bump pull request.
+#
+# A failure opens one issue (title and label below) listing the Telo commits since the pin; a
+# passing run closes it.
+
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: telo-main
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test against Telo's main
+    uses: $/.github/workflows/test.yaml
+    with:
+      telo-ref: main
+    secrets:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+
+  issue:
+    name: Report to the tracking issue
+    needs: test
+    if: ${{ always() && needs.test.result != 'cancelled' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # A failure here never turns the run's checks red: the issue is a report.
+    continue-on-error: true
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RESULT: ${{ needs.test.result }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      TITLE: "Telo's main breaks the platform's tests"
+      LABEL: telo-main
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: true
+          persist-credentials: false
+
+      - name: Open, update or close the issue
+        shell: bash
+        run: |
+          set -euo pipefail
+          open=$(gh issue list --label "$LABEL" --state open --limit 1 --json number --jq '.[0].number // empty')
+
+          if [ "$RESULT" = success ]; then
+            if [ -n "$open" ]; then
+              gh issue close "$open" --comment "Passing again against Telo's main: $RUN_URL"
+            fi
+            exit 0
+          fi
+
+          pin=$(git rev-parse HEAD:telo)
+          body="$RUNNER_TEMP/body.md"
+          {
+            echo "The run of $RUN_URL against Telo's \`main\` ended \`$RESULT\`."
+            echo
+            echo "telo/ is pinned at \`$pin\`. Telo commits since the pin:"
+            echo
+            if git -C telo fetch --quiet origin main; then
+              echo "Telo's main is \`$(git -C telo rev-parse FETCH_HEAD)\`."
+              echo
+              echo '```'
+              git -C telo log --oneline --max-count=200 "$pin..FETCH_HEAD"
+              echo '```'
+            else
+              echo "Telo's main could not be fetched, so the commits are not listed."
+            fi
+          } > "$body"
+
+          gh label create "$LABEL" --force --description "A nightly run against Telo's main failed" --color D93F0B
+          if [ -n "$open" ]; then
+            gh issue edit "$open" --body-file "$body"
+          else
+            gh issue create --title "$TITLE" --label "$LABEL" --body-file "$body"
+          fi

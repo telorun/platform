@@ -49,7 +49,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM scratch AS production
 COPY --from=build /out/telo-control-plane /telo-control-plane
 COPY apps/control-plane/LICENSE /LICENSE
-LABEL org.opencontainers.image.source="https://github.com/telorun/telo" \
+LABEL org.opencontainers.image.source="https://github.com/telorun/platform" \
       org.opencontainers.image.licenses="LicenseRef-Sustainable-Use"
 USER 65532:0
 ENTRYPOINT ["/telo-control-plane"]

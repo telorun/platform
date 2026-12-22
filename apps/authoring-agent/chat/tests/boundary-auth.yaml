@@ -9,7 +9,7 @@ metadata:
     ERR_ORIGIN_NOT_ALLOWED even with the right token, a request with the token
     and no Origin passes, and CORS preflight passes without a token.
     `/health` answers without any header, `/capabilities` reports the auth
-    mode, a prompt id equal to the SHA-256 of `docs/authoring-primer.md` and
+    mode, a prompt id equal to the SHA-256 of `telo/docs/authoring-primer.md` and
     `chat/primer.md` joined by a newline, the
     conversation features and whether manifest runs are allowed, and `/ready`
     names an empty model key and an unwritable workspace in fixed messages. With no token, one `warn` record at boot names
@@ -31,7 +31,7 @@ variables:
     env: CHAT_TEST_BOUNDARY_AUTH_TELO_PRIMER
     type: string
     x-telo-type: Telo.HostPath
-    default: docs/authoring-primer.md
+    default: telo/docs/authoring-primer.md
   agentPrimer:
     env: CHAT_TEST_BOUNDARY_AUTH_AGENT_PRIMER
     type: string

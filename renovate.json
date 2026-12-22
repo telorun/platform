@@ -1,0 +1,67 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "enabledManagers": ["npm", "cargo", "dockerfile", "helm-values", "helmv3", "github-actions", "custom.regex"],
+  "ignorePaths": ["telo/**"],
+  "cloneSubmodules": true,
+  "osvVulnerabilityAlerts": true,
+  "minimumReleaseAge": "3 days",
+  "timezone": "UTC",
+  "schedule": ["before 6am on monday"],
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["before 6am on monday"],
+    "postUpgradeTasks": {
+      "commands": ["node scripts/renovate-release-fragments.mjs --kind Fixed --body 'Refreshed locked dependency versions within their ranges.'"],
+      "fileFilters": [".changes/pending/*.yaml"],
+      "executionMode": "branch"
+    }
+  },
+  "postUpgradeTasks": {
+    "commands": ["node scripts/renovate-release-fragments.mjs --kind {{#if isVulnerabilityAlert}}Security{{else}}Fixed{{/if}} --body 'Updated {{{depName}}} to {{{newVersion}}}.'"],
+    "fileFilters": [".changes/pending/*.yaml"],
+    "executionMode": "update"
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The stock images the agent runs: Caddy and lego",
+      "managerFilePatterns": ["/^apps/agent/upstream-releases\\.json$/"],
+      "matchStrings": [
+        "\"repository\": \"docker\\.io/(?:library/)?(?<depName>[^\"]+)\",\\s+\"tag\": \"(?<currentValue>[^\"]+)\",\\s+\"digest\": \"(?<currentDigest>sha256:[a-f0-9]{64})\""
+      ],
+      "datasourceTemplate": "docker"
+    }
+  ],
+  "packageRules": [
+    { "description": "No major updates, for any manager", "matchUpdateTypes": ["major"], "enabled": false },
+    {
+      "description": "A 0.x minor is a semver-breaking release, so it is held like a major, for any manager",
+      "matchCurrentVersion": "/^0\\./",
+      "matchUpdateTypes": ["minor"],
+      "enabled": false
+    },
+    {
+      "description": "A link: dependency is a package of the telo/ submodule: it moves with the submodule's pin, by hand, in one pull request that also upgrades the authoring agent's imports",
+      "matchCurrentValue": "/^link:/",
+      "enabled": false
+    },
+    {
+      "description": "lucide-react, radix-ui and yaml are held by overrides in pnpm-workspace.yaml to the releases Telo's packages are proven against; they move by hand, with the overrides",
+      "matchPackageNames": ["lucide-react", "radix-ui", "yaml"],
+      "enabled": false
+    },
+    { "description": "Pin action and base-image digests", "matchManagers": ["github-actions", "dockerfile", "helm-values", "helmv3"], "pinDigests": true },
+    {
+      "description": "A stock image's update pins its platforms, then adds its fragment",
+      "matchFileNames": ["apps/agent/upstream-releases.json"],
+      "postUpgradeTasks": {
+        "commands": [
+          "node apps/agent/scripts/pin-upstream-releases.mjs",
+          "node scripts/renovate-release-fragments.mjs --kind {{#if isVulnerabilityAlert}}Security{{else}}Fixed{{/if}} --body 'Updated {{{depName}}} to {{{newVersion}}}.'"
+        ],
+        "fileFilters": [".changes/pending/*.yaml", "apps/agent/upstream-releases.json"],
+        "executionMode": "update"
+      }
+    }
+  ]
+}

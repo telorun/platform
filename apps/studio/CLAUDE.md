@@ -2,7 +2,7 @@
 
 Loaded when working under `apps/studio/`. Repo-wide rules live in the root `CLAUDE.md` (Radix primitives, `lucide-react` icons). The runner contract the editor talks to is `packages/runner-protocol/README.md`; the agent's question protocol in `apps/authoring-agent/CLAUDE.md`; the module-graph projection the topology view draws in `analyzer/nodejs/CLAUDE.md` § Module graph.
 
-**Every change to Studio ships a fragment** naming the `apps/studio` unit (`telo release add --unit apps/studio --kind <Kind> --body "…"`, never written by hand). The package is private, but Studio is a release unit: its `CHANGELOG.md`, its version, and the `studio-web` image and chart versions all come from it — the image and the chart are the `docker` and `helm` anchors of the unit's row in `telo-workspace.yaml`, so a Dockerfile-only or chart-only change releases it too. `publish-docker.yml` builds the `studio-web` image and pushes its chart from those `docker` and `helm` rows of `telo release order`.
+**Every change to Studio ships a fragment** naming the `apps/studio` unit (`telo release add --unit apps/studio --kind <Kind> --body "…"`, never written by hand). The package is private, but Studio is a release unit: its `CHANGELOG.md`, its version, and the `studio-web` image and chart versions all come from it — the image and the chart are the `docker` and `helm` anchors of the unit's row in `telo-workspace.yaml`, so a Dockerfile-only or chart-only change releases it too. `publish-images.yml` builds the `studio-web` image from the unit's `docker` row of `telo release order`, and `publish.yml` pushes its chart from the `helm` row.
 
 ## Run
 

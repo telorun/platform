@@ -1,0 +1,482 @@
+name: Publish
+
+# Releases from `main`, with `telo release`; nothing else publishes. A push to `main` opens or updates
+# the release pull request (head `release-version/main`, `chore(release): version`) from what `telo
+# release status` plans. Only the MERGE of that pull request releases: any other push — an import
+# carrying versions this repository never published among them — publishes nothing. The merge is
+# recognised by GitHub's own record of it (`scripts/release-pull-request.mjs`), never by a message.
+#
+# What a release does, in order, from the merge commit:
+#
+#   units     the units the commit moved (`scripts/release-units.mjs`), each tagged `<unit>@<version>`.
+#   images    studio-web, the authoring agent's image and its module (`publish-images.yml`).
+#   control-plane   its images, files, signature, bundles and GitHub release (`control-plane-release.yml`).
+#   studio-server   its executables and GitHub release (`studio-server-release.yml`).
+#   studio    the desktop installers and the web build on its GitHub release (`studio-release.yml`); it
+#             starts once the Studio server's release it embeds is published, and runs whenever the
+#             release moved `apps/studio`.
+#   redirect  the telo.sh redirects of the Studio server's installers, after studio: a refused rule fails
+#             the run, never holds the installers back.
+#   charts    the Helm charts of the moved units, once the images they name exist.
+#   verify    every release page holds exactly its assets, and none is a draft: the run FAILS otherwise.
+#
+# A failed run is healed by re-running it (or by dispatching Publish with the merge commit): every step
+# skips what is already published. One that needs a code change is never published; the next release
+# takes the next version.
+#
+# CREDENTIALS. The repository holds none until its cutover, and then every job that needs one runs only
+# when it is held: `credentials` reads which are, prints a notice for each that is not, and the jobs
+# behind it skip. A missing credential never fails a run. No job here restores or saves a cache, and
+# every checkout drops its credentials; `release-pr` is the one that keeps the bot token, to push the
+# release pull request's branch.
+
+on:
+  push:
+    branches: [main]
+  # Recovery: releases the merge commit of a release pull request again; every step derives its work
+  # from what is already published.
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: 'The merge commit of a release pull request to release again; empty → the commit this run is at.'
+        type: string
+        default: ''
+
+# One run at a time, and a run in flight is never cancelled. GitHub does cancel a PENDING run of a shared
+# group whatever `cancel-in-progress` says, so a later push can cancel a queued release-merge run:
+# dispatching Publish with that `commit` releases it (RELEASING.md).
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # Is this push the release? The only commit that releases is the merge of the release pull request.
+  gate:
+    name: Is this the release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read # lists the commit's pull requests
+    outputs:
+      commit: ${{ steps.commit.outputs.commit }}
+      release: ${{ steps.release.outputs.release }}
+    steps:
+      - name: Name the commit
+        id: commit
+        env:
+          GIVEN: ${{ inputs.commit }}
+          SHA: ${{ github.sha }}
+        run: |
+          [[ "${GIVEN:-$SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::'${GIVEN:-$SHA}' is not a commit hash."; exit 1; }
+          echo "commit=${GIVEN:-$SHA}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ steps.commit.outputs.commit }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Is it the merge of the release pull request
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          COMMIT: ${{ steps.commit.outputs.commit }}
+        run: node scripts/release-pull-request.mjs --commit "$COMMIT"
+
+  # The release pull request, on every push to main: its branch is rebuilt from what `telo release status`
+  # plans, and with nothing planned no pull request is opened. It is pushed with the bot token, so its
+  # checks start; without that token this job skips.
+  release-pr:
+    name: Release pull request
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Is the bot token held
+        id: bot
+        env:
+          TOKEN: ${{ secrets.TELO_BOT_TOKEN }}
+        run: |
+          if [ -n "$TOKEN" ]; then
+            echo "held=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "held=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=No release pull request::TELO_BOT_TOKEN is not held, so no release pull request is opened or updated."
+          fi
+
+      # The bot token, so the release pull request is pushed by the bot and its required checks start
+      # without a re-run.
+      - name: Checkout
+        if: steps.bot.outputs.held == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0 # zizmor: ignore[artipacked] the job pushes with TELO_BOT_TOKEN and uploads no artifact
+        with:
+          submodules: recursive
+          fetch-depth: 0
+          token: ${{ secrets.TELO_BOT_TOKEN }}
+
+      - name: Setup pnpm
+        if: steps.bot.outputs.held == 'true'
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node.js
+        if: steps.bot.outputs.held == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      # The root `preinstall` installs and builds `telo/` first: the planner is its CLI.
+      - name: Install dependencies
+        if: steps.bot.outputs.held == 'true'
+        run: pnpm install --frozen-lockfile
+
+      # A linking crate's cargo layer reads its closure across every platform
+      # (`cargo metadata --locked --offline`), so every platform's crates are fetched first.
+      - name: Fetch every platform's crates
+        if: steps.bot.outputs.held == 'true'
+        run: cargo fetch --locked
+
+      # Writes every planned version into each package of its unit, the changelogs and the ledger; the
+      # plan it printed as markdown, before it consumed the fragments and within the body's budget, is the body.
+      - name: Apply the release plan
+        if: steps.bot.outputs.held == 'true'
+        run: |
+          set -euo pipefail
+          budget="$(node scripts/release-pr-body.mjs --budget)"
+          node telo/cli/nodejs/bin/telo.mjs release apply --base HEAD -o markdown --max-length "$budget" > "$RUNNER_TEMP/release-notes.md"
+          node scripts/release-pr-body.mjs "$RUNNER_TEMP/release-notes.md" > "$RUNNER_TEMP/release-body.md"
+
+      - name: Open or rebuild the release pull request
+        if: steps.bot.outputs.held == 'true'
+        uses: peter-evans/create-pull-request@c5a7806660adbe173f04e3e038b0ccdcd758773c # v6.1.0
+        with:
+          token: ${{ secrets.TELO_BOT_TOKEN }}
+          branch: release-version/main
+          base: main
+          title: "chore(release): version"
+          commit-message: "chore(release): version"
+          body-path: ${{ runner.temp }}/release-body.md
+
+  # Which credentials are held, and so which jobs run. It runs only for a release, in the environment
+  # that admits `main` alone, so the signing key is readable here and nowhere else before the signing job.
+  # A credential not held prints a notice and its jobs skip; this job never fails for want of one.
+  credentials:
+    name: Which credentials are held
+    needs: gate
+    if: needs.gate.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    environment: release-signing
+    permissions:
+      contents: read
+    outputs:
+      bot: ${{ steps.held.outputs.bot }}
+      dockerhub: ${{ steps.held.outputs.dockerhub }}
+      ghcr: ${{ steps.held.outputs.ghcr }}
+      signing: ${{ steps.held.outputs.signing }}
+      redirect: ${{ steps.held.outputs.redirect }}
+      pages: ${{ steps.held.outputs.pages }}
+    steps:
+      - name: Read what is held
+        id: held
+        env:
+          BOT: ${{ secrets.TELO_BOT_TOKEN }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          GHCR: ${{ vars.PUBLISH_TO_GHCR }}
+          SIGNING: ${{ secrets.TELO_RELEASE_SIGNING_KEY }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ZONE_ID: ${{ secrets.CLOUDFLARE_ZONE_ID }}
+          PAGES: ${{ secrets.STUDIO_PAGES_TOKEN }}
+        run: |
+          held() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
+          missing() { echo "::notice title=Skipped: $1::$2"; echo "- $1: $2" >> "$GITHUB_STEP_SUMMARY"; }
+          echo "### Credentials not held" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$BOT" ]; then held bot true; else held bot false; missing "the unit tags and every release" "TELO_BOT_TOKEN is not held"; fi
+          if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then held dockerhub true; else held dockerhub false; missing "the control plane's and the authoring agent's images" "DOCKERHUB_USERNAME and DOCKERHUB_TOKEN are not both held"; fi
+          if [ "$GHCR" = true ]; then held ghcr true; else held ghcr false; missing "the studio-web image, the module, the charts and the release artifact" "the repository variable PUBLISH_TO_GHCR is not true: the GHCR packages do not admit this repository yet"; fi
+          if [ -n "$SIGNING" ]; then held signing true; else held signing false; missing "the control plane's release" "TELO_RELEASE_SIGNING_KEY is not held by the release-signing environment"; fi
+          if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ZONE_ID" ]; then held redirect true; else held redirect false; missing "the telo.sh redirects" "CLOUDFLARE_API_TOKEN and CLOUDFLARE_ZONE_ID are not both held"; fi
+          if [ -n "$PAGES" ]; then held pages true; else held pages false; missing "Studio's pages" "STUDIO_PAGES_TOKEN is not held"; fi
+
+  # The units the merge moved, tagged `<unit>@<version>` on the release commit before anything publishes.
+  units:
+    name: Read and tag the released units
+    needs: [gate, credentials]
+    if: needs.credentials.outputs.bot == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      units: ${{ steps.units.outputs.units }}
+      control-plane: ${{ steps.moved.outputs.control-plane }}
+      studio-server: ${{ steps.moved.outputs.studio-server }}
+      studio: ${{ steps.moved.outputs.studio }}
+      authoring-agent: ${{ steps.moved.outputs.authoring-agent }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.gate.outputs.commit }}
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      # The root `preinstall` installs and builds `telo/` first: `telo release order` is its CLI.
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Read the units the release commit moved
+        id: units
+        env:
+          COMMIT: ${{ needs.gate.outputs.commit }}
+        run: node scripts/release-units.mjs --commit "$COMMIT"
+
+      - name: Name what moved
+        id: moved
+        env:
+          UNITS: ${{ steps.units.outputs.units }}
+        run: |
+          set -euo pipefail
+          [ "$UNITS" != "[]" ] || { echo "::error::the release pull request moved no unit."; exit 1; }
+          version() { jq -r --arg key "$1" '[.[] | select(.key == $key)][0].version // ""' <<<"$UNITS"; }
+          {
+            echo "control-plane=$(version apps/control-plane)"
+            echo "studio-server=$(version apps/studio-server)"
+            echo "studio=$(version apps/studio)"
+            echo "authoring-agent=$(version apps/authoring-agent)"
+          } >> "$GITHUB_OUTPUT"
+
+      # The bot token, since the rulesets let only the release workflows create tags. A tag that
+      # names the commit is found in place, so a re-run tags what an earlier one did not.
+      - name: Tag the released units
+        env:
+          GH_TOKEN: ${{ secrets.TELO_BOT_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          MOVED_UNITS: ${{ steps.units.outputs.units }}
+        run: node scripts/release-tag.mjs
+
+  images:
+    name: Images and module
+    needs: [gate, credentials, units]
+    if: needs.units.result == 'success' && (needs.credentials.outputs.ghcr == 'true' || needs.credentials.outputs.dockerhub == 'true')
+    permissions:
+      contents: read
+      packages: write # zizmor: ignore[excessive-permissions] the called jobs push to GHCR
+      security-events: write # the called jobs upload their Trivy findings
+    uses: $/.github/workflows/publish-images.yml
+    with:
+      commit: ${{ needs.gate.outputs.commit }}
+      units: ${{ needs.units.outputs.units }}
+      ghcr: ${{ needs.credentials.outputs.ghcr == 'true' }}
+      dockerhub: ${{ needs.credentials.outputs.dockerhub == 'true' }}
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
+  # The control plane's release, `apps/control-plane@<version>`, whenever the release moved its group.
+  control-plane:
+    name: Control plane
+    needs: [gate, credentials, units]
+    if: >-
+      needs.units.result == 'success' && needs.units.outputs.control-plane != '' &&
+      needs.credentials.outputs.dockerhub == 'true' && needs.credentials.outputs.ghcr == 'true' &&
+      needs.credentials.outputs.signing == 'true'
+    permissions:
+      contents: write # zizmor: ignore[excessive-permissions] the called jobs create the control plane's release
+      packages: write # zizmor: ignore[excessive-permissions] the called signing job pushes the release artifact to GHCR
+      security-events: write # the called jobs upload their Trivy findings
+    uses: $/.github/workflows/control-plane-release.yml
+    with:
+      commit: ${{ needs.gate.outputs.commit }}
+      publish: true
+      redirect: ${{ needs.credentials.outputs.redirect == 'true' }}
+    # An environment secret reaches a called workflow only when passed by name; the called job's
+    # `environment: release-signing` supplies its value.
+    secrets:
+      TELO_RELEASE_SIGNING_KEY: ${{ secrets.TELO_RELEASE_SIGNING_KEY }}
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ZONE_ID: ${{ secrets.CLOUDFLARE_ZONE_ID }}
+
+  # The Studio server's release, `apps/studio-server@<version>`, whenever the release moved the unit.
+  studio-server:
+    name: Studio server
+    needs: [gate, credentials, units]
+    if: needs.units.result == 'success' && needs.units.outputs.studio-server != ''
+    permissions:
+      contents: write # zizmor: ignore[excessive-permissions] the called jobs create the Studio server's release
+      packages: read # the called job reads the telo release artifact
+    uses: $/.github/workflows/studio-server-release.yml
+    with:
+      commit: ${{ needs.gate.outputs.commit }}
+      publish: true
+      redirect: false # moved by `studio-server-redirect`, after Studio, so a refused rule never holds the installers back
+
+  # Studio's release, `apps/studio@<version>`, whenever the release moved `apps/studio`. It waits for the
+  # Studio server's job (not its redirect) — the desktop builds embed that release — but its own condition never reads the
+  # server's result as "skipped, so skip": a server that was not moved is already published at its version,
+  # and one whose job failed leaves this job skipped under a red run, which `verify` names.
+  studio:
+    name: Studio
+    needs: [gate, credentials, units, studio-server]
+    if: >-
+      ${{ !cancelled() && needs.units.result == 'success' && needs.units.outputs.studio != '' &&
+      (needs.studio-server.result == 'success' || needs.studio-server.result == 'skipped') }}
+    permissions:
+      contents: write # zizmor: ignore[excessive-permissions] the called job creates Studio's release
+    uses: $/.github/workflows/studio-release.yml
+    with:
+      commit: ${{ needs.gate.outputs.commit }}
+      publish: true
+      pages: ${{ needs.credentials.outputs.pages == 'true' }}
+    secrets:
+      STUDIO_PAGES_TOKEN: ${{ secrets.STUDIO_PAGES_TOKEN }}
+
+  # `telo.sh/studio.sh` and `/studio.ps1` move to the Studio server's release, forward only, once Studio's
+  # installers are built: a rule that is missing or duplicated fails this job and the run, never Studio.
+  studio-server-redirect:
+    name: Point telo.sh at the Studio server's installers
+    needs: [gate, credentials, units, studio-server, studio]
+    if: >-
+      ${{ !cancelled() && needs.studio-server.result == 'success' && needs.credentials.outputs.redirect == 'true' &&
+      (needs.studio.result == 'success' || needs.studio.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.gate.outputs.commit }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - name: Update the redirect rules
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ZONE: ${{ secrets.CLOUDFLARE_ZONE_ID }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          VERSION: ${{ needs.units.outputs.studio-server }}
+        run: node scripts/telo-sh-redirects.mjs move --unit apps/studio-server --version "$VERSION"
+
+  # The charts of the moved units, once the images they name exist: a chart's `version` and `appVersion` are
+  # its unit's version, the tag the image jobs pushed. A version the registry serves is skipped.
+  charts:
+    name: Publish the Helm charts
+    needs: [gate, credentials, units, images, control-plane]
+    if: ${{ !cancelled() && !failure() && needs.units.result == 'success' && needs.credentials.outputs.ghcr == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # zizmor: ignore[excessive-permissions] pushes the charts to GHCR
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.gate.outputs.commit }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      # `telo release order` names each chart's directory and destination; the install builds the CLI.
+      # codeql[actions/cache-poisoning/poisonable-step] the job runs the release commit, and no job here restores or saves a cache.
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      # Only the charts whose images this run pushed: the control plane's pair when its release ran, Studio's
+      # when the images job did. A chart of a unit whose images were skipped waits for the run that has them.
+      - name: Package and push the charts
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UNITS: ${{ needs.units.outputs.units }}
+          CONTROL_PLANE: ${{ needs.control-plane.result }}
+          IMAGES: ${{ needs.images.result }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          keys='[]'
+          [ "$CONTROL_PLANE" != success ] || keys=$(jq -c '. + ["apps/control-plane", "apps/agent"]' <<<"$keys")
+          [ "$IMAGES" != success ] || keys=$(jq -c '. + ["apps/studio"]' <<<"$keys")
+          MOVED_UNITS=$(jq -c --argjson keys "$keys" '[.[] | select(.key as $k | $keys | index($k))]' <<<"$UNITS")
+          export MOVED_UNITS
+          echo "${GITHUB_TOKEN}" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
+          node scripts/publish-charts.mjs
+
+  # The run ends here, and ends red when a release is not whole: a moved unit's page must hold exactly its
+  # assets and be published. Studio's page is the one a missing installer or a stray file fails. With no
+  # credential held there is nothing to verify and the run says so.
+  verify:
+    name: Verify the releases
+    needs: [gate, credentials, units, images, control-plane, studio-server, studio, studio-server-redirect, charts]
+    if: ${{ !cancelled() && needs.gate.outputs.release == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.gate.outputs.commit }}
+          persist-credentials: false
+
+      # A job that ran and did not succeed fails the run; a skipped one is explained by a notice above.
+      - name: Every job that ran succeeded
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          bad=$(jq -r 'to_entries[] | select(.value.result == "failure" or .value.result == "cancelled") | .key' <<<"$RESULTS")
+          [ -z "$bad" ] || { echo "::error::did not succeed: $(tr '\n' ' ' <<<"$bad")"; exit 1; }
+
+      - name: Nothing to verify without the bot token
+        id: held
+        env:
+          BOT: ${{ needs.credentials.outputs.bot }}
+        run: |
+          if [ "$BOT" != true ]; then
+            echo "::notice title=Nothing released::the bot token is not held, so this merge released nothing."
+            echo "verify=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "verify=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Studio first: the release whose installers were once missing without a failure.
+      - name: Studio's release holds its installers and web build
+        if: steps.held.outputs.verify == 'true' && needs.units.outputs.studio != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.units.outputs.studio }}
+        run: node scripts/release-assets.mjs check-release --unit apps/studio --version "$VERSION" --published
+
+      - name: The Studio server's release holds its executables and installers
+        if: steps.held.outputs.verify == 'true' && needs.units.outputs.studio-server != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.units.outputs.studio-server }}
+        run: node scripts/release-assets.mjs check-release --unit apps/studio-server --version "$VERSION" --published
+
+      - name: The control plane's release holds its files, programs and bundles
+        if: >-
+          steps.held.outputs.verify == 'true' && needs.units.outputs.control-plane != '' &&
+          needs.credentials.outputs.dockerhub == 'true' && needs.credentials.outputs.ghcr == 'true' &&
+          needs.credentials.outputs.signing == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.units.outputs.control-plane }}
+        run: node scripts/release-assets.mjs check-release --unit apps/control-plane --version "$VERSION" --published

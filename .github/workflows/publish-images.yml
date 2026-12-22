@@ -1,0 +1,171 @@
+name: Publish images and the authoring agent's module
+
+# What a release publishes beside the control plane's release (`control-plane-release.yml`), each
+# only for the units the release commit moved (`units`, the rows `scripts/release-units.mjs` read
+# from it) and each skipped, with a notice, when its credential is not held:
+#
+#   studio-web      `ghcr.io/telorun/studio-web`, the `apps/studio` unit's image, for amd64 and arm64.
+#   authoring-agent `docker.io/telorun/authoring-agent` (`-slim` tags), built on the published
+#                   `telorun/node` of the PINNED telo (the version of `telo/`).
+#   module          the authoring agent's module artifact, `oci://ghcr.io/telorun/authoring-agent`
+#                   (its `chat` library inside it).
+#
+# Every image is built, scanned and only then pushed (`.github/actions/build-scan-push-image`): a
+# Critical or High Trivy finding that has a fix fails the job with nothing pushed, and a pushed image
+# carries an SBOM and a provenance attestation. A tag `latest` moves only forward. No job restores or
+# saves a cache: what these jobs build is what ships. The charts are published by Publish itself, once
+# every image they name exists.
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        description: 'The merge commit of the release pull request, which every job builds.'
+        type: string
+        required: true
+      units:
+        description: 'JSON array of {key, name, version, ecosystem, tag}: the units the release commit moved (release-units.mjs).'
+        type: string
+        required: true
+      ghcr:
+        description: 'Whether GHCR may be pushed to (studio-web, the module).'
+        type: boolean
+        default: false
+      dockerhub:
+        description: 'Whether Docker Hub may be pushed to (the authoring agent).'
+        type: boolean
+        default: false
+    secrets:
+      DOCKERHUB_USERNAME:
+        description: 'Docker Hub account the telorun/* images are pushed with.'
+        required: false
+      DOCKERHUB_TOKEN:
+        description: 'Access token of that Docker Hub account.'
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  studio-web:
+    name: Publish ghcr.io/telorun/studio-web
+    if: inputs.ghcr && contains(fromJSON(inputs.units).*.key, 'apps/studio')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # zizmor: ignore[excessive-permissions] pushes the image to GHCR
+      security-events: write # uploads the Trivy findings
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.commit }}
+          submodules: recursive
+          fetch-depth: 0 # tags for the forward-only `latest`
+          fetch-tags: true
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute the image tags
+        id: tags
+        env:
+          MOVED_UNITS: ${{ inputs.units }}
+        run: node scripts/image-tags.mjs --key apps/studio --sha "$(git rev-parse --short HEAD)"
+
+      - name: Build, scan and push
+        if: steps.tags.outputs.version != ''
+        uses: $/.github/actions/build-scan-push-image
+        with:
+          context: .
+          file: apps/studio/Dockerfile
+          target: production
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ steps.tags.outputs.tags }}
+          push: "true"
+          repository: telorun/studio-web
+
+  authoring-agent:
+    name: Publish docker.io/telorun/authoring-agent
+    if: inputs.dockerhub && contains(fromJSON(inputs.units).*.key, 'apps/authoring-agent')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write # uploads the Trivy findings
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.commit }}
+          submodules: recursive
+          fetch-depth: 0 # tags for the forward-only `latest`
+          fetch-tags: true
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # `<destination>:<version>-slim` and `:sha-*-slim`, and `:latest-slim` when no tag of the unit names a higher version.
+      - name: Compute the image tags
+        id: tags
+        env:
+          MOVED_UNITS: ${{ inputs.units }}
+        run: node scripts/image-tags.mjs --key apps/authoring-agent --sha "$(git rev-parse --short HEAD)" --suffix -slim
+
+      # The image embeds the Telo half of the prompt, staged from `telo/`.
+      - name: Stage the authoring primer
+        run: node scripts/stage-authoring-primer.mjs
+
+      - name: Read the pinned telo's version
+        id: telo
+        run: echo "version=$(jq -r .version telo/cli/nodejs/package.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Build, scan and push
+        if: steps.tags.outputs.version != ''
+        uses: $/.github/actions/build-scan-push-image
+        with:
+          context: .
+          file: apps/authoring-agent/Dockerfile
+          target: production
+          build-args: |
+            TELO_NODE_VERSION=${{ steps.telo.outputs.version }}
+          tags: ${{ steps.tags.outputs.tags }}
+          push: "true"
+          repository: telorun/authoring-agent
+
+  # The module is pushed by the pinned CLI without its controllers, and only when the registry does not
+  # hold the version: a re-run pushes what an earlier one did not.
+  module:
+    name: Publish the authoring agent's module
+    if: inputs.ghcr && contains(fromJSON(inputs.units).*.key, 'apps/authoring-agent')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # zizmor: ignore[excessive-permissions] pushes the module to GHCR
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.commit }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      # The CLI is built, and the root's dependencies are installed, as every release job does.
+      # codeql[actions/cache-poisoning/poisonable-step] the job runs the release commit, and no job here restores or saves a cache.
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      # The OCI transport reads the ambient Docker credential chain, so logging in is what authorizes the push.
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the module
+        run: node scripts/publish-module.mjs --unit apps/authoring-agent

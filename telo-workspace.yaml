@@ -7,7 +7,8 @@ release:
     docker: { registry: docker.io/telorun }
     helm: { registry: oci://ghcr.io/telorun/charts }
   units:
-    - { path: apps/authoring-agent, ecosystem: [telo, docker] }
+    # Its image too is built from the repository root, for the staged primer.
+    - { path: apps/authoring-agent, ecosystem: { telo: ., docker: { ".": { context: . } } } }
     - { path: packages/agent-protocol, ecosystem: cargo }
     # Images are built from the repository root: each Dockerfile's
     # `Dockerfile.dockerignore` admits only what that image builds from.

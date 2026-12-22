@@ -2,7 +2,7 @@ kind: Telo.Application
 metadata:
   name: AuthoringAgent
   version: 0.48.0
-  repository: https://github.com/telorun/telo
+  repository: https://github.com/telorun/platform
   description: |
     AI manifest-authoring agent. Thin HTTP/SSE root over the `chat` library, which
     owns the chat backend (Anthropic-backed Ai.AgentStream + fs/shell tools + SQLite

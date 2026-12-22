@@ -13,7 +13,7 @@ keywords:
   - deploy
 home: https://telo.run
 sources:
-  - https://github.com/telorun/telo
+  - https://github.com/telorun/platform
 dependencies:
   # The agent chart of the same commit, carried inside this one; its values are `agent.*`.
   - name: telo-agent

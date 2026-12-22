@@ -1,0 +1,188 @@
+name: Release checks
+
+# What the release pull request (head `release-version/main`) is held to beyond what every pull request
+# already is. Images build and scan (`images.yml`), the charts run end to end on kind (`e2e.yml`) and
+# the static checks and tests run (`test.yaml`) for every pull request, the release's too. This adds
+# what only a release builds, with nothing pushed and no credential:
+#
+#   - `telo release check`: a consistent plan can be formed over the versions the pull request wrote;
+#   - the control plane's executables and files, rendered and held to the release's list of assets, and
+#     the signed payload built from them (the signing itself needs the key, which no pull request has);
+#   - every Studio server executable, each target on its own OS, and its files;
+#   - Studio's four desktop builds (Tauri) and the web build, held to the list of the release's assets:
+#     the same jobs the release runs, so a broken bundle is found before the merge;
+#   - the authoring agent's module, pushed to nowhere (`telo publish --dry-run`).
+#
+# Only the units the pull request moves are built. A pull request that is not the release's passes
+# `Release PR results` at once. Merging the release pull request is what releases (`publish.yml`).
+#
+# The release pull request is the one the bot opens, so its checks start; a branch of that name in a
+# fork is not it.
+
+on:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: release-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  scope:
+    name: Is this the release pull request
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.scope.outputs.release }}
+      commit: ${{ github.event.pull_request.head.sha }}
+      control-plane: ${{ steps.moved.outputs.control-plane }}
+      studio-server: ${{ steps.moved.outputs.studio-server }}
+      studio: ${{ steps.moved.outputs.studio }}
+      authoring-agent: ${{ steps.moved.outputs.authoring-agent }}
+    steps:
+      - name: Read the head
+        id: scope
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          if [ "$HEAD_REF" = release-version/main ] && [ "$HEAD_REPOSITORY" = "$REPOSITORY" ]; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "This is not the release pull request; nothing is added to its checks."
+          fi
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: steps.scope.outputs.release == 'true'
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup pnpm
+        if: steps.scope.outputs.release == 'true'
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node.js
+        if: steps.scope.outputs.release == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      # The root `preinstall` installs and builds `telo/` first: the planner is its CLI.
+      - name: Install dependencies
+        if: steps.scope.outputs.release == 'true'
+        run: pnpm install --frozen-lockfile
+
+      # A linking crate's cargo layer reads its closure across every platform
+      # (`cargo metadata --locked --offline`), so every platform's crates are fetched first.
+      - name: Fetch every platform's crates
+        if: steps.scope.outputs.release == 'true'
+        run: cargo fetch --locked
+
+      # The fragments the release consumed are gone from this branch, so coverage is not asked of it.
+      - name: Check the release plan
+        if: steps.scope.outputs.release == 'true'
+        run: pnpm run telo release check --base origin/main
+
+      - name: Read the units the pull request moves
+        id: units
+        if: steps.scope.outputs.release == 'true'
+        run: node scripts/release-units.mjs --commit HEAD --base "$(git merge-base origin/main HEAD)"
+
+      - name: Name what moves
+        id: moved
+        if: steps.scope.outputs.release == 'true'
+        env:
+          UNITS: ${{ steps.units.outputs.units }}
+        run: |
+          set -euo pipefail
+          [ "$UNITS" != "[]" ] || { echo "::error::the release pull request moves no unit."; exit 1; }
+          version() { jq -r --arg key "$1" '[.[] | select(.key == $key)][0].version // ""' <<<"$UNITS"; }
+          {
+            echo "control-plane=$(version apps/control-plane)"
+            echo "studio-server=$(version apps/studio-server)"
+            echo "studio=$(version apps/studio)"
+            echo "authoring-agent=$(version apps/authoring-agent)"
+          } >> "$GITHUB_OUTPUT"
+
+  # Called with `publish: false`: the publishing jobs of these workflows are skipped, so nothing is pushed.
+  # The permissions are those the called jobs declare for publishing, which a caller must grant.
+  control-plane:
+    name: Control plane
+    needs: scope
+    if: needs.scope.outputs.control-plane != ''
+    permissions:
+      contents: write # zizmor: ignore[excessive-permissions] the called publishing jobs, skipped here, declare it
+      packages: write # zizmor: ignore[excessive-permissions] the called publishing jobs, skipped here, declare it
+      security-events: write # zizmor: ignore[excessive-permissions] the called publishing jobs, skipped here, declare it
+    uses: $/.github/workflows/control-plane-release.yml
+    with:
+      commit: ${{ needs.scope.outputs.commit }}
+      publish: false
+
+  studio-server:
+    name: Studio server
+    needs: scope
+    if: needs.scope.outputs.studio-server != ''
+    permissions:
+      contents: write # zizmor: ignore[excessive-permissions] the called publishing jobs, skipped here, declare it
+      packages: read # the called job reads the telo release artifact
+    uses: $/.github/workflows/studio-server-release.yml
+    with:
+      commit: ${{ needs.scope.outputs.commit }}
+      publish: false
+
+  studio:
+    name: Studio
+    needs: scope
+    if: needs.scope.outputs.studio != ''
+    permissions:
+      contents: write # zizmor: ignore[excessive-permissions] the called release job declares it and publishes only when asked
+    uses: $/.github/workflows/studio-release.yml
+    with:
+      commit: ${{ needs.scope.outputs.commit }}
+      publish: false
+
+  authoring-agent:
+    name: The authoring agent's module
+    needs: scope
+    if: needs.scope.outputs.authoring-agent != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.scope.outputs.commit }}
+          submodules: recursive
+          persist-credentials: false
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      # Analyzes the manifest, measures its floor and compares its pin with the published one; pushes nothing.
+      - name: Publish the module as a dry run
+        run: node scripts/publish-module.mjs --unit apps/authoring-agent --dry-run
+
+  # The one check to require: it passes at once on a pull request that is not the release's.
+  results:
+    name: Release PR results
+    needs: [scope, control-plane, studio-server, studio, authoring-agent]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job that ran succeeded
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          bad=$(jq -r 'to_entries[] | select(.value.result == "failure" or .value.result == "cancelled") | .key' <<<"$RESULTS")
+          [ -z "$bad" ] || { echo "::error::did not succeed: $(tr '\n' ' ' <<<"$bad")"; exit 1; }

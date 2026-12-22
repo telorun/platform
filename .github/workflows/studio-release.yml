@@ -1,0 +1,366 @@
+name: Release Studio
+
+# Studio's release, `apps/studio@<version>`: the desktop installers and the web build, as the assets of
+# one GitHub release of this repository. Called by Publish when the release moved `apps/studio`
+# (`publish: true`), and by the release pull request's checks (`publish: false`), which run the same
+# builds and the same checks and attach nothing. The web image and its chart are the unit's `docker` and
+# `helm` rows, published with the other images and charts.
+#
+# The release holds exactly these assets, and Publish fails when any is missing from it afterwards:
+#
+#   macOS arm64 `.dmg`, macOS x64 `.dmg`, Windows `.msi`, Windows NSIS `.exe`, Linux `.AppImage`,
+#   Linux `.deb`, and `studio-web.tar.gz`.
+#
+# The desktop artifacts of this run are named `studio-desktop-<label>` and the web build `studio-web-tarball`;
+# the release job downloads by those names alone, so no other artifact of the run (the Studio server's
+# `studio-server-*` among them) can reach the page, and `release-assets.mjs` fails the run on any file
+# that is not one of the seven.
+#
+# Each installer carries the released `telo-studio-server` of this commit's version as its sidecar. A
+# publishing run takes it from the release `apps/studio-server@<version>`, which Publish has published
+# before it starts this one, and fails at once when that release is not published. A pull request's run
+# stages a placeholder of the same name, since its version is not published: the Tauri build and the
+# bundling are what it checks, and the server's own executables are built by its release checks.
+#
+# No job restores or saves a cache: what these jobs build is what ships.
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        description: 'The commit the release is built from: the merge of the release pull request, or a pull request''s head.'
+        type: string
+        required: true
+      publish:
+        description: 'Whether to publish the GitHub release and the pages; false builds and checks only.'
+        type: boolean
+        default: false
+      pages:
+        description: 'Whether the web build is deployed to the Studio Pages repository (its credential is held).'
+        type: boolean
+        default: false
+    secrets:
+      STUDIO_PAGES_TOKEN:
+        description: 'Token with write access to telorun/studio, whose Pages branch the web build is deployed to.'
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  context:
+    name: Determine the release
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      server: ${{ steps.release.outputs.server }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+
+      - name: Read the release
+        id: release
+        run: |
+          set -euo pipefail
+          version=$(jq -r .version apps/studio/package.json)
+          server=$(sed -n 's/^version = "\(.*\)"$/\1/p' apps/studio-server/Cargo.toml | head -n 1)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::apps/studio/package.json holds '$version', not a final version."; exit 1; }
+          [ -n "$server" ] || { echo "::error::apps/studio-server/Cargo.toml holds no version."; exit 1; }
+          {
+            echo "version=$version"
+            echo "server=$server"
+          } >> "$GITHUB_OUTPUT"
+
+  # The web build, attached to the release as `studio-web.tar.gz` and deployed to the Pages repository.
+  web:
+    name: Studio's web build
+    needs: context
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.commit }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      # codeql[actions/cache-poisoning/poisonable-step] the job runs the release commit, and no job here restores or saves a cache.
+      - name: Build
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter "@telorun/studio..." build
+      # The pages serve a single-page application: a deep link falls back to its index.
+      - name: Pack
+        run: |
+          set -euo pipefail
+          test -f apps/studio/dist/index.html
+          cp apps/studio/dist/index.html apps/studio/dist/404.html
+          mkdir -p "$RUNNER_TEMP/web"
+          tar -czf "$RUNNER_TEMP/web/studio-web.tar.gz" -C apps/studio/dist .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: studio-web-tarball
+          path: ${{ runner.temp }}/web/studio-web.tar.gz
+          if-no-files-found: error
+
+  # One build per desktop target, the same four in both modes.
+  desktop:
+    name: Build (${{ matrix.label }})
+    needs: context
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            triple: aarch64-apple-darwin
+            server_os: darwin
+            server_arch: arm64
+            label: macos-arm64
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            triple: x86_64-apple-darwin
+            server_os: darwin
+            server_arch: amd64
+            label: macos-x64
+          - os: ubuntu-22.04
+            target: ''
+            triple: x86_64-unknown-linux-gnu
+            server_os: linux
+            server_arch: amd64
+            label: linux-x64
+          - os: windows-latest
+            target: ''
+            triple: x86_64-pc-windows-msvc
+            server_os: windows
+            server_arch: amd64
+            label: windows-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.commit }}
+          submodules: recursive
+          persist-credentials: false
+
+      # Tauri 2 system libraries (webkit2gtk + tray/appindicator + packaging).
+      # libdbus-1-dev is required from tauri 2.11: its `tao` 0.35 enables the
+      # `dbus` feature by default on Linux, and `libdbus-sys` builds via
+      # pkg-config against dbus-1.
+      - name: Install Linux dependencies
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            build-essential \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libdbus-1-dev
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      # No package or build cache anywhere in this job: what it builds ships.
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The sidecar is the released `telo-studio-server`, not a build made here: the server's own release
+      # prepares what it embeds (the signed telo release, Caddy, the session router, Studio's web build)
+      # with release root keys, and repeating that preparation here would be a second copy of it. Its
+      # version is the one `apps/studio-server` holds at this commit. The release must be published (a
+      # draft is not): the step fails at once otherwise, then holds the download to the release's
+      # `checksums.txt`. A failure fails the release: an editor that cannot run anything is the outcome
+      # the sidecar exists to prevent.
+      - name: Stage the telo-studio-server sidecar
+        if: inputs.publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SERVER_VERSION: ${{ needs.context.outputs.server }}
+          SERVER_OS: ${{ matrix.server_os }}
+          SERVER_ARCH: ${{ matrix.server_arch }}
+          TRIPLE: ${{ matrix.triple }}
+        run: |
+          set -euo pipefail
+          tag="apps/studio-server@$SERVER_VERSION"
+          exe=""
+          [ "$SERVER_OS" = windows ] && exe=".exe"
+          # The Linux desktop build is a glibc one (Ubuntu 22.04, glibc 2.35), so it takes the server's gnu build.
+          libc=""
+          [ "$SERVER_OS" = linux ] && libc="-gnu"
+          name="telo-studio-server-$SERVER_VERSION-$SERVER_OS-$SERVER_ARCH$libc$exe"
+          if [ "$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || echo true)" != false ]; then
+            echo "::error::$tag is not published: Studio's desktop build needs the Studio server's release of this commit."
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/server"
+          gh release download "$tag" --dir "$RUNNER_TEMP/server" --pattern "$name" --pattern checksums.txt
+          sum="sha256sum"
+          command -v sha256sum >/dev/null || sum="shasum -a 256"
+          (cd "$RUNNER_TEMP/server" && grep -F " $name" checksums.txt | $sum -c -)
+          node apps/studio/scripts/stage-runner-sidecar.mjs --triple "$TRIPLE" --from "$RUNNER_TEMP/server/$name"
+
+      - name: Stage a placeholder sidecar
+        if: ${{ !inputs.publish }}
+        shell: bash
+        env:
+          TRIPLE: ${{ matrix.triple }}
+        run: |
+          set -euo pipefail
+          printf '#!/bin/sh\nexit 1\n' > "$RUNNER_TEMP/placeholder"
+          chmod +x "$RUNNER_TEMP/placeholder"
+          node apps/studio/scripts/stage-runner-sidecar.mjs --triple "$TRIPLE" --from "$RUNNER_TEMP/placeholder"
+
+      - name: Build Tauri bundles
+        id: tauri
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: apps/studio
+          args: ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
+
+      # Find the single-file deliverables in the bundle tree: reading the filesystem sidesteps Windows
+      # path-format handling, and naming each bundle directory skips the macOS `.app` directory (shipped
+      # inside the .dmg) and the temporary images a bundler leaves beside it. `*/release/bundle` matches
+      # both the plain (`target/release`, Linux/Windows) and triple-scoped (`target/<triple>/release`,
+      # macOS `--target`) layouts. They are gathered into one directory, which must hold installers and
+      # nothing else.
+      - name: Gather the installers
+        shell: bash
+        env:
+          VERSION: ${{ needs.context.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/installers"
+          find apps/studio/src-tauri/target -type f \( \
+            -path '*/release/bundle/dmg/*.dmg' -o -path '*/release/bundle/msi/*.msi' -o -path '*/release/bundle/nsis/*.exe' \
+            -o -path '*/release/bundle/appimage/*.AppImage' -o -path '*/release/bundle/deb/*.deb' \) \
+            -exec cp {} "$RUNNER_TEMP/installers/" \;
+          ls -la "$RUNNER_TEMP/installers"
+          node scripts/release-assets.mjs check --unit apps/studio --version "$VERSION" --dir "$RUNNER_TEMP/installers" --allow-missing
+          [ -n "$(ls -A "$RUNNER_TEMP/installers")" ] || { echo "::error::the build produced no installer."; exit 1; }
+
+      - name: Upload the installers
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: studio-desktop-${{ matrix.label }}
+          path: ${{ runner.temp }}/installers/*
+          if-no-files-found: error
+
+  # Everything the release will attach, gathered and held to its list: all seven assets, nothing else.
+  # A pull request's run stops here; Publish's attaches them and publishes the release.
+  release:
+    name: Check and publish the GitHub release
+    needs: [context, web, desktop]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # zizmor: ignore[excessive-permissions] creates the release and attaches its files
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+
+      # By name: the installers of `studio-desktop-*` and the one web build, never a broader pattern.
+      - name: Download the installers
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: studio-desktop-*
+          path: ${{ runner.temp }}/assets
+          merge-multiple: true
+
+      - name: Download the web build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: studio-web-tarball
+          path: ${{ runner.temp }}/assets
+
+      - name: List the assets
+        run: ls -la "$RUNNER_TEMP/assets"
+
+      - name: Check the assets against the release's list
+        env:
+          VERSION: ${{ needs.context.outputs.version }}
+        run: node scripts/release-assets.mjs check --unit apps/studio --version "$VERSION" --dir "$RUNNER_TEMP/assets"
+
+      # A draft until every asset is attached and nothing else is, then published: never `latest`.
+      - name: Create, attach and publish
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.context.outputs.version }}
+        run: |
+          set -euo pipefail
+          node scripts/release-notes.mjs --unit apps/studio --version "$VERSION" > "$RUNNER_TEMP/notes.md"
+          node scripts/release-assets.mjs publish --unit apps/studio --version "$VERSION" \
+            --dir "$RUNNER_TEMP/assets" --title "Studio $VERSION" --notes "$RUNNER_TEMP/notes.md"
+
+  # The deploy moves only forward: re-running an old release attaches its build and leaves the pages alone.
+  pages:
+    name: Deploy Studio's pages
+    needs: [context, release]
+    if: inputs.publish && inputs.pages
+    runs-on: ubuntu-latest
+    concurrency:
+      group: studio-pages
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.commit }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Does the deploy move forward
+        id: forward
+        env:
+          VERSION: ${{ needs.context.outputs.version }}
+        run: node scripts/release-forward.mjs --unit apps/studio --version "$VERSION"
+
+      - name: Download the web build
+        if: steps.forward.outputs.forward == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: studio-web-tarball
+          path: ${{ runner.temp }}/web
+
+      - name: Unpack the web build
+        if: steps.forward.outputs.forward == 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/site"
+          tar -xzf "$RUNNER_TEMP/web/studio-web.tar.gz" -C "$RUNNER_TEMP/site"
+
+      - name: Deploy to telorun/studio
+        if: steps.forward.outputs.forward == 'true'
+        uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
+        with:
+          personal_token: ${{ secrets.STUDIO_PAGES_TOKEN }}
+          external_repository: telorun/studio
+          publish_branch: gh-pages
+          publish_dir: ${{ runner.temp }}/site
+          cname: studio.telo.run

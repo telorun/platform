@@ -1,0 +1,131 @@
+name: Images
+
+# Every image the platform builds, built from the repository root as a release builds it and scanned
+# (`.github/actions/build-scan-push-image`): a Critical or High Trivy finding that has a fix fails the
+# job. Nothing here pushes an image or uploads a finding; the repository holds no credential for it.
+# The studio server has no image: it ships as executables.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# A newer push to a pull request cancels its older run.
+concurrency:
+  group: images-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  context:
+    name: Read the pinned upstream images
+    runs-on: ubuntu-latest
+    outputs:
+      upstream: ${{ steps.upstream.outputs.images }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - id: upstream
+        run: |
+          images=$(jq -c '[.images[] | {repository: (.repository | sub("^docker\\.io/"; "")), reference: (.repository + "@" + .digest)}]' apps/agent/upstream-releases.json)
+          echo "images=$images" >> "$GITHUB_OUTPUT"
+
+  # Each image built natively on its architecture (the C of aws-lc and SQLite is compiled for the
+  # build's own machine), with the release roots only (TELO_REQUIRE_RELEASE_ROOTS=1, the Dockerfile's default).
+  deploy-images:
+    name: "Scan telorun/${{ matrix.image == 'agent' && 'telo-agent' || matrix.image }} (${{ matrix.arch }})"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [control-plane, agent]
+        arch: [amd64, arm64]
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - name: Build and scan
+        uses: $/.github/actions/build-scan-push-image
+        with:
+          context: .
+          file: apps/${{ matrix.image }}/Dockerfile
+          target: production
+          platforms: linux/${{ matrix.arch }}
+          repository: telorun/${{ matrix.image == 'agent' && 'telo-agent' || matrix.image }}
+
+  # The Caddy and lego images the agent runs unmodified, scanned on both platforms.
+  upstream-images:
+    name: "Scan ${{ matrix.image.repository }} (${{ matrix.platform }})"
+    needs: context
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.context.outputs.upstream) }}
+        platform: [linux/amd64, linux/arm64]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Scan
+        uses: $/.github/actions/scan-pinned-image
+        with:
+          reference: ${{ matrix.image.reference }}
+          platform: ${{ matrix.platform }}
+          repository: ${{ matrix.image.repository }}
+
+  studio-web:
+    name: Scan telorun/studio-web
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - name: Build and scan
+        uses: $/.github/actions/build-scan-push-image
+        with:
+          context: .
+          file: apps/studio/Dockerfile
+          target: production
+          platforms: linux/amd64,linux/arm64
+          repository: telorun/studio-web
+
+  # A layer over the published `telorun/node` of the pinned telo, with the Telo half of its prompt staged
+  # from `telo/` first.
+  authoring-agent:
+    name: Scan telorun/authoring-agent
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - name: Stage the authoring primer
+        run: node scripts/stage-authoring-primer.mjs
+      - name: Read the pinned telo's version
+        id: telo
+        run: echo "version=$(node -p 'require("./telo/cli/nodejs/package.json").version')" >> "$GITHUB_OUTPUT"
+      - name: Build and scan
+        uses: $/.github/actions/build-scan-push-image
+        with:
+          context: .
+          file: apps/authoring-agent/Dockerfile
+          target: production
+          build-args: |
+            TELO_NODE_VERSION=${{ steps.telo.outputs.version }}
+          repository: telorun/authoring-agent

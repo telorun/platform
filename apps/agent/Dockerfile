@@ -36,7 +36,7 @@ FROM scratch AS production
 # start by: it keeps its own container's entrypoint, and moves to this image without enrolling again.
 COPY --from=build /out/ /
 COPY apps/agent/LICENSE /LICENSE
-LABEL org.opencontainers.image.source="https://github.com/telorun/telo" \
+LABEL org.opencontainers.image.source="https://github.com/telorun/platform" \
       org.opencontainers.image.licenses="LicenseRef-Sustainable-Use"
 ENTRYPOINT ["/telo-agent"]
 CMD ["run"]

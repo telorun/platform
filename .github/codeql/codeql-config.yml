@@ -1,0 +1,3 @@
+# Telo is a submodule that scans itself; only this repository's own code is analysed here.
+paths-ignore:
+  - telo

@@ -1,0 +1,122 @@
+# Suppressions for OSV-Scanner. One entry names ONE advisory id; the reason says which case
+# applies (no fix exists / fix only in a major / vulnerable code not reached) and what ends it.
+# Expiry is at most 90 days ahead. Rust entries are mirrored in deny.toml.
+
+# --- npm (pnpm-lock.yaml) ---
+
+[[IgnoredVulns]]
+id = "GHSA-5xrq-8626-4rwp"
+effectiveUntil = 2027-02-17
+reason = "Fix only in a major: Studio's test runner is vitest 2.x (vite 5, tinypool 1) in devDependencies; the fixed lines are vitest >=3.2.6, vite >=6.4.4 and tinypool >=2. Dev-only: nothing shipped depends on it, and CI never starts the vitest UI or a vite dev server for these. Ends when Studio moves to vitest 3 or later."
+
+[[IgnoredVulns]]
+id = "GHSA-82fw-gwwq-j7x9"
+effectiveUntil = 2027-02-17
+reason = "Fix only in a major: @vitest/mocker 2.1.9 under Studio's vitest 2.x test runner (devDependencies); fixed in vitest / @vitest/mocker 4.1.11. Dev-only: nothing shipped depends on it, and CI never starts the vitest UI or a vite dev server. Ends when Studio moves to vitest 4.1.11 or later."
+
+[[IgnoredVulns]]
+id = "GHSA-qxg6-89mg-rqv8"
+effectiveUntil = 2027-02-17
+reason = "Fix only in a major: @vitest/mocker 2.1.9 under Studio's vitest 2.x test runner (devDependencies); fixed in vitest / @vitest/mocker 4.1.12. Dev-only: nothing shipped depends on it, and CI never starts the vitest UI or a vite dev server. Ends when Studio moves to vitest 4.1.12 or later."
+
+[[IgnoredVulns]]
+id = "GHSA-5gmw-xhrv-c9v3"
+effectiveUntil = 2027-02-17
+reason = "Fix only in a major: Studio's test runner is vitest 2.x (vite 5, tinypool 1) in devDependencies; the fixed lines are vitest >=3.2.6, vite >=6.4.4 and tinypool >=2. Dev-only: nothing shipped depends on it, and CI never starts the vitest UI or a vite dev server for these. Ends when Studio moves to vitest 3 or later."
+
+[[IgnoredVulns]]
+id = "GHSA-85c8-ppgw-ccpr"
+effectiveUntil = 2027-02-17
+reason = "Fix only in a major: Studio's test runner is vitest 2.x (vite 5, tinypool 1) in devDependencies; the fixed lines are vitest >=3.2.6, vite >=6.4.4 and tinypool >=2. Dev-only: nothing shipped depends on it, and CI never starts the vitest UI or a vite dev server for these. Ends when Studio moves to vitest 3 or later."
+
+[[IgnoredVulns]]
+id = "GHSA-4w7w-66w2-5vf9"
+effectiveUntil = 2027-02-17
+reason = "Fix only in a major: Studio's test runner is vitest 2.x (vite 5, tinypool 1) in devDependencies; the fixed lines are vitest >=3.2.6, vite >=6.4.4 and tinypool >=2. Dev-only: nothing shipped depends on it, and CI never starts the vitest UI or a vite dev server for these. Ends when Studio moves to vitest 3 or later."
+
+[[IgnoredVulns]]
+id = "GHSA-587h-7wmj-h5pm"
+effectiveUntil = 2027-02-17
+reason = "Fix only in a major: Studio's test runner is vitest 2.x (vite 5, tinypool 1) in devDependencies; the fixed lines are vitest >=3.2.6, vite >=6.4.4 and tinypool >=2. Dev-only: nothing shipped depends on it, and CI never starts the vitest UI or a vite dev server for these. Ends when Studio moves to vitest 3 or later."
+
+[[IgnoredVulns]]
+id = "GHSA-698v-4r3x-3vcv"
+effectiveUntil = 2027-02-17
+reason = "Fix only in a major: Studio's test runner is vitest 2.x (vite 5, tinypool 1) in devDependencies; the fixed lines are vitest >=3.2.6, vite >=6.4.4 and tinypool >=2. Dev-only: nothing shipped depends on it, and CI never starts the vitest UI or a vite dev server for these. Ends when Studio moves to vitest 3 or later."
+
+[[IgnoredVulns]]
+id = "GHSA-9jrq-w75r-8gcw"
+effectiveUntil = 2027-02-17
+reason = "Fix only in a major: Studio's test runner is vitest 2.x (vite 5, tinypool 1) in devDependencies; the fixed lines are vitest >=3.2.6, vite >=6.4.4 and tinypool >=2. Dev-only: nothing shipped depends on it, and CI never starts the vitest UI or a vite dev server for these. Ends when Studio moves to vitest 3 or later."
+
+[[IgnoredVulns]]
+id = "GHSA-fx2h-pf6j-xcff"
+effectiveUntil = 2027-02-17
+reason = "Fix only in a major: Studio's test runner is vitest 2.x (vite 5, tinypool 1) in devDependencies; the fixed lines are vitest >=3.2.6, vite >=6.4.4 and tinypool >=2. Dev-only: nothing shipped depends on it, and CI never starts the vitest UI or a vite dev server for these. Ends when Studio moves to vitest 3 or later."
+
+[[IgnoredVulns]]
+id = "GHSA-r825-w8mm-5pxw"
+effectiveUntil = 2027-02-17
+reason = "Fix only in a major: Studio's test runner is vitest 2.x (vite 5, tinypool 1) in devDependencies; the fixed lines are vitest >=3.2.6, vite >=6.4.4 and tinypool >=2. Dev-only: nothing shipped depends on it, and CI never starts the vitest UI or a vite dev server for these. Ends when Studio moves to vitest 3 or later."
+
+[[IgnoredVulns]]
+id = "GHSA-rq7h-c2jc-7f22"
+effectiveUntil = 2027-02-17
+reason = "Fix only in a major: Studio's test runner is vitest 2.x (vite 5, tinypool 1) in devDependencies; the fixed lines are vitest >=3.2.6, vite >=6.4.4 and tinypool >=2. Dev-only: nothing shipped depends on it, and CI never starts the vitest UI or a vite dev server for these. Ends when Studio moves to vitest 3 or later."
+
+[[IgnoredVulns]]
+id = "GHSA-v6wh-96g9-6wx3"
+effectiveUntil = 2027-02-17
+reason = "Fix only in a major: Studio's test runner is vitest 2.x (vite 5, tinypool 1) in devDependencies; the fixed lines are vitest >=3.2.6, vite >=6.4.4 and tinypool >=2. Dev-only: nothing shipped depends on it, and CI never starts the vitest UI or a vite dev server for these. Ends when Studio moves to vitest 3 or later."
+
+[[IgnoredVulns]]
+id = "GHSA-22p9-wv53-3rq4"
+effectiveUntil = 2027-02-17
+reason = "Fix only in a major: linkify-it 3.0.3 is pinned by ansi-to-react 6.2.6 in Studio; the fixes are in linkify-it 5.x. Ends when ansi-to-react moves to linkify-it 5 or Studio drops it."
+
+[[IgnoredVulns]]
+id = "GHSA-v245-v573-v5vm"
+effectiveUntil = 2027-02-17
+reason = "Fix only in a major: linkify-it 3.0.3 is pinned by ansi-to-react 6.2.6 in Studio; the fixes are in linkify-it 5.x. Ends when ansi-to-react moves to linkify-it 5 or Studio drops it."
+
+[[IgnoredVulns]]
+id = "GHSA-wp8c-jm64-5g84"
+effectiveUntil = 2027-03-20
+reason = "Fix only in a major: parse5 7.3.0 is pinned by jsdom 25 (Studio's test environment, devDependencies); fixed in parse5 8.1.1. Dev-only: nothing shipped depends on it, and the tests parse only markup Studio itself renders. Ends when Studio moves to a jsdom that uses parse5 8."
+
+[[IgnoredVulns]]
+id = "GHSA-p4f5-76q4-ffq7"
+effectiveUntil = 2027-02-17
+reason = "Fix only in a major: vite 5.4.21 comes only from Studio's test runner, vitest 2.x (devDependencies); the fixed lines are vite >=6.4.6 and vitest >=3. The flaw needs a vite dev server exposed to the network, and no vitest run here starts one. Dev-only: nothing shipped depends on it. Ends when Studio moves to vitest 3 or later."
+
+# --- Rust (apps/studio/src-tauri/Cargo.lock) ---
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0429"
+effectiveUntil = 2027-02-17
+reason = "Fix only in a major: glib 0.18.5's unsound VariantStrIter is fixed in glib 0.20, a breaking release, and glib 0.18 is held by the gtk-rs 0.18 line that tauri, tao and wry use on Linux (alias GHSA-wrw7-89jp-8q8g). Vulnerable code not reached: nothing in Studio's desktop shell iterates a glib Variant of strings. Ends when tauri / wry / tao move to gtk-rs 0.20 or later."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0370"
+effectiveUntil = 2027-02-17
+reason = "No fix exists: proc-macro-error is unmaintained and has no patched release; it is a build-time dependency of glib-macros 0.18 (gtk-rs 0.18, via tauri / wry / tao). Ends when gtk-rs 0.18 is replaced by a line that does not use it."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0370"
+effectiveUntil = 2027-02-17
+reason = "No fix exists in the line in use: zvariant is unmaintained and merged into zbus 6, a major; zbus 5 is pulled by tauri-plugin-opener and the keyring's secret-service store in Studio's desktop shell. Ends when those move to zbus 6."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0371"
+effectiveUntil = 2027-02-17
+reason = "No fix exists in the line in use: zbus_names 4 is unmaintained and merged into zbus 6, a major; zbus 5 is pulled by tauri-plugin-opener and the keyring's secret-service store in Studio's desktop shell. Ends when those move to zbus 6."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0372"
+effectiveUntil = 2027-02-17
+reason = "No fix exists in the line in use: zvariant_derive is unmaintained and merged into zbus 6, a major; zbus 5 is pulled by tauri-plugin-opener and the keyring's secret-service store in Studio's desktop shell. Ends when those move to zbus 6."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+effectiveUntil = 2027-02-17
+reason = "No fix exists: chrono is unmaintained, with every version affected. It is reached only through serde_with in Studio's Tauri workspace. Ends when the dependents move to jiff or time."

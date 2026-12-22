@@ -1,0 +1,7 @@
+rules:
+  # test.yaml runs on pushes to main but publishes nothing from the jobs that read a pnpm
+  # cache: a poisoned cache could change only a test result. A workflow that publishes
+  # holds credentials, restores and saves no cache, and is not listed here.
+  cache-poisoning:
+    ignore:
+      - test.yaml

@@ -2,9 +2,9 @@ name: Publish
 
 # Releases from `main`, with `telo release`; nothing else publishes. A push to `main` opens or updates
 # the release pull request (head `release-version/main`, `chore(release): version`) from what `telo
-# release status` plans. Only the MERGE of that pull request releases: any other push — an import
-# carrying versions this repository never published among them — publishes nothing. The merge is
-# recognised by GitHub's own record of it (`scripts/release-pull-request.mjs`), never by a message.
+# release status` plans. Only the MERGE of that pull request releases: any other push publishes
+# nothing. The merge is recognised by GitHub's own record of it (`scripts/release-pull-request.mjs`),
+# never by a message.
 #
 # What a release does, in order, from the merge commit:
 #
@@ -24,11 +24,10 @@ name: Publish
 # skips what is already published. One that needs a code change is never published; the next release
 # takes the next version.
 #
-# CREDENTIALS. The repository holds none until its cutover, and then every job that needs one runs only
-# when it is held: `credentials` reads which are, prints a notice for each that is not, and the jobs
-# behind it skip. A missing credential never fails a run. No job here restores or saves a cache, and
-# every checkout drops its credentials; `release-pr` is the one that keeps the bot token, to push the
-# release pull request's branch.
+# CREDENTIALS. Every job that needs one runs only when it is held: `credentials` reads which are,
+# prints a notice for each that is not, and the jobs behind it skip. A missing credential never
+# fails a run. No job here restores or saves a cache, and every checkout drops its credentials;
+# `release-pr` is the one that keeps the bot token, to push the release pull request's branch.
 
 on:
   push:
@@ -394,7 +393,6 @@ jobs:
         with:
           node-version: 24
       # `telo release order` names each chart's directory and destination; the install builds the CLI.
-      # codeql[actions/cache-poisoning/poisonable-step] the job runs the release commit, and no job here restores or saves a cache.
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       # Only the charts whose images this run pushed: the control plane's pair when its release ran, Studio's

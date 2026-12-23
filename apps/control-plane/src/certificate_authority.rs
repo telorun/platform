@@ -303,7 +303,6 @@ mod tests {
             ((0..9).map(|year| of(ca(), 2090 + year)).collect(), "9 certificates"),
         ] {
             let refused = authorities_of(&file, now).unwrap_err();
-            // codeql[rust/cleartext-logging] a refusal names a certificate's position or a count, never the file's bytes
             assert!(refused.contains(why), "{refused}");
         }
     }

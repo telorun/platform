@@ -30,7 +30,7 @@ A body is one sentence naming what a user can now do; several changes follow one
 
 1. A push to `main` runs `Publish` (`.github/workflows/publish.yml`). Its `release-pr` job runs `telo release apply` over the pending fragments and opens or rebuilds the pull request `chore(release): version` from `release-version/main`, pushed with the bot token so its checks start. With nothing planned no pull request is opened.
 2. The pull request's checks are every pull request's (static checks and tests, image builds and scans, the charts end to end on kind), and `Release checks` (`release-checks.yml`), which builds with nothing pushed: `telo release check`, the control plane's executable and files with the signed payload listed from them, every Studio server executable, **Studio's four desktop builds and its web build**, and the authoring agent's module as a dry run. Its result is the one check `Release PR results`.
-3. Merge it, by squash. `Publish` recognises the merge by GitHub's record of it (a merged pull request from this repository's `release-version/main` into `main`, whose merge commit is the commit), never by a message. **Any other push publishes nothing**, because an import carries versions that this repository never published.
+3. Merge it, by squash. `Publish` recognises the merge by GitHub's record of it (a merged pull request from this repository's `release-version/main` into `main`, whose merge commit is the commit), never by a message. **Any other push publishes nothing.**
 4. The merge's run, in order: it reads the moved units from `.changes/ledger.yaml` against the commit's parent and tags them; pushes the studio-web image, the authoring agent's image and module; releases the control plane (images, files, signature, bundles, GitHub release), then the Studio server, then Studio, which starts once the Studio server's release it embeds is published; publishes the charts once the images they name exist; and ends with `verify`, which fails the run unless every moved unit's release page holds exactly its assets and is published.
 
 The release images build from the published `telorun/node` of the pinned telo, and the control plane's bundles and the Studio server carry the pinned telo release, `telo/`'s own version, not the newest final one.
@@ -47,7 +47,7 @@ The `telo.sh` addresses stay: `telo.sh/control-plane.sh` and `/compose.yaml` mov
 
 ## Credentials
 
-The repository held none before its cutover. Every job that needs one runs only when it is held: `credentials` reads which are, prints a notice for each that is not, and the jobs behind it skip; a missing credential never fails a run. Nothing that publishes runs for a pull request.
+Every job that needs one runs only when it is held: `credentials` reads which are, prints a notice for each that is not, and the jobs behind it skip; a missing credential never fails a run. Nothing that publishes runs for a pull request.
 
 | Held as | Used by |
 |---|---|

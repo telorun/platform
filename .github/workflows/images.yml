@@ -2,7 +2,7 @@ name: Images
 
 # Every image the platform builds, built from the repository root as a release builds it and scanned
 # (`.github/actions/build-scan-push-image`): a Critical or High Trivy finding that has a fix fails the
-# job. Nothing here pushes an image or uploads a finding; the repository holds no credential for it.
+# job. Nothing here pushes an image, uploads a finding or uses a secret.
 # The studio server has no image: it ships as executables.
 
 on:

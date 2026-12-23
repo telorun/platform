@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // Whether a commit of `main` is the merge of the release pull request: the only commit that
-// releases. Any other push only opens or updates that pull request, because an import carries
-// versions this repository never published.
+// releases. Any other push only opens or updates that pull request.
 //
 // The answer is GitHub's own: the merged pull requests of the commit (`GET /commits/<sha>/pulls`),
 // one of which must have this repository's `release-version/main` branch as its head, `main` as

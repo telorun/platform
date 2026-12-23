@@ -1,0 +1,4 @@
+units:
+  apps/authoring-agent: Added
+body: The authoring agent's image and module name github.com/telorun/platform as their
+  source repository.

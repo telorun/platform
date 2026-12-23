@@ -32,20 +32,7 @@ A path a guide names that does not exist here is Telo's: read it under `telo/`.
 
 Every image builds with this repository's root as its one context (`docker build -f apps/<name>/Dockerfile .`), reading `telo/` as a source tree; each `Dockerfile.dockerignore` admits only what its image builds from, so a file it does not admit never reaches the image. The authoring agent's image sits on the published `telorun/node` of the pinned telo (`--build-arg TELO_NODE_VERSION=<version of telo/cli/nodejs>`) and needs `node scripts/stage-authoring-primer.mjs` first. The studio server has no image.
 
-`.github/workflows/images.yml` builds and scans every image on each pull request and push to `main`; `.github/workflows/e2e.yml` installs both Helm charts on kind clusters from images built in the same run (`scripts/chart-e2e.mjs`). Neither pushes anything or uses a secret: the repository holds no publishing credential. A workflow reads `telo/` only as source and never runs one of Telo's scripts or workflows; what a job needs of Telo's tooling is copied into `scripts/` and `.github/actions/`, rooted here. `.trivyignore.yaml` holds the scans' suppressions: one advisory id, a reason and an expiry each.
-
-## Imported content
-
-Until the cutover from `telorun/telo`, the directories under `apps/` and `packages/`, the pages in `docs/` and `.changes/`
-are written by `node scripts/import-from-telo.mjs [--from <telo checkout>]` (default `telo/`).
-**A committed edit to them is overwritten by the next import, and a committed file it does not plan is removed**
-(each removed path is printed). It refuses to remove or replace a file with uncommitted work — before the first commit,
-one the index does not hold as it stands — and takes only a clean source checkout. So change them in `telorun/telo`, or, when the
-edit is one the move itself needs, add it to `scripts/import/rewrite-rules.mjs`, where every rule must
-match or the import fails. Dependencies on Telo's packages and crates (`scripts/import/repoint-dependencies.mjs`)
-and module imports (`scripts/import/publish-imports.mjs`, which pins them from the registry and needs
-`pnpm install` done) are read from the files. The root files are hand-written and the import never touches them.
-A manifest here imports Telo's modules by published ref, never by path.
+`.github/workflows/images.yml` builds and scans every image on each pull request and push to `main`; `.github/workflows/e2e.yml` installs both Helm charts on kind clusters from images built in the same run (`scripts/chart-e2e.mjs`). Neither pushes anything or uses a secret. A workflow reads `telo/` only as source and never runs one of Telo's scripts or workflows; what a job needs of Telo's tooling is copied into `scripts/` and `.github/actions/`, rooted here. `.trivyignore.yaml` holds the scans' suppressions: one advisory id, a reason and an expiry each.
 
 ## Testing
 
@@ -92,6 +79,7 @@ A decided question leaves the plan: it reflects the current state, not its histo
 - Short leaves in YAML flow style; quote scalars YAML would read as another type. Run `telo format` on every manifest you edit.
 - `JS.Script` is deprecated: never write one.
 - To learn which modules and kinds exist, ask the Telo hub first.
+- A manifest imports Telo's modules by published ref, never by path.
 - `metadata.description` is hub search text: what it does in the searcher's words, one paragraph, no kind names, no backend names, no history.
 
 ## The authoring agent's primer
@@ -133,7 +121,7 @@ Read the guide of a directory before working in it.
 
 ## Domain lenses
 
-A lens is the rubric for one domain, in `telo/.claude/lenses/`. When you decide, write or review in a domain the table matches, read it first: follow its **Always** lines and never take an option its **Consequences** disqualify.
+A lens is the rubric for one domain, in `.claude/lenses/`. When you decide, write or review in a domain the table matches, read it first: follow its **Always** lines and never take an option its **Consequences** disqualify.
 
 | Lens | Triggered by |
 |---|---|

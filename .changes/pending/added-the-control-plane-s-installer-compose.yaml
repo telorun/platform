@@ -1,0 +1,4 @@
+units:
+  apps/control-plane: Added
+body: The control plane's installer, compose.yaml and bundles are downloaded from the
+  apps/control-plane@<version> releases of github.com/telorun/platform.

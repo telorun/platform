@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.0 - 2026-12-23
+### Added
+* The agent's executables are downloaded from the apps/control-plane@<version> releases of github.com/telorun/platform, the repository its image and chart name as their source.
+
 ## 0.6.0 - 2026-12-20
 ### Added
 * Rebuilding either image from a checkout reuses the crates its previous build on the same machine compiled, so only what changed is compiled again.

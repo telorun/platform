@@ -1,4 +1,0 @@
-units:
-  apps/studio: Added
-body: Studio's desktop installers and studio-web.tar.gz are downloaded from the
-  apps/studio@<version> releases of github.com/telorun/platform.

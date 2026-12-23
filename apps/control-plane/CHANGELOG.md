@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.0 - 2026-12-23
+### Added
+* The control plane's installer, compose.yaml and bundles are downloaded from the apps/control-plane@<version> releases of github.com/telorun/platform.
+
 ## 0.6.0 - 2026-12-20
 ### Added
 * A session is reported `running` only once its origin is routed to its front, and a `route` event with no `port` reports the origin's routing state and why.

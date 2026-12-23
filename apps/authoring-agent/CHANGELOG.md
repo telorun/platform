@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.49.0 - 2026-12-23
+### Added
+* The authoring agent's image and module name github.com/telorun/platform as their source repository.
+
 ## 0.48.0 - 2026-12-21
 ### Added
 * Authoring guidance teaches that drawn interface kinds are `Telo.Component`s and that a custom composite writes `invoke:`.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.50.0 - 2026-12-23
+### Added
+* Studio's desktop installers and studio-web.tar.gz are downloaded from the apps/studio@<version> releases of github.com/telorun/platform.
+
 ## 0.49.0 - 2026-12-21
 ### Added
 * Forms edit a map of records as a table, the detail panel can be resized, and the canvas shows which boxes are still being updated.

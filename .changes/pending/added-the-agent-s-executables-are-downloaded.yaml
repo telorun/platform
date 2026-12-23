@@ -1,5 +1,0 @@
-units:
-  apps/agent: Added
-body: The agent's executables are downloaded from the apps/control-plane@<version>
-  releases of github.com/telorun/platform, the repository its image and chart name as
-  their source.

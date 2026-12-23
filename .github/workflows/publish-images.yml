@@ -158,7 +158,6 @@ jobs:
         with:
           node-version: 24
       # The CLI is built, and the root's dependencies are installed, as every release job does.
-      # codeql[actions/cache-poisoning/poisonable-step] the job runs the release commit, and no job here restores or saves a cache.
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       # The OCI transport reads the ambient Docker credential chain, so logging in is what authorizes the push.

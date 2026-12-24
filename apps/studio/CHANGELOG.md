@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.51.0 - 2026-12-24
+### Added
+* Studio shows a server's changed terms when it opens or resumes a workspace's session, and resumes it once they are accepted.
+
 ## 0.50.0 - 2026-12-23
 ### Added
 * Studio's desktop installers and studio-web.tar.gz are downloaded from the apps/studio@<version> releases of github.com/telorun/platform.

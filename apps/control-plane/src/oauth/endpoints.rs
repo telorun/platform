@@ -11,14 +11,14 @@ use crate::bounds::{ACCESS_TOKEN_LIFE, DEVICE_CODE_LIFE, DEVICE_INTERVAL_SECONDS
 use crate::error::Failure;
 use crate::host::Host;
 use crate::identity::access_tokens::{audience_admitted, issue_access_token, may_name, vouches_for, NewAccessToken, TYP};
-use crate::identity::accounts::{account_by_id, audited, grant_of, AccountRow};
+use crate::identity::accounts::{account_by_id, admission_of, audited, grant_of, AccountRow};
 use crate::identity::authorizations::{
     begin_device, device_by_code, end_device, note_poll, s256, shown_user_code, take_code,
 };
 use crate::identity::dpop::{verify_proof, Expected, ProofRefusal, ALGORITHM};
 use crate::identity::origins::{is_loopback_redirect, origin_of};
 use crate::identity::refresh_grants::{
-    create_grant, grant_by_id, grant_by_secret, record_use, revoke_account_grants, revoke_grant,
+    create_grant, grant_by_id, grant_by_secret, lasts, record_use, revoke_account_grants, revoke_grant,
 };
 use crate::identity::signing_keys::{published, verified};
 use crate::identity::tokens::hash_of_ours;
@@ -252,10 +252,18 @@ async fn by_refresh_token(
         let Some(account) = account_by_id(&tx, &grant.account_id).await? else {
             return Ok(Err(invalid_grant("The account is gone.")));
         };
-        if grant_of(&tx, &account).await?.is_none() {
-            // A trust that no longer matches ends every sign-in of the account.
-            revoke_account_grants(&tx, &account.id).await?;
-            return Ok(Err(invalid_grant("The account may do nothing here any more.")));
+        match admission_of(&tx, &account).await? {
+            // A sign-in lasts as long as what admits its account says.
+            Some(admitted) if lasts(grant.created_at, admitted.lasts, tx.now) => {}
+            Some(_) => {
+                revoke_grant(&tx, &grant.id).await?;
+                return Ok(Err(invalid_grant("The sign-in is over: sign in again.")));
+            }
+            None => {
+                // What no longer admits the account ends every sign-in of it.
+                revoke_account_grants(&tx, &account.id).await?;
+                return Ok(Err(invalid_grant("The account may do nothing here any more.")));
+            }
         }
         if !audience_admitted(&tx, &host.address, &account.id, resource).await? {
             return Ok(Err(not_vouched()));

@@ -12,6 +12,9 @@ use support::{enrolled_agent, released, text, Client, Options, Running};
 use telo_agent_protocol::fake_agent::{FakeAgent, FakeAgentOptions};
 use telo_agent_protocol::{Capability, CapabilityStatus, DesiredShare, SessionRouteState};
 use telo_control_plane::bounds::{SECOND, SHARE_RETENTION_SECONDS};
+use telo_control_plane::model::shares::ShareRow;
+use telo_control_plane::sign_in_commands::block_user;
+use telo_control_plane::store::records::insert;
 use telo_control_plane::model::shares::{connect, register_relay, take_ports, tend, Connect, Connected, SharedPort};
 use telo_control_plane::{in_read, in_write, values};
 use telorun_http_transport::http::{Method, Request};
@@ -265,4 +268,92 @@ async fn a_share_not_connected_for_its_retention_is_deleted_with_its_item_and_it
     })
     .unwrap();
     assert_eq!((item, label), (false, true));
+}
+
+fn bare(id: &str, owner: &str, target: &str, created_at: i64) -> ShareRow {
+    ShareRow {
+        id: id.to_owned(),
+        owner_id: owner.to_owned(),
+        name: id.to_owned(),
+        application: "Shop".to_owned(),
+        target_id: target.to_owned(),
+        base_domain: "eu-1.example.com".to_owned(),
+        epoch: 0,
+        connected_at: None,
+        lease_expires_at: None,
+        relay_id: None,
+        ports_json: "[]".to_owned(),
+        routes_json: "[]".to_owned(),
+        created_at,
+    }
+}
+
+#[tokio::test]
+async fn shares_without_a_relay_hold_back_the_retention_of_none_however_many_there_are() {
+    for database in [None, support::postgres().await] {
+        let running = started(Options::on(database)).await;
+        let admin = running.admin().await;
+        let agent = enrolled_agent(&admin, "eu-1", sharing_agent()).await;
+        let target = agent.target_id().to_owned();
+        let ana = Holder::of(&running, "ana@example.com").await;
+        let now = in_read!(&running.host.store, tx => Ok(tx.now)).unwrap();
+        in_write!(&running.host.store, tx => {
+            // 501 shares with no relay to move to, all of them by id before the one past its retention.
+            for n in 0..501 {
+                insert(&tx, &bare(&format!("a{n:03}"), &ana.account, &target, now), "").await?;
+            }
+            insert(&tx, &bare("zzz", &ana.account, &target, now - (SHARE_RETENTION_SECONDS + 1) * SECOND), "").await?;
+            Ok(())
+        })
+        .unwrap();
+        tended(&running).await;
+        let left = in_read!(&running.host.store, tx => {
+            let row = tx.get("SELECT count(*) AS n FROM shares", values![]).await?;
+            row.unwrap().take::<i64>("n")
+        })
+        .unwrap();
+        let gone = !in_read!(&running.host.store, tx => tx.exists("SELECT 1 AS found FROM shares WHERE id = 'zzz'", values![]).await).unwrap();
+        assert_eq!((left, gone), (501, true));
+    }
+}
+
+#[tokio::test]
+async fn a_share_that_cannot_be_tended_leaves_the_shares_after_it_to_be() {
+    let running = started(Options::default()).await;
+    let admin = running.admin().await;
+    let agent = enrolled_agent(&admin, "eu-1", sharing_agent()).await;
+    let target = agent.target_id().to_owned();
+    let relay = relay(&running, &target, "10.0.3.7:8443").await;
+    let ana = Holder::of(&running, "ana@example.com").await;
+    let now = in_read!(&running.host.store, tx => Ok(tx.now)).unwrap();
+    in_write!(&running.host.store, tx => {
+        // Both have no relay, and are moved to the live one; the first by id holds ports that do not read.
+        let broken = ShareRow { ports_json: "{".to_owned(), ..bare("aaaaaaaa0000", &ana.account, &target, now) };
+        insert(&tx, &broken, "").await?;
+        insert(&tx, &bare("aaaaaaaa0001", &ana.account, &target, now), "").await
+    })
+    .unwrap();
+    tended(&running).await;
+    let assigned: Vec<(String, Option<String>)> = in_read!(&running.host.store, tx => {
+        let rows = tx.all("SELECT id, relay_id FROM shares ORDER BY id", values![]).await?;
+        rows.into_iter().map(|mut row| Ok((row.take("id")?, row.take("relay_id")?))).collect()
+    })
+    .unwrap();
+    assert_eq!(assigned, [("aaaaaaaa0000".to_owned(), None), ("aaaaaaaa0001".to_owned(), Some(relay))]);
+}
+
+#[tokio::test]
+async fn blocking_an_account_deletes_its_shares() {
+    let running = started(Options::default()).await;
+    let admin = running.admin().await;
+    let mut agent = enrolled_agent(&admin, "eu-1", sharing_agent()).await;
+    let target = agent.target_id().to_owned();
+    relay(&running, &target, "10.0.3.7:8443").await;
+    let ana = Holder::of(&running, "ana@example.com").await;
+    let id = text(&share(&ana, "shop").await.body, "id");
+    step(&mut agent).await;
+    block_user(&running.host.store, "ana@example.com").await.unwrap().unwrap();
+    assert!(!in_read!(&running.host.store, tx => tx.exists("SELECT 1 AS found FROM shares", values![]).await).unwrap());
+    step(&mut agent).await;
+    assert!(matches!(agent.share(&id), Some(DesiredShare::Absent(_))));
 }

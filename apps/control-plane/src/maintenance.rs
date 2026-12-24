@@ -8,10 +8,11 @@ use tokio::time::Instant;
 use crate::backups::daily;
 use crate::bounds::{
     CUT_OFF, DELETED_TARGET_KEPT, DOMAINS_EVERY, HOUR, IDEMPOTENCY_KEPT, MAINTENANCE_BATCH, MAINTENANCE_EVERY,
-    MAINTENANCE_LEASE,
+    MAINTENANCE_LEASE, UNUSED_ACCOUNT_KEPT,
 };
 use crate::error::Failure;
 use crate::host::Host;
+use crate::identity::accounts::{remove_account, unused_accounts};
 use crate::identity::tokens::{living_values, LIVING};
 use crate::mirror::cache::evict;
 use crate::mirror::releases::note_stored;
@@ -106,6 +107,7 @@ impl Maintenance {
         }
         task!("destroy deleted", self.destroy_deleted(lease));
         task!("forget", self.forget(lease));
+        task!("delete unused accounts", self.delete_unused_accounts(lease));
         task!("remove deleted targets", self.remove_deleted_targets(lease));
         task!("end log tails", self.end_log_tails(lease));
         task!("delete volumes", self.delete_volumes(lease));
@@ -162,6 +164,25 @@ impl Maintenance {
             tx.run(unused, values![tx.now - HOUR]).await?;
             Ok(())
         })
+    }
+
+    /// Accounts that registered themselves and went unused: a page at a time, each judged in the transaction that
+    /// deletes it.
+    async fn delete_unused_accounts(&self, lease: &Lease) -> Result<(), Failure> {
+        loop {
+            let deleted: usize = in_write!(&self.host.store, tx => {
+                guard(&tx, lease).await?;
+                let accounts = unused_accounts(&tx, tx.now - UNUSED_ACCOUNT_KEPT, MAINTENANCE_BATCH).await?;
+                for account in &accounts {
+                    remove_account(&tx, account, Some("unused")).await?;
+                }
+                Ok(accounts.len())
+            })?;
+            if deleted == 0 {
+                return Ok(());
+            }
+            renew(&self.host.store, lease, MAINTENANCE_LEASE).await?;
+        }
     }
 
     /// Deleted targets whose agent did not say it removed everything in time: it is told it is nobody's from

@@ -6,7 +6,10 @@ use telorun_deploy_protocol::normalize_address;
 use url::Url;
 
 use crate::blobs::location::{read_blob_location, BlobLocation};
-use crate::bounds::{MIRROR_BYTES, NAME_CHARACTERS, PORT};
+use crate::bounds::{
+    MIRROR_BYTES, NAME_CHARACTERS, PORT, SESSION_RETENTION_SECONDS_LEAST, SESSION_RETENTION_SECONDS_MOST, SESSION_RUNNING_SECONDS_LEAST,
+};
+use telo_sessions::directory::{RETENTION_SECONDS, RUNNING_SECONDS};
 use crate::error::ConfigError;
 use crate::identity::client_address::TrustedProxies;
 use crate::mirror::registry::{is_registry, is_repository, is_tag};
@@ -37,6 +40,14 @@ pub struct Config {
     pub name: Option<String>,
     /// The most running sessions one account holds across every target; `None` for no such cap.
     pub max_sessions_per_owner: Option<u64>,
+    /// The most sessions one account keeps, running or not; `None` for no cap.
+    pub max_kept_sessions_per_owner: Option<u64>,
+    /// How long a session runs before it is suspended, in seconds.
+    pub max_session_running_seconds: i64,
+    /// How long a suspended or failed session is kept, in seconds.
+    pub session_retention_seconds: i64,
+    /// The terms signing in accepts (`TELO_CONTROL_PLANE_TERMS_FILE`); `None` for none.
+    pub terms: Option<crate::terms::Terms>,
     /// The most shares one account holds connected at once; `None` for as many as it keeps.
     pub max_connected_shares_per_owner: Option<u64>,
     /// Bytes per second a share's tunnel carries each way; `None` for no shaping.
@@ -74,6 +85,17 @@ impl Config {
             Some(path) if !path.is_absolute() => Err(ConfigError(format!("{PREFIX}{name} must be an absolute path"))),
             path => Ok(path),
         };
+        let max_sessions_per_owner =
+            read("MAX_SESSIONS_PER_OWNER").map(|text| above_zero("MAX_SESSIONS_PER_OWNER", &text)).transpose()?;
+        let max_kept_sessions_per_owner =
+            read("MAX_KEPT_SESSIONS_PER_OWNER").map(|text| above_zero("MAX_KEPT_SESSIONS_PER_OWNER", &text)).transpose()?;
+        if let (Some(kept), Some(running)) = (max_kept_sessions_per_owner, max_sessions_per_owner) {
+            if kept < running {
+                return Err(ConfigError(format!(
+                    "{PREFIX}MAX_KEPT_SESSIONS_PER_OWNER ({kept}) is below {PREFIX}MAX_SESSIONS_PER_OWNER ({running}): a running session is a kept one"
+                )));
+            }
+        }
         let state_dir = path("STATE_DIR")?.unwrap_or_else(|| PathBuf::from("/var/lib/telo-control-plane"));
         let (encryption_key, encryption_key_file) = (read("ENCRYPTION_KEY"), path("ENCRYPTION_KEY_FILE")?);
         if encryption_key.is_some() && encryption_key_file.is_some() {
@@ -105,7 +127,17 @@ impl Config {
                 .map(|file| crate::session_agent::read_file(&file, &env))
                 .transpose()?,
             name: read("NAME").map(|text| name(&text)).transpose()?,
-            max_sessions_per_owner: read("MAX_SESSIONS_PER_OWNER").map(|text| above_zero("MAX_SESSIONS_PER_OWNER", &text)).transpose()?,
+            max_sessions_per_owner,
+            max_kept_sessions_per_owner,
+            max_session_running_seconds: read("MAX_SESSION_RUNNING_SECONDS")
+                .map(|text| running_seconds(&text))
+                .transpose()?
+                .unwrap_or(RUNNING_SECONDS),
+            session_retention_seconds: read("SESSION_RETENTION_SECONDS")
+                .map(|text| retention_seconds(&text))
+                .transpose()?
+                .unwrap_or(RETENTION_SECONDS),
+            terms: path("TERMS_FILE")?.map(|file| crate::terms::read_file(&file)).transpose()?,
             max_connected_shares_per_owner: read("MAX_CONNECTED_SHARES_PER_OWNER")
                 .map(|text| above_zero("MAX_CONNECTED_SHARES_PER_OWNER", &text))
                 .transpose()?,
@@ -199,6 +231,26 @@ fn name(text: &str) -> Result<String, ConfigError> {
         )));
     }
     Ok(text.to_owned())
+}
+
+/// A whole number of seconds from `SESSION_RUNNING_SECONDS_LEAST` to the front's own ceiling.
+fn running_seconds(text: &str) -> Result<i64, ConfigError> {
+    match text.parse::<i64>() {
+        Ok(seconds) if (SESSION_RUNNING_SECONDS_LEAST..=RUNNING_SECONDS).contains(&seconds) => Ok(seconds),
+        _ => Err(ConfigError(format!(
+            "{PREFIX}MAX_SESSION_RUNNING_SECONDS must be a whole number from {SESSION_RUNNING_SECONDS_LEAST} to {RUNNING_SECONDS}"
+        ))),
+    }
+}
+
+/// A whole number of seconds from `SESSION_RETENTION_SECONDS_LEAST` to `SESSION_RETENTION_SECONDS_MOST`.
+fn retention_seconds(text: &str) -> Result<i64, ConfigError> {
+    match text.parse::<i64>() {
+        Ok(seconds) if (SESSION_RETENTION_SECONDS_LEAST..=SESSION_RETENTION_SECONDS_MOST).contains(&seconds) => Ok(seconds),
+        _ => Err(ConfigError(format!(
+            "{PREFIX}SESSION_RETENTION_SECONDS must be a whole number from {SESSION_RETENTION_SECONDS_LEAST} to {SESSION_RETENTION_SECONDS_MOST}"
+        ))),
+    }
 }
 
 /// A whole number above 0, or why the variable `name` is refused.
@@ -335,6 +387,50 @@ mod tests {
         ] {
             let error = config(&[(name, value)]).err().unwrap();
             assert!(error.0.contains(name), "{}", error.0);
+        }
+    }
+
+    #[test]
+    fn the_session_limits_default_and_are_bounded_as_the_operator_reads_them() {
+        let unset = config(&[]).unwrap();
+        assert_eq!(
+            (unset.max_session_running_seconds, unset.session_retention_seconds, unset.max_kept_sessions_per_owner),
+            (21_600, 2_592_000, None)
+        );
+        let set = config(&[
+            ("TELO_CONTROL_PLANE_MAX_SESSION_RUNNING_SECONDS", "600"),
+            ("TELO_CONTROL_PLANE_SESSION_RETENTION_SECONDS", "3600"),
+            ("TELO_CONTROL_PLANE_MAX_KEPT_SESSIONS_PER_OWNER", "3"),
+            ("TELO_CONTROL_PLANE_MAX_SESSIONS_PER_OWNER", "3"),
+        ])
+        .unwrap();
+        assert_eq!((set.max_session_running_seconds, set.session_retention_seconds), (600, 3600));
+        for (variables, said) in [
+            (
+                vec![("TELO_CONTROL_PLANE_MAX_SESSION_RUNNING_SECONDS", "599")],
+                "TELO_CONTROL_PLANE_MAX_SESSION_RUNNING_SECONDS must be a whole number from 600 to 21600",
+            ),
+            (
+                vec![("TELO_CONTROL_PLANE_MAX_SESSION_RUNNING_SECONDS", "21601")],
+                "TELO_CONTROL_PLANE_MAX_SESSION_RUNNING_SECONDS must be a whole number from 600 to 21600",
+            ),
+            (
+                vec![("TELO_CONTROL_PLANE_SESSION_RETENTION_SECONDS", "3599")],
+                "TELO_CONTROL_PLANE_SESSION_RETENTION_SECONDS must be a whole number from 3600 to 3153600000",
+            ),
+            (
+                vec![("TELO_CONTROL_PLANE_SESSION_RETENTION_SECONDS", "3153600001")],
+                "TELO_CONTROL_PLANE_SESSION_RETENTION_SECONDS must be a whole number from 3600 to 3153600000",
+            ),
+            (
+                vec![
+                    ("TELO_CONTROL_PLANE_MAX_KEPT_SESSIONS_PER_OWNER", "1"),
+                    ("TELO_CONTROL_PLANE_MAX_SESSIONS_PER_OWNER", "2"),
+                ],
+                "TELO_CONTROL_PLANE_MAX_KEPT_SESSIONS_PER_OWNER (1) is below TELO_CONTROL_PLANE_MAX_SESSIONS_PER_OWNER (2): a running session is a kept one",
+            ),
+        ] {
+            assert_eq!(config(&variables).err().unwrap().0, said);
         }
     }
 

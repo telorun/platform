@@ -7,9 +7,9 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use serde_json::{json, Value};
 use telo_control_plane::identity::access_tokens::{issue_access_token, NewAccessToken};
-use telo_control_plane::identity::accounts::account_by_email;
+use telo_control_plane::identity::accounts::{account_by_email, account_by_id};
 use telo_control_plane::identity::refresh_grants::create_grant;
-use telo_control_plane::in_write;
+use telo_control_plane::{in_read, in_write};
 use telo_control_plane::sign_in_commands::{add_user, UserArguments};
 use telorun_deploy_protocol::encode_base64url;
 use telorun_http_transport::http::{Method, Request};
@@ -39,13 +39,19 @@ impl Holder {
             .await
             .unwrap()
             .unwrap();
+        let id = in_read!(&running.host.store, tx => Ok(account_by_email(&tx, email).await?.unwrap().id)).unwrap();
+        Self::for_account(running, &id).await
+    }
+
+    /// An account that exists, signed in as Studio does.
+    pub async fn for_account(running: &Running, id: &str) -> Self {
         let key = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).unwrap();
         let point = key.public_key().as_ref();
         let thumbprint = json!({ "crv": "P-256", "kty": "EC", "x": encode_base64url(&point[1..33]), "y": encode_base64url(&point[33..]) });
         let jkt = encode_base64url(digest(&SHA256, thumbprint.to_string().as_bytes()).as_ref());
         let host = &running.host;
         let (account, refresh, access) = in_write!(&host.store, tx => {
-            let account = account_by_email(&tx, email).await?.unwrap();
+            let account = account_by_id(&tx, id).await?.unwrap();
             let (refresh, grant) = create_grant(&tx, &host.tokens, &account, "studio", &jkt, None).await?;
             let token = NewAccessToken {
                 issuer: &host.address, account_id: &account.id, resource: &host.address, client_id: "studio",
@@ -129,9 +135,17 @@ impl Holder {
 
     /// A runner request, made again once with the nonce a refusal gives.
     pub async fn call(&self, method: Method, path: &str, body: Option<Value>) -> Answered {
+        self.call_with(method, path, body, &[]).await
+    }
+
+    /// `call`, with more headers.
+    pub async fn call_with(&self, method: Method, path: &str, body: Option<Value>, headers: &[(&str, &str)]) -> Answered {
         let client = Client::of(&self.address);
         for _ in 0..2 {
             let mut request = self.request(&method, path);
+            for (name, value) in headers {
+                request = request.header(*name, *value);
+            }
             let body = match &body {
                 Some(body) => {
                     request = request.header("content-type", "application/json");
@@ -185,6 +199,12 @@ impl Holder {
             }
         }
         panic!("the nonce given was refused");
+    }
+
+    /// A create that accepts the terms of `version`.
+    pub async fn create_accepting(&self, workspace: &str, apps: Value, version: &str) -> Answered {
+        let body = json!({ "workspace": workspace, "apps": apps });
+        self.call_with(Method::POST, "sessions", Some(body), &[("x-telo-accepted-terms", version)]).await
     }
 
     pub async fn create(&self, workspace: &str, apps: Value) -> Answered {

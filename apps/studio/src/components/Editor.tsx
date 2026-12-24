@@ -2682,6 +2682,7 @@ export function Editor() {
         onDecline={() => {
           if (termsGate) setDeclinedTermsKey(termsGate.controlPlaneKey);
           setTermsGate(null);
+          runContext.declineSessionTerms();
         }}
       />
       <AlertDialog open={pendingImport !== null} onOpenChange={onImportDialogOpenChange}>

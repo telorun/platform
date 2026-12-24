@@ -30,6 +30,7 @@ pub mod other_machines;
 pub mod outbound;
 pub mod platform;
 pub mod protocol;
+pub mod provider_commands;
 pub mod random;
 pub mod relay;
 pub mod release_files;
@@ -42,5 +43,6 @@ pub mod sign_in_commands;
 pub mod start;
 pub mod store;
 pub mod studio;
+pub mod terms;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

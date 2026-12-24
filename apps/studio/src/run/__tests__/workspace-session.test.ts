@@ -4,7 +4,7 @@ import type { WorkspaceBridge } from "../../agent/types";
 import type { SessionControlPlane } from "../session-control-plane";
 import { WorkspaceSession } from "../workspace-session";
 import type { BoundSessionEntry } from "../workspace-session-entry";
-import { RunnerRefusal, type RunEvent } from "../types";
+import { RunnerRefusal, type RunEvent, type RunnerTerms } from "../types";
 import { FakeRunner, app, emptyBridge, settle } from "./fake-runner";
 
 function open(
@@ -13,6 +13,7 @@ function open(
   entry: BoundSessionEntry = { mode, workspace: "device:1", controlPlane: { address: runner.address } },
   controlPlane: SessionControlPlane = runner.controlPlane(),
   bridge: WorkspaceBridge = emptyBridge,
+  termsAccepted: (terms: RunnerTerms) => boolean = () => true,
 ) {
   const saved: BoundSessionEntry[] = [];
   const reruns: string[] = [];
@@ -24,7 +25,7 @@ function open(
     entry,
     controlPlane,
     mode,
-    termsAccepted: () => true,
+    termsAccepted,
     saveEntry: (next) => saved.push(next),
     bridge,
     listener: { changed() {}, event: (e) => events.push(e), runLost: (_app, runId) => lost.push(runId), rerun: (name) => reruns.push(name), syncFailed: (reason) => failed.push(reason) },
@@ -379,6 +380,119 @@ describe("a workspace's session", () => {
     void again.session.run("api", { env: {}, io: "tty" } as never);
     await settle();
     expect(runner.sessions.get("s1")!.status.kind).toBe("starting");
+  });
+
+  it("asks for changed terms when a waiting Run resumes the session, resumes with the version once accepted, and starts the run", async () => {
+    const runner = new FakeRunner();
+    const first = open(runner, "manual");
+    first.session.setDesired([app("api")], true, false);
+    await first.session.open();
+    const stored = first.saved.at(-1)!;
+    runner.sessions.get("s1")!.status = { kind: "suspended" };
+    const held = runner.sessions.get("s1")!;
+    held.termsInForce = { version: "v2", title: "T", body: "B" };
+
+    const again = open(runner, "manual", { ...stored, resume: "manual" });
+    again.session.setDesired([app("api")], true, false);
+    await again.session.open();
+    const run = again.session.run("api", { env: {}, io: "tty" } as never);
+    await settle();
+    expect(again.session.state.phase).toBe("terms");
+    expect(again.session.state.terms?.version).toBe("v2");
+
+    again.session.acceptTerms("v2");
+    await settle();
+    held.up();
+    await run;
+    expect(held.resumeTerms).toEqual([undefined, "v2"]);
+    expect(again.session.state.phase).toBe("live");
+  });
+
+  it("resumes the session it reopens once the terms changed meanwhile are accepted, and starts a waiting Run", async () => {
+    const runner = new FakeRunner();
+    runner.capabilities = { ...runner.capabilities, terms: { version: "v1", title: "T", body: "B" } };
+    const { session } = open(runner, "manual", undefined, undefined, undefined, (terms) => terms.version === "v1");
+    session.setDesired([app("api")], true, false);
+    await session.open();
+    const held = runner.sessions.get("s1")!;
+    held.up();
+    await settle();
+
+    held.status = { kind: "suspended" };
+    held.termsInForce = { version: "v2", title: "T", body: "B" };
+    await session.open();
+    expect(session.state.phase).toBe("terms");
+    const run = session.run("api", { env: {}, io: "tty" } as never);
+
+    session.acceptTerms("v2");
+    await settle();
+    expect(held.resumeTerms).toEqual(["v1", "v2"]);
+    expect(held.status.kind).toBe("starting");
+    held.up();
+    await run;
+    expect(session.state.phase).toBe("live");
+  });
+
+  it("creates a session in place of a deleted one once the terms changed meanwhile are accepted", async () => {
+    const runner = new FakeRunner();
+    runner.capabilities = { ...runner.capabilities, terms: { version: "v1", title: "T", body: "B" } };
+    const { session } = open(runner, "manual", undefined, undefined, undefined, (terms) => terms.version === "v1");
+    session.setDesired([app("api")], true, false);
+    await session.open();
+    await settle();
+    runner.sessions.get("s1")!.emit({ type: "status", status: { kind: "stopped" } } as RunEvent);
+    runner.drop("s1");
+    runner.termsInForce = { version: "v2", title: "T", body: "B" };
+    await session.open();
+    expect(session.state.phase).toBe("terms");
+
+    session.acceptTerms("v2");
+    await settle();
+    expect([...runner.sessions.keys()]).toEqual(["s2"]);
+    expect(session.state.sessionId).toBe("s2");
+    expect(session.state.phase).toBe("live");
+  });
+
+  it("opens nothing for terms declined at a resume, rejects the waiting Run, and resumes once they are accepted after all", async () => {
+    const runner = new FakeRunner();
+    const first = open(runner, "manual");
+    first.session.setDesired([app("api")], true, false);
+    await first.session.open();
+    const stored = first.saved.at(-1)!;
+    const held = runner.sessions.get("s1")!;
+    held.status = { kind: "suspended" };
+    held.termsInForce = { version: "v2", title: "T", body: "B" };
+
+    const again = open(runner, "manual", { ...stored, resume: "manual" });
+    again.session.setDesired([app("api")], true, false);
+    await again.session.open();
+    const run = again.session.run("api", { env: {}, io: "tty" } as never);
+    const refused = expect(run).rejects.toThrow("terms were not accepted");
+    await settle();
+    again.session.declineTerms();
+    await refused;
+    expect(held.status.kind).toBe("suspended");
+    expect(held.resumes).toBe(1);
+
+    again.session.acceptTerms("v2");
+    await settle();
+    expect(held.status.kind).toBe("starting");
+    expect(held.resumeTerms).toEqual([undefined, "v2"]);
+  });
+
+  it("rejects a Run queued before the opening met terms that are then declined", async () => {
+    const runner = new FakeRunner();
+    runner.capabilities = { ...runner.capabilities, terms: { version: "v2", title: "T", body: "B" } };
+    const { session } = open(runner, "manual", undefined, undefined, undefined, () => false);
+    session.setDesired([app("api")], true, false);
+    const run = session.run("api", { env: {}, io: "tty" } as never);
+    const refused = expect(run).rejects.toThrow("terms were not accepted");
+    await session.open();
+    expect(session.state.phase).toBe("terms");
+
+    session.declineTerms();
+    await refused;
+    expect(runner.creates).toEqual([]);
   });
 
   it("sends one resume for a reload's open and a Run waiting on it, whatever the replayed history says", async () => {

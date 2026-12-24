@@ -83,6 +83,15 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- with $values.sessions.maxPerOwner }}
 - { name: TELO_CONTROL_PLANE_MAX_SESSIONS_PER_OWNER, value: {{ . | int64 | quote }} }
 {{- end }}
+{{- with $values.sessions.maxKeptPerOwner }}
+- { name: TELO_CONTROL_PLANE_MAX_KEPT_SESSIONS_PER_OWNER, value: {{ . | int64 | quote }} }
+{{- end }}
+{{- with $values.sessions.maxRunningSeconds }}
+- { name: TELO_CONTROL_PLANE_MAX_SESSION_RUNNING_SECONDS, value: {{ . | int64 | quote }} }
+{{- end }}
+{{- with $values.sessions.retentionSeconds }}
+- { name: TELO_CONTROL_PLANE_SESSION_RETENTION_SECONDS, value: {{ . | int64 | quote }} }
+{{- end }}
 {{- with $values.shares.maxConnectedPerOwner }}
 - { name: TELO_CONTROL_PLANE_MAX_CONNECTED_SHARES_PER_OWNER, value: {{ . | int64 | quote }} }
 {{- end }}

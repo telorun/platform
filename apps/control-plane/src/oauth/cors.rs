@@ -18,7 +18,8 @@ use crate::protocol::message::Outgoing;
 use crate::protocol::refusal::Refusal;
 
 pub const DISCOVERY_PATH: &str = "/.well-known/telo-deploy";
-const ALLOWED_HEADERS: &str = "Authorization, DPoP, Content-Type, If-Match, Idempotency-Key, Last-Event-ID";
+const ALLOWED_HEADERS: &str =
+    "Authorization, DPoP, Content-Type, If-Match, Idempotency-Key, Last-Event-ID, X-Telo-Accepted-Terms";
 const EXPOSED_HEADERS: &str = "DPoP-Nonce, WWW-Authenticate, ETag, Retry-After";
 const PREFLIGHT_SECONDS: &str = "600";
 

@@ -33,3 +33,21 @@
 {{- end }}
 {{- end }}
 {{- end }}
+{{- if or (and .Values.terms.title (not .Values.terms.body)) (and .Values.terms.body (not .Values.terms.title)) }}
+{{- fail "terms.title and terms.body are set together: the terms are a title and a body." }}
+{{- end }}
+{{- if .Values.terms.title }}
+{{- if or (not (trim .Values.terms.title)) (not (trim .Values.terms.body)) }}
+{{- fail "terms.title and terms.body hold more than whitespace: the control plane refuses to start otherwise." }}
+{{- end }}
+{{- /* The file the program reads is these bytes and a line feed, and it refuses one above 64 KiB; the schema counts characters. */}}
+{{- $terms := dict "title" .Values.terms.title "body" .Values.terms.body | toYaml }}
+{{- if gt (len $terms) 65535 }}
+{{- fail (printf "terms.title and terms.body come to %d bytes as they are rendered, and the control plane reads at most 65536: shorten them." (add (len $terms) 1)) }}
+{{- end }}
+{{- end }}
+{{- with .Values.sessions }}
+{{- if and .maxKeptPerOwner .maxPerOwner (lt (int64 .maxKeptPerOwner) (int64 .maxPerOwner)) }}
+{{- fail (printf "sessions.maxKeptPerOwner (%v) is below sessions.maxPerOwner (%v): a running session is a kept one." .maxKeptPerOwner .maxPerOwner) }}
+{{- end }}
+{{- end }}

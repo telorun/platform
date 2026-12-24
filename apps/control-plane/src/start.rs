@@ -28,6 +28,8 @@ use crate::host::{Faults, Host, Limits, Polls, StudioSettings};
 use crate::identity::dpop::ensure_nonces;
 use crate::identity::issuer_keys::IssuerKeys;
 use crate::identity::origins::FixedOrigins;
+use crate::identity::providers::hosts::ProviderHosts;
+use crate::identity::providers::move_old_setting;
 use crate::identity::signing_keys::signing_key;
 use crate::identity::tokens::TokenHost;
 use crate::local_target::{create_local, keep_enrollment, CreatedLocal};
@@ -60,6 +62,8 @@ pub struct Replaced {
     pub releases: Option<Arc<dyn ReleaseIndex>>,
     /// Which addresses an issuer may have.
     pub issuer_egress: Option<EgressPolicy>,
+    /// Where Google, GitHub and Microsoft are asked, for a test's fakes of them.
+    pub provider_hosts: Option<ProviderHosts>,
     /// Which addresses a registry and a source may have, over plain HTTP too.
     pub mirror_egress: Option<EgressPolicy>,
     /// Registries a test stands in for: each one's name, and the origin asked in its place.
@@ -184,6 +188,8 @@ pub async fn open(config: Config, replaced: Replaced) -> Result<ControlPlane, St
             CreatedLocal::There { .. } => {}
         }
     }
+    let provider_hosts = replaced.provider_hosts.unwrap_or_default();
+    in_write!(&store, tx => move_old_setting(&tx, &keys, &provider_hosts).await)?;
     let nonces = ensure_nonces(&store).await?;
     // The key access tokens are signed by is published before the first is issued.
     in_write!(&store, tx => signing_key(&tx, &keys).await.map(drop))?;
@@ -203,6 +209,7 @@ pub async fn open(config: Config, replaced: Replaced) -> Result<ControlPlane, St
         blobs: open_blobs(&config, &config.blobs)?,
         backups: open_blobs(&config, &config.backups)?,
         identity_http: HttpClient::tcp(Some(tls.clone()), egress.clone()),
+        provider_hosts,
         issuers: IssuerKeys::new(tls, egress),
         nonces,
         origins: FixedOrigins::new(&config.address, config.studio_url.clone(), config.allowed_origins.clone()),
@@ -223,7 +230,11 @@ pub async fn open(config: Config, replaced: Replaced) -> Result<ControlPlane, St
         sessions: crate::host::SessionSettings {
             agent: config.session_agent,
             max_per_owner: config.max_sessions_per_owner,
+            max_kept_per_owner: config.max_kept_sessions_per_owner,
+            max_running_seconds: config.max_session_running_seconds,
+            retention_seconds: config.session_retention_seconds,
         },
+        terms: config.terms,
         shares: crate::host::ShareSettings {
             max_connected_per_owner: config.max_connected_shares_per_owner,
             max_bytes_per_second: config.max_share_bytes_per_second,

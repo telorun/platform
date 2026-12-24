@@ -165,7 +165,8 @@ export interface RunnerConnection {
 export interface RunnerSession {
   readonly id: string;
   read(): Promise<SessionDocument>;
-  resume(): Promise<void>;
+  /** `acceptedTermsVersion` accepts the terms a `428 terms_required` named. */
+  resume(options?: { acceptedTermsVersion?: string }): Promise<void>;
   suspend(): Promise<void>;
   /** Deletes the session, its workload and storage; one already gone is
    *  deleted too. */

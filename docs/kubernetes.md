@@ -679,6 +679,8 @@ for the host. How each is taken is in the target's details (`controlPlaneRoutes`
 | `name` | What people see the control plane called (`TELO_CONTROL_PLANE_NAME`); its host where left out. |
 | `trustedProxies` | The proxies whose `X-Forwarded-For` is believed: the routing layer's data plane. |
 | `sessions.maxPerOwner`, `shares.maxConnectedPerOwner`, `shares.maxBytesPerSecond`, `packageUpstream` | The control plane's settings of the same names. |
+| `sessions.maxKeptPerOwner`, `sessions.maxRunningSeconds`, `sessions.retentionSeconds` | `TELO_CONTROL_PLANE_MAX_KEPT_SESSIONS_PER_OWNER`, `…_MAX_SESSION_RUNNING_SECONDS` (0 or 600 to 21600) and `…_SESSION_RETENTION_SECONDS` (0 or 3600 to 3153600000); 0 leaves the default (no cap, 6 hours, 30 days). `maxKeptPerOwner` below `maxPerOwner` is refused at render. |
+| `terms.title`, `terms.body` | The terms signing in accepts (`TELO_CONTROL_PLANE_TERMS_FILE`), kept in a ConfigMap the pod reads; one without the other, or the two above 64 KiB as the file is rendered (bytes, not characters), is refused at render, and a change restarts the pod. |
 | `sessionAgent.definition`, `sessionAgent.existingSecret` | The co-resident session agent's file (`name`, `title`, `description`, `port`, `portEnv`, `tokenEnv`, `source`, `env`, `secrets`; a key it does not know is refused at render), and a Secret whose keys are the secrets it names. |
 | `resources`, `nodeSelector`, `tolerations` | The control plane's pod. |
 | `agent.*` | The `telo-agent` chart's values. `agent.enabled: false` installs a control plane alone; `agent.update` stays `manual` (`helm upgrade` moves the agent with its control plane). |
@@ -708,8 +710,9 @@ standard input):
 plane() { kubectl -n telo exec -i deploy/telo-control-plane -c control-plane -- /telo-control-plane "$@"; }
 plane sign-in
 plane users add ana@acme.example --role deployer --project shop
+plane users block ana@acme.example   # also `unblock`, `list`, `remove` and `reset`, by email or id
 kubectl get secret oidc -n telo -o jsonpath='{.data.secret}' | base64 -d \
-  | plane identity-provider set --issuer https://login.acme.example --client-id telo --client-secret-file -
+  | plane identity-providers add oidc --issuer https://login.acme.example --client-id telo --client-secret-file -
 plane origins add https://studio.acme.example
 plane ca set --input - < acme-ca.pem
 plane release import --bundle - < telo-control-plane-<version>-linux-amd64.tar

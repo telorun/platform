@@ -11,7 +11,7 @@ use crate::error::Failure;
 use crate::host::Host;
 use crate::identity::access_tokens::vouches_for;
 use crate::identity::accounts::password_sign_in_exists;
-use crate::identity::identity_provider::identity_provider_shown;
+use crate::identity::providers::providers;
 use crate::identity::sign_in_codes::live_code_exists;
 use crate::identity::authorizations::{begin_request, NewRequest, AUTHORIZE};
 use crate::identity::origins::{admitted, is_loopback_redirect, origin_of};
@@ -53,13 +53,18 @@ pub fn redirected(
     Ok(Outgoing::empty(303).header(LOCATION, String::from(url)))
 }
 
-/// With an identity provider and nothing to type at the page — no account signs in with a password and no
-/// sign-in code waits to be redeemed — the page would only offer the provider, so the request goes there at once.
-async fn goes_straight_to_the_identity_provider(host: &Host) -> Result<bool, Failure> {
+/// The one provider a request goes to at once, instead of the page: with exactly one, and nothing to type at the
+/// page — no account signs in with a password and no sign-in code waits to be redeemed — the page would only offer it.
+async fn goes_straight_to(host: &Host) -> Result<Option<String>, Failure> {
+    // With terms set the page is shown, since it is where they are accepted.
+    if host.terms.is_some() {
+        return Ok(None);
+    }
     in_read!(&host.store, tx => {
-        Ok(identity_provider_shown(&tx).await?.is_some()
-            && !password_sign_in_exists(&tx).await?
-            && !live_code_exists(&tx).await?)
+        let kept = providers(&tx).await?;
+        let [only] = &kept[..] else { return Ok(None) };
+        let straight = !password_sign_in_exists(&tx).await? && !live_code_exists(&tx).await?;
+        Ok(straight.then(|| only.id.clone()))
     })
 }
 
@@ -119,8 +124,8 @@ pub async fn authorize(host: &Host, query: Vec<(String, String)>) -> Result<Outg
         }
         Err(failure) => return Err(failure),
     };
-    if goes_straight_to_the_identity_provider(host).await? {
-        return identity_begin(host, &row).await;
+    if let Some(provider) = goes_straight_to(host).await? {
+        return identity_begin(host, &row, &provider, false).await;
     }
     let mut sign_in = Url::parse(&endpoint(host, SIGN_IN_PAGE_PATH))
         .map_err(|_| Failure::internal("the sign-in page is not a URL"))?;

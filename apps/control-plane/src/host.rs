@@ -37,8 +37,10 @@ pub struct Host {
     pub keys: DataKeys,
     pub tokens: TokenHost,
     pub issuers: IssuerKeys,
-    /// The identity provider's endpoints are asked through it, held as an issuer's are.
+    /// The identity providers' endpoints are asked through it, held as an issuer's are.
     pub identity_http: telorun_http_transport::HttpClient,
+    /// Where Google, GitHub and Microsoft are asked: their own hosts, but in a test.
+    pub provider_hosts: crate::identity::providers::hosts::ProviderHosts,
     pub nonces: Nonces,
     pub origins: FixedOrigins,
     pub mirror: Mirror,
@@ -51,6 +53,8 @@ pub struct Host {
     pub polls: Polls,
     pub faults: Faults,
     pub sessions: SessionSettings,
+    /// The terms signing in accepts, where the operator set some.
+    pub terms: Option<crate::terms::Terms>,
     pub shares: ShareSettings,
     pub studio: StudioSettings,
     /// `true` once it stops: what is held open ends.
@@ -67,12 +71,30 @@ impl Host {
 }
 
 /// What its configuration says of editor sessions.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct SessionSettings {
     /// The co-resident session agent every session is offered.
     pub agent: Option<crate::session_agent::SessionAgentConfig>,
     /// The most running sessions one account holds across every target.
     pub max_per_owner: Option<u64>,
+    /// The most sessions one account keeps, running or not.
+    pub max_kept_per_owner: Option<u64>,
+    /// How long a session runs, in seconds, before it is suspended.
+    pub max_running_seconds: i64,
+    /// How long a suspended or failed session is kept, in seconds.
+    pub retention_seconds: i64,
+}
+
+impl Default for SessionSettings {
+    fn default() -> Self {
+        Self {
+            agent: None,
+            max_per_owner: None,
+            max_kept_per_owner: None,
+            max_running_seconds: telo_sessions::directory::RUNNING_SECONDS,
+            retention_seconds: telo_sessions::directory::RETENTION_SECONDS,
+        }
+    }
 }
 
 /// What its configuration says of shares.

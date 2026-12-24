@@ -239,13 +239,13 @@ $ curl -fsSLO https://github.com/telorun/platform/releases/download/apps/studio@
    **Verify:** the first checkout session above works on a fresh machine and starts Studio; no platform manifest imports a path under `telo/`.
 3. **Stand alone.** Add `platform`'s CI, security, Renovate, CodeQL and `publish.yml` workflows, its copies of the publishing and signing scripts, its `RELEASING.md`, its half of the development compose stack and `Caddyfile` and `telo-main.yml`. Its redirect step finds each `telo.sh` rule by the path it serves. It gets no publishing credential and no signing secret yet.
    **Verify:** CI is green on the pinned release, including the image builds, scans and chart end-to-end run a release pull request will require, with no release script or workflow of `telo`'s; `telo-main.yml` passes.
-4. **Cut over**, in this order (steps 2, 4 and the cherry-pick in 7 are the telo half's):
+4. **Cut over**, in this order (steps 2 and 4 are the telo half's):
    1. Pick a telo release, ideally the one just recorded on `main`; its `cli@<version>` is the new pin.
    2. `telo`'s removal pull request is opened on `main`'s tip.
    3. Run the import step from that tip into a `platform` pull request that also moves the pin, and port what `telo` changed in the originals of the adapted files. `platform`'s CI must be green; if the imported code needs `telo` changes newer than the pin, close both pull requests and start again after the next telo release.
    4. `telo`'s removal is merged only if its parent still holds what the import copied; otherwise repeat the import from the new tip.
    5. Merge `platform`'s import.
    6. Grant `platform` its credentials — Docker Hub, GHCR (images, charts, the control plane's release artifact), the Studio Pages repository, the `telo.sh` redirect rules, the release bot token and `TELO_RELEASE_SIGNING_KEY` — and re-run `publish.yml`, which opens the first release pull request.
-   7. Delete the import step and archive the `telo` issues that belong to the platform; `telo` cherry-picks the removal onto each live release line.
+   7. Delete the import step and archive the `telo` issues that belong to the platform.
 
    **Verify:** the import's own push publishes nothing; `platform`'s first release pull request moves every unit it names above its last version published from `telo`; its release verifies with `platform`'s key and moves `telo.sh/control-plane.sh`, `/compose.yaml`, `/studio.sh` and `/studio.ps1`.

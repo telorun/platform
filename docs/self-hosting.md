@@ -92,43 +92,245 @@ $ sudo telo-control-plane users add ana@example.com --role deployer --project sh
 Set-password link for ana@example.com, single use, valid 15 minutes:
   https://telo.apps.example.com/sign-in?invite=tin_eyJhZGRyZXNzIjoiaHR0cHM6Ly90ZWxvLmFwcHMuZXhhbXBsZS5jb20iLCJzZWNyZXQiOiJSazdXcTJadDlMYzRYbjFCdjhNc1FwM1R5NlVhMEllNU9qMktoN0dmNERkIn0
 $ sudo telo-control-plane users list
-owner             admin      all projects     sign-in code
-ana@example.com   deployer   projects: shop   password set
-bo@example.com    viewer     all projects     invited, link expired
+acc_5Tq1Zr8m  owner            admin     all projects    sign-in code
+acc_7Hd2Kp4x  ana@example.com   deployer  projects: shop  password set
+acc_3Mv8Ls2c  bo@example.com    viewer    all projects    invited, link expired
 $ sudo telo-control-plane users reset bo@example.com
 $ sudo telo-control-plane users remove bo@example.com
 Removed bo@example.com; their sessions are deleted and their tokens revoked.
 ```
 
+`users reset` and `users remove` take an email or an id, as `users block` and `users unblock`
+do (see [Blocking](#blocking-someone)). `users reset` refuses an account a provider's sign-in
+made, since it has no password; `users add` for its address gives it one (below).
+
 A person signs in with their email and password at `https://<address>/sign-in`, which is
 where `telo auth login https://<address>` sends the browser, or a device code shows the way
 on a machine with no browser. A sign-in is bound to a key that never leaves the browser or
-the CLI, ends after 14 days unused or 90 days in any case, and ends at once when its
+the CLI, ends after 14 days unused or 90 days in any case (7 where a trust or a restriction
+of a provider is what admits the person, see
+[How long a sign-in lasts](#how-long-a-sign-in-lasts)), and ends at once when its
 account is removed. After three wrong passwords in a row an account waits a second
 before the next try, doubled each time up to 15 minutes. The account a `tsc_` sign-in
 code signs in as is the owner, an admin of everything.
 
-### Signing in through your identity provider
+### Signing in through an identity provider
 
-To let people sign in with your organization's OpenID Connect provider, register a
-client there with the redirect URI the command prints, then:
+People can sign in through Google, GitHub, Microsoft or any OpenID Connect provider, up to
+16, each added under a name (unique whatever its case) and each one issuer. Register an app
+or client with the provider, using the redirect URI the command prints (it is the same,
+`<address>/oauth/callback`, for every provider), then add it:
 
 ```sh
-$ sudo telo-control-plane identity-provider set --issuer https://login.example.com --client-id telo --client-secret-file /root/telo-oidc-secret
-Sign-in through https://login.example.com is on. Redirect URI to register there: https://telo.apps.example.com/oauth/callback
-Nobody from it has an account until a trust matches: telo deploy trusts add oidc --issuer https://login.example.com --claim <name>=<value> --role <role>
+$ sudo telo-control-plane identity-providers add oidc --issuer https://login.example.com --client-id telo --client-secret-file /root/telo-oidc-secret
+login.example.com is on. Redirect URI to register there: https://telo.apps.example.com/oauth/callback
+Nobody may register through login.example.com yet: the accounts that exist, and those a trust admits, sign in through it. --registration open lets people register.
 
 # on your computer
 $ telo deploy trusts add oidc --issuer https://login.example.com --claim groups=telo-editors --role deployer --all-projects
 ```
 
-Only users whose ID token carries the claims of a trust get an account, with that
-trust's role and limits; their claims are matched again at every sign-in and refresh,
-so deleting the trust ends their sign-ins. A trust with no `--claim` admits every user
-of the provider, and `--no-projects` gives them no project. Someone you added with
-`users add` signs in through the provider by the same verified email and keeps the role
-you gave them. `identity-provider show` prints the settings; `identity-provider unset`
-turns it off, and the accounts it made then sign in with a link from `users reset`.
+`add` takes the type (`google`, `github`, `microsoft` or `oidc`), `--client-id` and
+`--client-secret-file` (`-` reads the secret from standard input); `--name` sets the name
+and the label of its button (`Google`, `GitHub`, `Microsoft`, or the issuer's host for
+`oidc`), and `--issuer` is for `oidc` alone. `add` asks the provider before anything is kept,
+and the secret is kept sealed. `identity-providers update <name>` changes what a flag gives
+(`--name` renames it, and every sign-in stays) and asks the provider for one thing only: the
+id of a `--tenant` or `--organization` value the provider does not keep yet, compared
+ignoring case. A value it keeps keeps its id and is not asked again; where an id cannot be
+asked (a tenant's GUID included), the whole update is refused and nothing is written, and
+every other flag, `--client-id` and `--client-secret-file` included, is written with the
+provider down. `list` prints them in the order they were
+added, and `remove <name>` takes one away: the accounts made through it stay, signed out, and
+work again once it is added again.
+
+What identifies a person differs by type, and a trust names that issuer:
+
+| Type | Verified by | Issuer a trust names | Subject |
+| --- | --- | --- | --- |
+| `google` | its ID token | `https://accounts.google.com` | `sub` |
+| `microsoft` | its ID token, whose issuer must be that of the token's own tenant | `https://login.microsoftonline.com/<tenant id>/v2.0` | `oid` |
+| `github` | the authorization code, then GitHub's API | `https://github.com/login/oauth` | the numeric user id |
+| `oidc` | its ID token | its issuer | `sub` |
+
+Register the app at each provider with the redirect URI the command prints:
+
+- **Google:** a Web application OAuth client in the Cloud console's APIs & Services,
+  Credentials.
+- **GitHub:** an OAuth App. For `--organization`, register it in the organization's own
+  settings (Developer settings, OAuth Apps): an organization may block apps it does not own,
+  and an app registered elsewhere needs an owner's approval or nobody of the organization can
+  register. GitHub is asked for no scope, `user:email` only with `--email-domain` and
+  `read:org` only with `--organization`; the access token its code is worth is used for those
+  reads and deleted at GitHub, and the person's approval of the app is left, so GitHub asks
+  for it once, and again only when an `update` adds a scope.
+- **Microsoft:** an app registration in Entra ID that accepts accounts in any organizational
+  directory and personal Microsoft accounts, with a web redirect URI.
+- **`oidc`:** a confidential client at the issuer with the authorization code flow and PKCE.
+
+Nobody from a provider has an account until a trust matches or its registration admits them.
+Users whose claims meet a trust get an account with that trust's role and limits; their
+claims are matched again at every sign-in and refresh, so deleting the trust ends their
+sign-ins. A trust with no `--claim` admits every user of the issuer, and `--no-projects`
+gives them no project.
+
+A trust matches a GitHub person by `sub` alone, the numeric user id (read it from the `id`
+of `https://api.github.com/users/<login>`): a login can be renamed and taken by somebody
+else, so one is only shown. Keep such a trust apart from the GitHub trusts that admit a
+repository's workflows, which name `https://token.actions.githubusercontent.com`:
+
+```sh
+$ telo deploy trusts add oidc --issuer https://github.com/login/oauth --claim sub=583231 --role deployer --project shop
+```
+
+Microsoft's email address is dropped before anything is kept. A provider that cannot be
+reached tells the person so, and nothing is changed. A control plane that kept one provider
+with `identity-provider set` moves it, with its accounts, trusts and secret, when it first
+starts: as `google` where its issuer is Google's, otherwise `oidc`. `identity-provider set |
+show | unset` are `identity-providers` now.
+
+### Letting people register themselves
+
+With `--registration open`, whoever the provider signs in and every restriction admits gets
+an account by themselves, with no trust. `closed` is the default, so adding a provider admits
+nobody new.
+
+```sh
+$ sudo telo-control-plane identity-providers add google --client-id 402917.apps.googleusercontent.com --client-secret-file /root/google-secret --registration open --hosted-domain acme.com --role deployer --project shop
+Google is on. Redirect URI to register there: https://telo.apps.acme.com/oauth/callback
+Only accounts of acme.com may now register, as deployer of shop.
+```
+
+The restrictions narrow it: any value of one flag is enough, every flag given must be met,
+and a domain matches exactly, never a subdomain. Each proves something different:
+
+| Restriction | What proves it |
+| --- | --- |
+| `--hosted-domain` (Google) | Google's `hd` claim: the account belongs to that Google Workspace. |
+| `--email-domain` (Google, GitHub, `oidc`) | An address at the domain the provider says is verified: the person confirmed it once, not that they still belong. For Google it is weaker than `--hosted-domain`, and the command says so; Microsoft does not vouch for addresses, so it is refused there. |
+| `--tenant` (Microsoft) | The tenant that issued the sign-in, its guests included. Give an id or a domain; it is resolved and kept as an id. |
+| `--organization` (GitHub) | The organization's id among the active memberships GitHub lists for the person. A list without the organization, or a 401, 403 or 404, admits nobody; a 429, a 5xx or no answer says GitHub cannot be reached now and changes nothing. |
+
+**Guests of a Microsoft tenant.** With exactly one `--tenant`, people are sent to that
+tenant's sign-in. With several they go through Microsoft's common sign-in, which signs a
+guest in at their own organization unless they choose **Sign-in options**, then **Sign in to
+an organization**, and name the tenant's domain; the command says so.
+
+What a registered account may do is `--role viewer|deployer` with `--project`, `--stage`,
+`--all-projects` or `--no-projects`: a viewer with no project where left out, who runs
+editor sessions and shares and sees no deployment. More is refused without a restriction,
+and so is clearing the last restriction while more is granted; `admin` is never granted,
+and `deployer` needs `--project` or `--all-projects`. `identity-providers update <name>`
+changes any of it without the secret; a value given replaces the list.
+
+What an account may do is the first of these that applies, read at every request:
+
+1. its own grant, the owner's and a `users add` account's;
+2. the grant of a trust that matches it, which also wins where both match;
+3. its provider's registration grant, where it registered and still meets the restrictions
+   as they are now;
+4. nothing: it is refused, not deleted.
+
+Tightening a restriction ends at once the sign-ins it no longer admits; a fact never asked
+for counts as not met until the person signs in again. Closing registration stops new
+accounts only, so a closed provider's restrictions and grant still hold for those who
+registered. A trust is still the tool for claims and CI: registration never lets the
+`id-token` exchange issue a deploy token.
+
+A person nobody admits reads one page with one wording for every reason, status 403, with
+**Use another account**, which goes back to the provider asking which account to use. The
+reason is in the control plane's log, never on the page or in the audit log.
+
+### How long a sign-in lasts
+
+A sign-in lasts 7 days at most while a trust or a restriction is what admits the account,
+judged at each request from what admits it then: a sign-in already begun, and one under a
+restriction added later, follow it. A person who left your organization keeps access no
+longer than that, and a stream ends with the sign-in. Unrestricted registration and accounts
+with a grant of their own (the owner and `users add`) keep 90 days, and 14 days unused.
+
+When someone leaves, remove what admitted them: delete their trust, or remove them from the
+organization, tenant or Workspace and wait out the 7 days. A person added with `users add` is
+removed with `users remove`, and `users block` ends them now.
+
+An account that registered itself and was not used for 90 days (a sign-in or a refresh), and
+owns no session or share, is deleted, and made again at its person's next sign-in. The owner,
+a `users add` account, an account only a trust admitted and a blocked account never are.
+
+### Blocking someone
+
+```sh
+$ sudo telo-control-plane users block acc_9Wn3Vb6c
+Blocked octocat (GitHub); their sign-ins ended and their shares are deleted. The running control plane suspends their sessions within seconds.
+$ sudo telo-control-plane users unblock acc_9Wn3Vb6c
+octocat (GitHub) may sign in again.
+```
+
+A blocked account is refused before everything else, at every sign-in, with "Your account on
+*name* is blocked." The running control plane suspends the sessions of a blocked account at
+its next round, within seconds. The owner cannot be blocked. `users remove` alone is no ban, since the
+person registers again.
+
+### Email and `users add` accounts
+
+A sign-in links to a `users add` account by email only where the provider is authoritative
+for the address: Google's verified address of a Workspace or at `gmail.com`; an `oidc`
+provider's verified address unless its registration is open with no restriction; GitHub's and
+Microsoft's never. Only such an address is kept as the account's email; others are shown and
+never matched, so an address at your domain proves nothing at a provider that does not vouch
+for it. Accounts linked before stay linked. `users add` for the address of an account a
+provider's sign-in made makes it an account of `users add`:
+
+```sh
+$ sudo telo-control-plane users add ana@acme.com --role admin
+ana@acme.com signs in through Google already; it now has the role admin.
+Set-password link for ana@acme.com, single use, valid 15 minutes:
+  https://telo.apps.acme.com/sign-in?invite=tin_eyJhZGRyZXNzIjoiaHR0cHM6Ly90ZWxvLmFwcHMuYWNtZS5jb20iLCJzZWNyZXQiOiJSazdXcTJadDlMYzRYbjFCdjhNc1FwM1R5NlVhMEllNU9qMktoN0dmNERkIn0
+```
+
+It keeps its id, sessions and provider sign-in, has the role given, and neither the
+provider's grant nor its restrictions apply to it any more. Each provider's account is an
+account of its own: a person who signs in with Google and later with GitHub has two, with
+separate sessions.
+
+An account an earlier release made at a provider's sign-in may show an address its provider
+never vouched for. `users add` for that address makes another account and the one that showed
+it loses the address, which the command says by naming its id; `users reset`, `users remove`,
+`users block` and `users unblock` refuse the address and name the account's id, which they
+take. A password an earlier release's `users reset` set on a provider's account does not sign
+in while its provider is configured: the person signs in through the provider.
+
+The sign-in page is titled "Sign in to *the control plane's name*" and shows a **Continue
+with *name*** button per provider, in the order they were added, each with its type's icon;
+the email, password and sign-in code are under **Other ways to sign in**. With exactly one
+provider, no account that signs in with a password and no sign-in code waiting to be
+redeemed, a sign-in goes straight to the provider and shows no page.
+
+### Terms
+
+`TELO_CONTROL_PLANE_TERMS_FILE` names a file of a `title` and a `body`, and nothing else
+(the control plane refuses to start on any other key, or on a missing one):
+
+```yaml
+title: Telo Playground terms
+body: Sessions are temporary. Do not host anything here, and store no secrets.
+```
+
+With terms set, the sign-in page says "By signing in you accept the Terms of *name*." above
+every way to sign in, with the terms folded under it, and shows itself even where there is
+one provider, since it is where they are accepted. Pressing a provider's button is the
+acceptance: the control plane keeps the version the page showed on the account, a hash of
+the title and the body, and asks nothing more of a person who is new. On Docker the file is
+named in `.env` by its path on the machine and mounted read-only as the session agent's is;
+on Kubernetes they are `terms.title` and `terms.body`.
+
+The terms are checked where a session opens, made new or resumed. Once you change them, or
+set them after people signed in, an account that has not accepted the version in force is
+answered `428 terms_required` with the terms at its next new session and its next resume,
+and Studio shows them in its dialog; accepting opens the session, and declining opens
+nothing, so nothing runs. Nobody is signed out, and a session that runs goes on, for
+`TELO_CONTROL_PLANE_MAX_SESSION_RUNNING_SECONDS` at most, before its next resume asks.
+Changing the terms on Kubernetes restarts the control plane's pod.
 
 ### Studio hosted elsewhere
 
@@ -247,8 +449,8 @@ agent enrolls by itself.
 | --- | --- |
 | `sudo telo-control-plane sign-in` | Prints a single-use `telo auth login` line, good for 15 minutes. |
 | `sudo telo-control-plane tokens create --name <name> --role <viewer\|deployer\|admin> [--project <id>]… [--stage <id>]… [--expires <instant\|30d>]` | Makes a deploy token, shown once; `tokens list` and `tokens revoke <id>` beside it. A token stops working at its end, after 90 days unused, or when revoked. |
-| `sudo telo-control-plane users add <email> --role <viewer\|deployer\|admin> [--project <id\|slug>]… [--stage <id\|slug>]…` | Makes an account and prints its set-password link, single use, for 15 minutes; `users list`, `users reset <email>` (another link) and `users remove <email>` beside it. |
-| `sudo telo-control-plane identity-provider set --issuer <url> --client-id <id> --client-secret-file <file>` \| `show` \| `unset` | Federates sign-in to an OpenID Connect provider; a trust decides who of it has an account. |
+| `sudo telo-control-plane users add <email> --role <viewer\|deployer\|admin> [--project <id\|slug>]… [--stage <id\|slug>]…` | Makes an account and prints its set-password link, single use, for 15 minutes; `users list`, `users reset <email\|id>` (another link), `users remove <email\|id>`, `users block <email\|id>` and `users unblock <email\|id>` beside it. |
+| `sudo telo-control-plane identity-providers add <google\|github\|microsoft\|oidc> --client-id <id> --client-secret-file <file\|->` \| `update <name>` \| `list` \| `remove <name>` | The providers people sign in through, up to 16; a trust, or the provider's registration, decides who of one has an account. |
 | `sudo telo-control-plane origins add <origin>` \| `remove <origin>` \| `list` | The page origins besides the control plane's own and Studio desktop's that may sign in; removing one ends its sign-ins. |
 | `sudo telo-control-plane ca set --input <file>` \| `show` \| `unset` | The authority the control plane's address is verified by, as PEM certificates; `show` prints them and the SHA-256 new tokens name, which a pipeline pins. |
 | `sudo telo-control-plane backup --output <file>` | A backup of the store, taken while it serves. |
@@ -612,8 +814,10 @@ No target takes sessions: local (sessions_unavailable: no base domain), lab-2 (m
 
 - Each account has one session per workspace.
 - A session with no editor attached for five minutes is suspended, and so is one that has
-  run six hours; resuming rebuilds it where it is, its storage kept. One suspended or
-  failed for 30 days is deleted.
+  run six hours (`TELO_CONTROL_PLANE_MAX_SESSION_RUNNING_SECONDS`, 600 to 21600); resuming
+  rebuilds it where it is, its storage kept. One suspended or failed for 30 days
+  (`TELO_CONTROL_PLANE_SESSION_RETENTION_SECONDS`, 3600 to 3153600000) is deleted. Every session
+  is tended, however many there are.
 - Lowering `--max-sessions` stops nothing. Resuming while the target runs as many as it
   takes is refused `overloaded`, to be tried again shortly; on a target that no longer
   takes sessions it is refused `session_target_unavailable`, and the workspace's session
@@ -621,6 +825,13 @@ No target takes sessions: local (sessions_unavailable: no base domain), lab-2 (m
 - A drained target takes no new session; the ones on it keep running and resume there.
 - `TELO_CONTROL_PLANE_MAX_SESSIONS_PER_OWNER` caps the sessions one account runs across
   every target; past it a session is refused `too_many_sessions`. Unset, there is no cap.
+- `TELO_CONTROL_PLANE_MAX_KEPT_SESSIONS_PER_OWNER` caps the sessions one account keeps,
+  running or not (not below the cap above; the control plane refuses to start otherwise).
+  At it, a new session deletes the account's longest suspended or failed one, in the
+  transaction that creates it, and the audit log says `session.deleted` with `reason:
+  "kept_limit"`; where all of them run, the new one is refused `too_many_sessions`. What
+  is lost with the deleted session is its app data and agent conversation; the workspace's
+  files are the editor's. Unset, there is no cap.
 - Deleting a target deletes its sessions with it, after `telo deploy targets delete` names
   each one's owner and workspace (`--yes` asks nothing); `users remove` deletes the
   account's sessions.
@@ -665,6 +876,32 @@ refuses to start on a file with a key it does not know, without `portEnv`, with 
 variable named twice or a secret whose variable is unset. Each time a session's workload is made the agent gets a new
 token, through `tokenEnv`, which Studio is given with the agent's address. An app that
 declares the agent's port runs without the agent, and the session says so on its stream.
+
+## Running a public control plane
+
+Open registration (`identity-providers add … --registration open`, with no restriction)
+lets anyone with a Google, GitHub or Microsoft account run code on every target that takes
+sessions. Before you share the address:
+
+- **Give sessions a target that runs nothing else,** so a session shares no machine with
+  anything you keep.
+- **On Kubernetes, run sessions under a sandboxed RuntimeClass** (`agent.instances.runtimeClassName`,
+  as gVisor) and put the private ranges in `agent.network.egressExcept`
+  (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), so a session reaches neither your
+  network nor the cloud's metadata address.
+- **Register the base domain of sessions separately and on the Public Suffix List,** so
+  one session's pages share no cookies with another's, or with your own.
+- **Set a storage quota** on the volumes sessions get, so one account fills no disk.
+- **Give no session agent a key without a spending limit:** whoever runs a session may use
+  the agent it is offered.
+- **Bound what one account keeps:** `TELO_CONTROL_PLANE_MAX_SESSIONS_PER_OWNER`,
+  `TELO_CONTROL_PLANE_MAX_KEPT_SESSIONS_PER_OWNER`, a short
+  `TELO_CONTROL_PLANE_MAX_SESSION_RUNNING_SECONDS` and a short
+  `TELO_CONTROL_PLANE_SESSION_RETENTION_SECONDS` (*Editor sessions*), and set
+  `TELO_CONTROL_PLANE_TERMS_FILE` (*Terms*), so nobody opens a session without having
+  accepted them.
+- **A flood of unfinished sign-ins** answers `temporarily_unavailable` until it stops: the
+  store holds a bounded number of them, for 15 minutes each.
 
 ## Air-gapped installs
 

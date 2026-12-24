@@ -190,6 +190,9 @@ export class WorkspaceSession {
   private applying = false;
   /** A Run's resume is in flight; a second waits on it. */
   private resuming = false;
+  /** A Run's resume met the terms: the session is found, and accepting them
+   *  resumes it again. */
+  private termsHeldResume = false;
   private setProblem: string | null = null;
   /** The last set the runner refused, not sent again until the set changes. */
   private refusedSet: SessionAppSpec[] | null = null;
@@ -261,7 +264,22 @@ export class WorkspaceSession {
   /** Accept the runner's terms the session waits on, and carry on opening. */
   acceptTerms(version: string): void {
     this.acceptedTerms = version;
+    if (this.termsHeldResume && this.phase === "terms") {
+      this.termsHeldResume = false;
+      this.phase = "live";
+      this.terms = null;
+      void this.resume();
+      return;
+    }
     void this.open();
+  }
+
+  /** The terms a session's opening or resume asked for were declined: no Run
+   *  waits for them, and the session stays as it is until the user acts. */
+  declineTerms(): void {
+    if (this.phase !== "terms") return;
+    this.failQueued(new Error("Its terms were not accepted, so nothing runs."));
+    this.changed();
   }
 
   /** Delete the session its target no longer takes and create the
@@ -293,6 +311,7 @@ export class WorkspaceSession {
     this.phase = "connecting";
     this.problem = null;
     this.terms = null;
+    this.termsHeldResume = false;
     this.stranded = null;
     this.closeDebugStreams();
     this.unsubscribe?.();
@@ -373,8 +392,7 @@ export class WorkspaceSession {
     } catch (err) {
       if (this.disposed) return;
       if (err instanceof TermsRequiredError) {
-        this.phase = "terms";
-        this.terms = err.terms;
+        this.holdForTerms(err.terms);
       } else if (err instanceof SessionTargetUnavailableError) {
         this.strand(err);
       } else {
@@ -800,11 +818,18 @@ export class WorkspaceSession {
     try {
       const { status } = await session.read();
       if (this.disposed || this.session !== session) return;
-      this.status = status.kind === "suspended" || status.kind === "failed" ? await resumeSession(session) : status;
+      this.status =
+        status.kind === "suspended" || status.kind === "failed" ? await resumeSession(session, this.acceptedTerms) : status;
       if (this.disposed || this.session !== session) return;
       this.subscribe();
     } catch (err) {
       if (this.disposed) return;
+      if (err instanceof TermsRequiredError) {
+        // Waiting Runs stay queued: accepting resumes the session for them.
+        this.termsHeldResume = true;
+        this.holdForTerms(err.terms);
+        return;
+      }
       if (err instanceof SessionTargetUnavailableError) this.strand(err);
       this.failQueued(err);
     } finally {
@@ -1044,6 +1069,14 @@ export class WorkspaceSession {
     this.followDebugStreams();
     this.snapshot = this.compose();
     this.options.listener.changed();
+  }
+
+  /** Wait for terms the control plane refused an opening for; they replace the
+   *  ones it named when it was first asked, which an open compares with. */
+  private holdForTerms(terms: RunnerTerms): void {
+    this.phase = "terms";
+    this.terms = terms;
+    if (this.capabilities) this.capabilities = { ...this.capabilities, terms };
   }
 
   private strand(err: SessionTargetUnavailableError): void {

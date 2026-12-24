@@ -27,6 +27,7 @@ spec:
         {{- include "telo-control-plane.labels" . | nindent 8 }}
       annotations:
         checksum/session-agent: {{ toYaml .Values.sessionAgent.definition | sha256sum }}
+        checksum/terms: {{ toYaml .Values.terms | sha256sum }}
     spec:
       serviceAccountName: {{ include "telo-control-plane.name" . }}
       automountServiceAccountToken: false
@@ -75,6 +76,9 @@ spec:
             {{- with .Values.sessionAgent.definition }}
             - { name: TELO_CONTROL_PLANE_SESSION_AGENT_FILE, value: /etc/telo-control-plane/session-agent.yaml }
             {{- end }}
+            {{- if .Values.terms.title }}
+            - { name: TELO_CONTROL_PLANE_TERMS_FILE, value: /etc/telo-control-plane-terms/terms.yaml }
+            {{- end }}
           {{- include "telo-control-plane.envFrom" (dict "root" .) | nindent 10 }}
           ports:
             - { name: http, containerPort: 8080, protocol: TCP }
@@ -98,6 +102,9 @@ spec:
             - { name: state, mountPath: {{ $state }} }
             {{- if .Values.sessionAgent.definition }}
             - { name: session-agent, mountPath: /etc/telo-control-plane, readOnly: true }
+            {{- end }}
+            {{- if .Values.terms.title }}
+            - { name: terms, mountPath: /etc/telo-control-plane-terms, readOnly: true }
             {{- end }}
         {{- if .Values.agent.enabled }}
         # The share relay of `telo run --share`, on the same store: the session routers lead share hosts to it.
@@ -151,6 +158,11 @@ spec:
         - name: session-agent
           configMap:
             name: {{ include "telo-control-plane.name" . }}-session-agent
+        {{- end }}
+        {{- if .Values.terms.title }}
+        - name: terms
+          configMap:
+            name: {{ include "telo-control-plane.name" . }}-terms
         {{- end }}
         {{- if .Values.agent.enabled }}
         # The account's token for the container `enrollment` alone.

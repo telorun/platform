@@ -24,6 +24,10 @@ and none of them an application's; the install keeps them in
 | `TELO_CONTROL_PLANE_SESSION_AGENT_SECRET_<NAME>` | none | The value of each secret the session agent's file lists under `secrets`; one unset is refused at start. |
 | `TELO_CONTROL_PLANE_PACKAGE_UPSTREAM` | none | An `http(s)` base URL with no credential, query or fragment: a package of npm's default registry (`https://registry.npmjs.org/…`) that a source deployment's lockfile fixes is fetched from this base at the same path instead, as npm's `replace-registry-host` does; every other URL from its own origin. See [Packages a source build fetches](self-hosting.md#packages-a-source-build-fetches). |
 | `TELO_CONTROL_PLANE_MAX_SESSIONS_PER_OWNER` | no cap | The most editor sessions one account runs at once across every target, a whole number above 0; past it a new or resumed session is refused `too_many_sessions`. |
+| `TELO_CONTROL_PLANE_MAX_KEPT_SESSIONS_PER_OWNER` | no cap | The most editor sessions one account keeps, running or not, a whole number above 0 and not below `…_MAX_SESSIONS_PER_OWNER`. At it a new session deletes the account's longest suspended or failed one; where all run it is refused `too_many_sessions`. |
+| `TELO_CONTROL_PLANE_MAX_SESSION_RUNNING_SECONDS` | 21600 | Seconds a session runs before it is suspended, from 600 to 21600. |
+| `TELO_CONTROL_PLANE_SESSION_RETENTION_SECONDS` | 2592000 | Seconds a suspended or failed session is kept, from 3600 to 3153600000 (100 years). |
+| `TELO_CONTROL_PLANE_TERMS_FILE` | none | A file of a `title` and a `body`, and no other key: signing in accepts them, and a session opens only for an account that accepted the version in force. See [Terms](self-hosting.md#terms). |
 | `SSL_CERT_FILE` | none | Authorities trusted beside the public ones for connections it makes. |
 
 ## An agent

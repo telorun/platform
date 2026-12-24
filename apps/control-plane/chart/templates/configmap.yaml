@@ -10,3 +10,16 @@ data:
   session-agent.yaml: |
     {{- toYaml .Values.sessionAgent.definition | nindent 4 }}
 {{- end }}
+{{- if .Values.terms.title }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "telo-control-plane.name" . }}-terms
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "telo-control-plane.labels" . | nindent 4 }}
+data:
+  terms.yaml: |
+    {{- dict "title" .Values.terms.title "body" .Values.terms.body | toYaml | nindent 4 }}
+{{- end }}

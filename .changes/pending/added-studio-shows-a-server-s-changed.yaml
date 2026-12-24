@@ -1,0 +1,4 @@
+units:
+  apps/studio: Added
+body: Studio shows a server's changed terms when it opens or resumes a workspace's
+  session, and resumes it once they are accepted.

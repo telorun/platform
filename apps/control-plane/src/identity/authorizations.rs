@@ -35,6 +35,10 @@ record! {
         code_expires_at: Option<i64>,
         created_at: i64,
         expires_at: i64,
+        /// The provider the person was sent to, which alone may answer.
+        identity_provider_id: Option<String>,
+        /// The version of the terms the page showed.
+        terms_version: Option<String>,
     }
 }
 
@@ -116,6 +120,8 @@ pub async fn begin_request(tx: &Tx<'_>, request: NewRequest) -> Result<RequestRo
         code_expires_at: None,
         created_at: tx.now,
         expires_at: tx.now + AUTHORIZATION_LIFE,
+        identity_provider_id: None,
+        terms_version: None,
     };
     insert(tx, &row, "").await?;
     Ok(row)
@@ -130,16 +136,32 @@ pub async fn request_by_identity_state(tx: &Tx<'_>, state: &str) -> Result<Optio
     select_one(tx, "WHERE identity_state = ? AND expires_at > ? AND code_hash IS NULL", values![state, tx.now]).await
 }
 
+/// A round of a sign-in at a provider begun: the one it was sent to, and what only its answer can be.
 pub async fn note_identity_round(
     tx: &Tx<'_>,
     id: &str,
+    provider_id: &str,
     state: &str,
     nonce: &str,
     verifier: &str,
 ) -> Result<(), Failure> {
-    let sql = "UPDATE oauth_requests SET identity_state = ?, identity_nonce = ?, identity_verifier = ? WHERE id = ?";
-    tx.run(sql, values![state, nonce, verifier, id]).await?;
+    let sql = "UPDATE oauth_requests SET identity_provider_id = ?, identity_state = ?, identity_nonce = ?, \
+               identity_verifier = ? WHERE id = ?";
+    tx.run(sql, values![provider_id, state, nonce, verifier, id]).await?;
     Ok(())
+}
+
+/// The version of the terms the sign-in page showed this request: what an account keeps once it signs in through it.
+pub async fn note_terms_shown(tx: &Tx<'_>, id: &str, version: &str) -> Result<(), Failure> {
+    tx.run("UPDATE oauth_requests SET terms_version = ? WHERE id = ?", values![version, id]).await?;
+    Ok(())
+}
+
+/// Takes the round an answer is of: whether the answer was the first for its `state`. A second answer, and one of
+/// an earlier round, find none.
+pub async fn take_identity_round(tx: &Tx<'_>, id: &str, state: &str) -> Result<bool, Failure> {
+    let sql = "UPDATE oauth_requests SET identity_state = NULL WHERE id = ? AND identity_state = ?";
+    Ok(tx.run(sql, values![id, state]).await? == 1)
 }
 
 /// The account signed in for a request; for a device's, the consent secret its later forms carry.

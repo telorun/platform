@@ -23,8 +23,7 @@ use telo_sessions::directory::placement::{
 };
 use telo_sessions::directory::requests::{AppSpec, Io, RunApp, Transport};
 use telo_sessions::directory::{
-    IDLE_SECONDS, RELOADS_PER_MINUTE, RETENTION_SECONDS, ROUTING_WAIT_SECONDS, RUNNING_SECONDS,
-    STOP_GRACE_MS,
+    IDLE_SECONDS, RELOADS_PER_MINUTE, ROUTING_WAIT_SECONDS, STOP_GRACE_MS,
 };
 use telorun_deploy_protocol::shapes::{TargetCapability, TargetCapabilityStatus};
 
@@ -34,7 +33,8 @@ use super::placements::{facts_of, Facts};
 use super::rows::TargetRow;
 use crate::agents::AgentRow;
 use crate::bounds::{
-    AGENT_REASON_BYTES, AGENT_RUNTIME_FIRST, AGENT_RUNTIME_MOST, SECOND, SESSION_EVENTS_KEPT, STOPPED_SESSION_KEPT,
+    AGENT_REASON_BYTES, AGENT_RUNTIME_FIRST, AGENT_RUNTIME_MOST, FORWARD_LEASE, SECOND, SESSION_EVENTS_KEPT,
+    STOPPED_SESSION_KEPT, TEND_PAGE,
 };
 use crate::error::Failure;
 use crate::host::Host;
@@ -311,6 +311,31 @@ pub async fn resumable(
     }
 }
 
+/// A session of `owner` is about to be made: at the kept cap the account's longest suspended or failed session goes
+/// in this transaction, as often as the cap asks. `Err` holds how many the account keeps where all of them run. A
+/// session already `stopped` is gone and counts for nothing.
+pub async fn make_room_under_kept_cap(tx: &Tx<'_>, host: &Host, owner: &str) -> Result<Result<(), i64>, Failure> {
+    let Some(cap) = host.sessions.max_kept_per_owner else {
+        return Ok(Ok(()));
+    };
+    loop {
+        let sql = "SELECT count(*) AS kept FROM sessions WHERE owner_id = ? AND status <> 'stopped'";
+        let kept: i64 = match tx.get(sql, values![owner]).await? {
+            Some(mut row) => row.take("kept")?,
+            None => 0,
+        };
+        if u64::try_from(kept).unwrap_or(0) < cap {
+            return Ok(Ok(()));
+        }
+        let rest = "WHERE owner_id = ? AND status IN ('suspended', 'failed') \
+                    ORDER BY COALESCE(suspended_at, ended_at, last_active_at), id LIMIT 1";
+        match select_one::<SessionRow>(tx, rest, values![owner]).await? {
+            Some(oldest) => stop_because(tx, &oldest, Some("kept_limit")).await?,
+            None => return Ok(Err(kept)),
+        }
+    }
+}
+
 /// An account's sessions that run or are starting, across every target.
 pub async fn running_of_owner(tx: &Tx<'_>, owner: &str) -> Result<i64, Failure> {
     let sql = format!("SELECT count(*) AS running FROM sessions WHERE owner_id = ? AND {LIVE}");
@@ -463,9 +488,10 @@ async fn owner_principal(
     tx: &Tx<'_>,
     owner: &str,
 ) -> Result<telorun_deploy_protocol::shapes::Principal, Failure> {
+    // By its id alone: an editor session's entry never holds a visitor's address.
     let account = crate::identity::accounts::account_by_id(tx, owner).await?;
     Ok(account
-        .map(|account| account.principal())
+        .map(|account| telorun_deploy_protocol::shapes::Principal { name: None, ..account.principal() })
         .unwrap_or_else(crate::identity::caller::system))
 }
 
@@ -903,6 +929,12 @@ pub async fn touch(tx: &Tx<'_>, session: &str) -> Result<(), Failure> {
     Ok(())
 }
 
+/// A session that is down holds no open request: nothing is left to open it, and no tend judges it any more.
+async fn drop_held_opens(tx: &Tx<'_>, session: &str) -> Result<(), Failure> {
+    tx.run("DELETE FROM session_opens WHERE session_id = ?", values![session]).await?;
+    Ok(())
+}
+
 /// Every live run goes away with the workload: each is told ended, with why, when its app is next `ready`.
 async fn lose_runs(tx: &Tx<'_>, session: &str, why: &str) -> Result<(), Failure> {
     let sql = "UPDATE session_apps SET lost_reason = CASE WHEN run_state = 'running' THEN ? ELSE lost_reason END, \
@@ -914,6 +946,7 @@ async fn lose_runs(tx: &Tx<'_>, session: &str, why: &str) -> Result<(), Failure>
 
 pub async fn suspend(tx: &Tx<'_>, host: &Host, row: &SessionRow, why: &str) -> Result<(), Failure> {
     lose_runs(tx, &row.id, why).await?;
+    drop_held_opens(tx, &row.id).await?;
     let sql = "UPDATE sessions SET status = ?, status_message = NULL, suspended_at = ?, front_json = NULL, agent_running = 0 \
                WHERE id = ?";
     tx.run(sql, values![SUSPENDED, tx.now, &row.id]).await?;
@@ -952,14 +985,15 @@ pub async fn resume(tx: &Tx<'_>, host: &Host, row: &SessionRow) -> Result<(), Fa
 /// Deletes a session with its workload and storage: it ends `stopped`, and its record goes once its agent removed
 /// what it held.
 pub async fn stop(tx: &Tx<'_>, row: &SessionRow) -> Result<(), Failure> {
+    stop_because(tx, row, None).await
+}
+
+/// `stop`, the audit entry saying why where it was not asked for (`kept_limit`).
+async fn stop_because(tx: &Tx<'_>, row: &SessionRow, reason: Option<&str>) -> Result<(), Failure> {
     let sql = "UPDATE sessions SET status = ?, ended_at = ?, agent_token_sealed = NULL, agent_sealed_json = NULL \
                WHERE id = ?";
     tx.run(sql, values![STOPPED, tx.now, &row.id]).await?;
-    tx.run(
-        "DELETE FROM session_opens WHERE session_id = ?",
-        values![&row.id],
-    )
-    .await?;
+    drop_held_opens(tx, &row.id).await?;
     record_event(
         tx,
         &row.id,
@@ -973,7 +1007,10 @@ pub async fn stop(tx: &Tx<'_>, row: &SessionRow) -> Result<(), Failure> {
         action: "session.deleted",
         target: Some(("session", &row.id)),
         project: None,
-        metadata: json!({ "targetId": row.target_id }),
+        metadata: match reason {
+            Some(reason) => json!({ "targetId": row.target_id, "reason": reason }),
+            None => json!({ "targetId": row.target_id }),
+        },
     };
     audit(tx, entry, &Origin::default()).await?;
     publish_absent(tx, &row).await
@@ -1411,6 +1448,7 @@ async fn take_report(
                 .clone()
                 .unwrap_or_else(|| "The session's workload failed.".to_owned());
             lose_runs(tx, &row.id, &message).await?;
+            drop_held_opens(tx, &row.id).await?;
             let sql =
                 "UPDATE sessions SET status = ?, status_message = ?, ended_at = ?, front_json = NULL WHERE id = ?";
             tx.run(sql, values![FAILED, &message, tx.now, &row.id])
@@ -1788,32 +1826,75 @@ async fn judge_held_opens(tx: &Tx<'_>, row: &SessionRow, all: bool) -> Result<()
 
 const LEASE: &str = "sessions";
 
-/// Suspends what idles or ran its limit, deletes what was kept long enough, classifies the open requests whose wait
-/// is over, and renders every session's item again, so a new signing key or admitted origin reaches each front.
+/// Suspends what idles, ran its limit or is its blocked owner's, deletes what was kept long enough, classifies the
+/// open requests whose wait is over, and renders every live session's item again, so a new signing key or admitted
+/// origin reaches each front. Every session that starts or runs is read, by id in pages to the end, and of the
+/// others only those due; the lease is renewed at each page.
 pub async fn tend(host: &Host, holder: &str) -> Result<(), Failure> {
-    use crate::store::leases::{claim, guard, release};
+    use crate::store::leases::{claim, guard, release, renew};
     use crate::{in_read, in_write};
     let store = &host.store;
     let any = in_read!(store, tx => tx.exists("SELECT 1 AS found FROM sessions LIMIT 1", values![]).await)?;
     if !any {
         return Ok(());
     }
-    let Some(lease) = claim(store, LEASE, holder, crate::bounds::FORWARD_LEASE).await? else {
+    let Some(lease) = claim(store, LEASE, holder, FORWARD_LEASE).await? else {
         return Ok(());
     };
-    let ids: Vec<String> = in_read!(store, tx => {
-        let rows = tx.all("SELECT id FROM sessions ORDER BY id LIMIT ?", values![crate::bounds::SESSIONS_TENDED]).await?;
-        rows.into_iter().map(|mut row| row.take::<String>("id")).collect::<Result<Vec<_>, Failure>>()
-    })?;
-    for id in ids {
-        in_write!(store, tx => {
-            guard(&tx, &lease).await?;
-            let row: Option<SessionRow> = select_one(&tx, "WHERE id = ?", values![&id]).await?;
-            let Some(row) = row else { return Ok(()) };
-            tend_one(&tx, host, row).await
-        })?;
+    let mut after = String::new();
+    loop {
+        let ids = in_read!(store, tx => due_page(&tx, host, &after).await)?;
+        for id in &ids {
+            let tended = in_write!(store, tx => {
+                guard(&tx, &lease).await?;
+                let row: Option<SessionRow> = select_one(&tx, "WHERE id = ?", values![id]).await?;
+                let Some(row) = row else { return Ok(()) };
+                tend_one(&tx, host, row).await
+            });
+            // One that cannot be tended leaves the others to be; a lost lease ends the round.
+            match tended {
+                Err(lost @ Failure::LeaseLost(_)) => return Err(lost),
+                Err(failure) => tracing::error!(session = %id, error = %failure, "a session could not be tended"),
+                Ok(()) => {}
+            }
+        }
+        renew(store, &lease, FORWARD_LEASE).await?;
+        host.faults.reached("sessions_tend_page")?;
+        match ids.last() {
+            Some(last) if i64::try_from(ids.len()).is_ok_and(|read| read == TEND_PAGE) => after = last.clone(),
+            _ => break,
+        }
     }
     release(store, &lease).await
+}
+
+/// The next page of sessions after `after` the tend looks at: those that start or run, suspended or failed ones past
+/// their retention, and stopped ones whose item is gone or that were kept long enough.
+async fn due_page(tx: &Tx<'_>, host: &Host, after: &str) -> Result<Vec<String>, Failure> {
+    let sql = "SELECT id FROM sessions WHERE id > ? AND (status IN ('starting', 'running') \
+               OR (status IN ('suspended', 'failed') AND COALESCE(suspended_at, ended_at, last_active_at) <= ?) \
+               OR (status = 'stopped' AND (ended_at IS NULL OR ended_at <= ? OR NOT EXISTS ( \
+                   SELECT 1 FROM desired_items WHERE desired_items.target_id = sessions.target_id \
+                   AND desired_items.kind = ? AND desired_items.id = sessions.id AND desired_items.listed = 1)))) \
+               ORDER BY id LIMIT ?";
+    let retained = tx.now - host.sessions.retention_seconds * SECOND;
+    let kept = tx.now - STOPPED_SESSION_KEPT;
+    let values = values![after, retained, kept, ItemKind::Session.as_str(), TEND_PAGE];
+    tx.all(sql, values).await?.into_iter().map(|mut row| row.take::<String>("id")).collect()
+}
+
+/// A length of time as people say it: "6 hours", "90 minutes".
+fn duration_words(seconds: i64) -> String {
+    let (count, unit) = match seconds {
+        seconds if seconds % 3600 == 0 => (seconds / 3600, "hour"),
+        seconds if seconds % 60 == 0 => (seconds / 60, "minute"),
+        seconds => (seconds, "second"),
+    };
+    format!("{count} {unit}{}", if count == 1 { "" } else { "s" })
+}
+
+async fn owner_blocked(tx: &Tx<'_>, owner: &str) -> Result<bool, Failure> {
+    tx.exists("SELECT 1 AS found FROM accounts WHERE id = ? AND blocked_at IS NOT NULL", values![owner]).await
 }
 
 async fn tend_one(tx: &Tx<'_>, host: &Host, row: SessionRow) -> Result<(), Failure> {
@@ -1834,18 +1915,22 @@ async fn tend_one(tx: &Tx<'_>, host: &Host, row: SessionRow) -> Result<(), Failu
             }
             return Ok(());
         }
+        STARTING | RUNNING if owner_blocked(tx, &row.owner_id).await? => {
+            return suspend(tx, host, &row, "the account was blocked").await;
+        }
         STARTING | RUNNING if since(row.last_active_at, IDLE_SECONDS) => {
             return suspend(tx, host, &row, "the session was idle").await;
         }
-        STARTING | RUNNING if since(row.workload_created_at, RUNNING_SECONDS) => {
-            return suspend(tx, host, &row, "the session ran its 6 hours").await;
+        STARTING | RUNNING if since(row.workload_created_at, host.sessions.max_running_seconds) => {
+            let why = format!("the session ran its {}", duration_words(host.sessions.max_running_seconds));
+            return suspend(tx, host, &row, &why).await;
         }
         SUSPENDED | FAILED => {
             let at = row
                 .suspended_at
                 .or(row.ended_at)
                 .unwrap_or(row.last_active_at);
-            if since(at, RETENTION_SECONDS) {
+            if since(at, host.sessions.retention_seconds) {
                 return stop(tx, &row).await;
             }
         }

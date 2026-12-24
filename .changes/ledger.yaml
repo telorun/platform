@@ -3,14 +3,14 @@
 # `release verify` reconciles it against the registries.
 units:
   apps/agent:
-    version: 0.8.0
+    version: 0.9.0
     layers:
       cargo:
-        .: sha256-6wYgVc_40XmgtdCjpNYTLAPjuSEJAiFrBP6sqRxbKQ4
+        .: sha256-HLfhfEc1oJ_L-fgfxzns1JEQ1mPjGmVmH_VwPbpTol8
       docker:
-        .: sha256-7bktPSCpx_gM26pakb2XzNRKfbJX-nyzc1yHeVnC0BM
+        .: sha256-L8ghK6tu0HSJsVoPFdKegQ4SwdrMQqOqLkopXzN8mr4
       helm:
-        chart: sha256-ErRzR1kMd2ZA3kx8C7vqD9nOF8q8HnfdfeGE3ZxcpCQ
+        chart: sha256-TN5MAKEhySqkEL7nMIzpEyZsSBaYN8gVuG9Ob0DWgoM
       payload: sha256-rbsM78JL4wvZMZM5X9A4NXf5vPypXel56Ov-xrYUvAA
   apps/authoring-agent:
     version: 0.49.0
@@ -27,28 +27,28 @@ units:
           manifest: sha256-9y871Gh9woOebrQ3EPrcqD_beeA9XW8Bi-hLNJMlw6A
           sbom: sha256-Qe4o-fMRgvbhBZTcEHGDJq3YPHs3UhWJEpgMmwg4vNs
   apps/control-plane:
-    version: 0.8.0
+    version: 0.9.0
     layers:
       cargo:
-        .: sha256-3Byd6KR14GZgRIqzu9WJNB0iQLm6d41jFMWrw1UwClU
+        .: sha256-63RHEhxo938qvdlgt0YzQfZDsGwo2Wd-1pRcNHSAUbQ
       docker:
-        .: sha256-_MGBOrSsKjBH6HifoVrt9oG2R7l2VdAyd4minC2KwCc
+        .: sha256-sz3tueNCqsSqvyfTsVedqw3uZTauegm5rede7OAF79c
       helm:
-        chart: sha256-Jx4OOT7f8_u2nniRNRJ0XQ4HqfmKe41Wfwh9_O4J_00
-      payload: sha256-YGNWL3XKJ2pymL6XCrkZl_qNCt5qovsDVhCCsAtzEtk
+        chart: sha256-FaOMnT9LXtljxuyWSary5S7u7Xplxe-2so_8nip5YIk
+      payload: sha256-urrnvtnuCMSWn8dT5GRgyo8BMo4rU_I-r94rP1W-XaQ
   apps/studio:
-    version: 0.50.0
+    version: 0.51.0
     layers:
       docker:
-        .: sha256-QN5-lWy-xCHrvGnV_h1gKlO71-l6b0CWVK4tBzi2gVg
+        .: sha256-DYW6USc2B1-DSSBH3NtJmMiSalK1BhbM_4SY-l9I5AI
       helm:
-        chart: sha256-AUPHy9bosvMFUndyWvRUg5vb7bXcqI4bJFwPBrNAPaU
+        chart: sha256-ISEtAN4_bZfT7uEThs0ztMwurmnhh75z6v23C3rogz0
   apps/studio-server:
-    version: 0.6.0
+    version: 0.7.0
     layers:
       cargo:
-        .: sha256-jN_Y8UKfU1kcQ1JBOFATfZ51q5G4Va9R45gk91oP9sc
-      payload: sha256-ojTgQaKM8d2KqfX3swOHLCOq18t8vsJK6PmS6ml17Hs
+        .: sha256-6MDRwJK41j8ojY3G8ds15RxRdFcOhmsY0obTQAyiFcY
+      payload: sha256-07sVx9CSsLVdzEHVk2LgFeQux1fG09aJkAHR4QRqA64
   packages/agent-protocol:
     version: 0.5.1
     layers:

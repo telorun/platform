@@ -1,5 +1,0 @@
-units:
-  apps/control-plane: Security
-body: "A verified email signs in to a `users add` account only where the provider
-  vouches for it: never GitHub or Microsoft, Google's only for a Workspace or
-  gmail.com."

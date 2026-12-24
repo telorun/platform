@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.9.0 - 2026-12-24
+### Added
+* People can sign in through several providers, register themselves, and accept terms; accounts can be blocked and sessions are bounded.
+  - `identity-providers add | update | list | remove` replace `identity-provider set | show | unset`.
+  - `--registration open` with `--hosted-domain`, `--email-domain`, `--tenant` or `--organization` lets people get an account by themselves.
+  - `users block | unblock` refuse an account, and `users remove` and `reset` take an id.
+  - A sign-in a trust admits now lasts 7 days, not 90.
+  - `TELO_CONTROL_PLANE_MAX_KEPT_SESSIONS_PER_OWNER`, `…_MAX_SESSION_RUNNING_SECONDS` and `…_SESSION_RETENTION_SECONDS` bound the sessions one account keeps, how long they run and how long they are kept.
+  - `TELO_CONTROL_PLANE_TERMS_FILE` is accepted by signing in, and asked again where a session opens once it changes (`428 terms_required`).
+### Fixed
+* Every editor session and share is now tended, however many there are: those past the 500th idle out, are deleted at their retention and have their relay moved.
+### Security
+* A verified email signs in to a `users add` account only where the provider vouches for it: never GitHub or Microsoft, Google's only for a Workspace or gmail.com.
+
 ## 0.8.0 - 2026-12-23
 ### Added
 * The control plane's installer, compose.yaml and bundles are downloaded from the apps/control-plane@<version> releases of github.com/telorun/platform.

@@ -1524,7 +1524,7 @@ dependencies = [
 
 [[package]]
 name = "telo-agent"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -1577,7 +1577,7 @@ dependencies = [
 
 [[package]]
 name = "telo-control-plane"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -1666,7 +1666,7 @@ dependencies = [
 
 [[package]]
 name = "telo-studio-server"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "aws-lc-rs",
  "serde",

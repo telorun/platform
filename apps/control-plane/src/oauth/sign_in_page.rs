@@ -6,23 +6,23 @@ use telorun_deploy_protocol::{decode_base64url, encode_base64url, TokenKind};
 use telorun_http_transport::http::header::LOCATION;
 
 use super::authorize::redirected;
-use super::html::{error, form, page, text, Field};
+use super::html::{error, escape, fold, form, page, provider_buttons, text, Field, ProviderButton};
+use super::provider_icons::icon_of;
 use super::{endpoint, form as read_form, header_name, Fields, CLIENT_ID, SIGN_IN_PAGE_PATH};
 use crate::bounds::{PASSWORD_ITERATIONS, SECOND};
 use crate::error::Failure;
 use crate::host::Host;
 use crate::identity::accounts::{
-    account_by_email, account_by_id, audited, federated_account, grant_of, invited, normalized_email, use_invite,
-    AccountRow,
+    accept_terms, account_by_email, account_by_id, audited, federated_account, grant_of, invited, normalized_email, provider_of, use_invite,
+    AccountRow, FEDERATED,
 };
 use crate::identity::authorizations::{
     begin_request, decide_device, end_request, issue_code, new_secret, normalized_user_code, note_identity_round,
-    request_by_id, request_by_identity_state, s256, secret_hash, shown_user_code, signed_in, waiting_device,
-    NewRequest, RequestRow, AUTHORIZE, DEVICE,
+    note_terms_shown, request_by_id, request_by_identity_state, s256, secret_hash, shown_user_code, signed_in, take_identity_round,
+    waiting_device, NewRequest, RequestRow, AUTHORIZE, DEVICE,
 };
-use crate::identity::identity_provider::{
-    authorization_url, endpoints, exchange_code, identity_provider, verified_claims, CALLBACK_PATH,
-};
+use crate::identity::providers::flow::{self, Context, Trouble};
+use crate::identity::providers::{provider_by_id, providers, Provider, CALLBACK_PATH};
 use crate::identity::passwords::{derive, new_salt, password_field, refused_password, verify, wait_after};
 use crate::identity::sign_in_codes::redeem_for_owner;
 use crate::identity::tokens::hash_of_ours;
@@ -62,7 +62,7 @@ pub async fn shown(host: &Host, query: Vec<(String, String)>) -> Result<Outgoing
         let request = in_read!(&host.store, tx => request_by_id(&tx, id).await)?;
         return match request {
             Some(request) if request.account_id.is_none() => sign_in_page(host, &request, None).await,
-            _ => Ok(page(410, "Sign in", &text(OVER))),
+            _ => Ok(page(410, &titled(host), &text(OVER))),
         };
     }
     if let Some(code) = fields.get("user_code").or_else(|| fields.get("code").filter(|code| !is_sign_in_code(code))) {
@@ -100,10 +100,10 @@ pub async fn posted(host: &Host, incoming: Incoming) -> Result<Outgoing, Failure
     }
     let request = in_read!(&host.store, tx => request_by_id(&tx, id).await)?;
     let Some(request) = request.filter(|request| request.account_id.is_none()) else {
-        return Ok(page(410, "Sign in", &text(OVER)));
+        return Ok(page(410, &titled(host), &text(OVER)));
     };
-    if fields.get("identity_provider").is_some() {
-        return identity_begin(host, &request).await;
+    if let Some(provider) = fields.get("identity_provider") {
+        return identity_begin(host, &request, provider, fields.get("select_account").is_some()).await;
     }
     if let Some(code) = fields.get("code") {
         return owner_sign_in(host, &request, code).await;
@@ -126,16 +126,37 @@ fn code_page(host: &Host, problem: Option<&str>) -> Outgoing {
     page(if problem.is_some() { 400 } else { 200 }, "Sign in", &body)
 }
 
+/// What the page and the pages it leads to are titled: the control plane by its name.
+fn titled(host: &Host) -> String {
+    format!("Sign in to {}", host.name)
+}
+
+/// The sentence that signing in accepts the terms, and the terms folded under it.
+fn terms_notice(host: &Host) -> String {
+    let Some(terms) = &host.terms else { return String::new() };
+    let name = &host.name;
+    let mut shown = format!("<p><strong>{}</strong></p>", escape(&terms.title));
+    for paragraph in terms.body.split("\n\n").map(str::trim).filter(|paragraph| !paragraph.is_empty()) {
+        shown.push_str(&text(paragraph));
+    }
+    let mut notice = text(&format!("By signing in you accept the Terms of {name}."));
+    notice.push_str(&fold(&format!("Terms of {name}"), false, &shown));
+    notice
+}
+
 async fn sign_in_page(host: &Host, request: &RequestRow, problem: Option<&str>) -> Result<Outgoing, Failure> {
-    let provider = in_read!(&host.store, tx => {
-        crate::identity::identity_provider::identity_provider_shown(&tx).await
-    })?;
+    let kept = in_read!(&host.store, tx => providers(&tx).await)?;
     let id = request.id.as_str();
+    if let Some(terms) = &host.terms {
+        let (request_id, version) = (request.id.clone(), terms.version.clone());
+        in_write!(&host.store, tx => note_terms_shown(&tx, &request_id, &version).await)?;
+    }
     let mut body = problem.map(error).unwrap_or_default();
     if request.kind == DEVICE {
         body.push_str(&text("Sign in, then approve the device that asked."));
     }
-    body.push_str(&form(
+    body.push_str(&terms_notice(host));
+    let mut ways = form(
         &action(host),
         &[
             Field::Hidden("request", id),
@@ -149,18 +170,24 @@ async fn sign_in_page(host: &Host, request: &RequestRow, problem: Option<&str>) 
             },
         ],
         &[("sign_in", "1", "Sign in")],
-    ));
-    if let Some((issuer, _)) = provider {
-        let label = format!("Sign in with {issuer}");
-        body.push_str(&form(&action(host), &[Field::Hidden("request", id)], &[("identity_provider", "1", &label)]));
-    }
+    );
     let code = Field::Text { name: "code", label: "Sign-in code", value: "", kind: "text", autocomplete: "off" };
-    body.push_str(&form(
+    ways.push_str(&form(
         &action(host),
         &[Field::Hidden("request", id), code],
         &[("sign_in_code", "1", "Sign in with a code")],
     ));
-    Ok(page(if problem.is_some() { 401 } else { 200 }, "Sign in", &body))
+    if kept.is_empty() {
+        body.push_str(&ways);
+    } else {
+        let buttons: Vec<ProviderButton<'_>> = kept
+            .iter()
+            .map(|provider| ProviderButton { id: &provider.id, name: &provider.name, icon: icon_of(provider.kind) })
+            .collect();
+        body.push_str(&provider_buttons(&action(host), id, &buttons));
+        body.push_str(&fold("Other ways to sign in", problem.is_some(), &ways));
+    }
+    Ok(page(if problem.is_some() { 401 } else { 200 }, &titled(host), &body))
 }
 
 /// A device's user code: verified once its person signed in, so it is carried along until then.
@@ -182,27 +209,52 @@ async fn device_sign_in(host: &Host, code: &str) -> Result<Outgoing, Failure> {
     sign_in_page(host, &request, None).await
 }
 
+/// What a person signed in as an account comes to.
+enum Completion {
+    /// The sign-in was answered already, or is over.
+    Over,
+    Blocked,
+    /// The account may do nothing here.
+    Nothing,
+    /// The authorization code, or a device's consent secret.
+    Secret(String),
+}
+
+fn blocked(host: &Host) -> Outgoing {
+    page(403, &titled(host), &text(&format!("Your account on {} is blocked.", host.name)))
+}
+
 /// The person signed in as `account`: an authorization request is answered at its redirect, a device's goes on to
 /// its user code.
 async fn complete(host: &Host, request: &RequestRow, account: &AccountRow) -> Result<Outgoing, Failure> {
     let (id, account_id) = (request.id.clone(), account.id.clone());
-    let done: Option<Option<String>> = in_write!(&host.store, tx => {
-        if request_by_id(&tx, &id).await?.is_none_or(|request| request.account_id.is_some()) {
-            return Ok(None);
+    let done = in_write!(&host.store, tx => {
+        let Some(request) = request_by_id(&tx, &id).await?.filter(|request| request.account_id.is_none()) else {
+            return Ok(Completion::Over);
+        };
+        let request_terms = request.terms_version.clone();
+        let Some(account) = account_by_id(&tx, &account_id).await? else { return Ok(Completion::Over) };
+        if account.blocked_at.is_some() {
+            return Ok(Completion::Blocked);
         }
-        let Some(account) = account_by_id(&tx, &account_id).await? else { return Ok(None) };
         if grant_of(&tx, &account).await?.is_none() {
-            return Ok(Some(None));
+            return Ok(Completion::Nothing);
         }
         let consent = signed_in(&tx, &id, &account.id).await?;
-        Ok(Some(Some(match request.kind.as_str() {
+        // What the page showed is what the account accepted by signing in.
+        if let Some(version) = request_terms.as_deref() {
+            accept_terms(&tx, &account.id, version).await?;
+        }
+        Ok(Completion::Secret(match request.kind.as_str() {
             AUTHORIZE => issue_code(&tx, &id).await?,
             _ => consent,
-        })))
+        }))
     })?;
-    let Some(done) = done else { return Ok(page(410, "Sign in", &text(OVER))) };
-    let Some(secret) = done else {
-        return Ok(page(403, "Sign in", &text("Your account may do nothing on this control plane.")));
+    let secret = match done {
+        Completion::Over => return Ok(page(410, &titled(host), &text(OVER))),
+        Completion::Blocked => return Ok(blocked(host)),
+        Completion::Nothing => return Ok(refusal_page(host, request, None, "")),
+        Completion::Secret(secret) => secret,
     };
     if request.kind == AUTHORIZE {
         let redirect =
@@ -210,6 +262,27 @@ async fn complete(host: &Host, request: &RequestRow, account: &AccountRow) -> Re
         return redirected(host, redirect, &[("code", &secret)], request.state.as_deref());
     }
     device_verification(host, &request.id, &secret, request.user_code.as_deref(), None).await
+}
+
+/// The one page of a refusal, whatever its reason, which is in the log alone: where a provider's account was the
+/// person, **Use another account** goes back to the provider asking which account to use.
+fn refusal_page(host: &Host, request: &RequestRow, provider: Option<&Provider>, who: &str) -> Outgoing {
+    let name = &host.name;
+    let mut body = match provider {
+        Some(provider) => text(&format!(
+            "Your {} account{who} cannot register on {name}. Use another account, or ask whoever runs {name}.",
+            provider.of_what()
+        )),
+        None => text(&format!("Your account cannot sign in to {name}. Ask whoever runs {name}.")),
+    };
+    if let Some(provider) = provider {
+        body.push_str(&form(
+            &action(host),
+            &[Field::Hidden("request", &request.id), Field::Hidden("select_account", "1")],
+            &[("identity_provider", &provider.id, "Use another account")],
+        ));
+    }
+    page(403, &titled(host), &body)
 }
 
 async fn owner_sign_in(host: &Host, request: &RequestRow, code: &str) -> Result<Outgoing, Failure> {
@@ -284,6 +357,11 @@ async fn password_sign_in(host: &Host, request: &RequestRow, email: &str, passwo
 
 async fn stored_password(tx: &Tx<'_>, host: &Host, email: &str) -> Result<Option<Stored>, Failure> {
     let Some(account) = account_by_email(tx, email).await? else { return Ok(None) };
+    // A password an earlier release's `users reset` set on a provider's account would renew a sign-in the provider
+    // is never asked about; with its provider gone, it is the account's only way in.
+    if account.kind == FEDERATED && provider_of(tx, &account).await?.is_some() {
+        return Ok(None);
+    }
     let (Some(sealed), Some(salt), Some(iterations)) =
         (account.password_sealed.clone(), account.password_salt.clone(), account.password_iterations)
     else {
@@ -368,39 +446,75 @@ async fn set_password(host: &Host, invite: &str, password: &str, again: &str) ->
     Ok(page(200, "Your password is set", &text(&next)))
 }
 
-pub(super) async fn identity_begin(host: &Host, request: &RequestRow) -> Result<Outgoing, Failure> {
-    let Some(provider) = in_read!(&host.store, tx => identity_provider(&tx, &host.keys).await)? else {
-        return sign_in_page(host, request, Some("Sign-in through an identity provider is off.")).await;
-    };
-    let endpoints = match endpoints(&host.identity_http, &provider.issuer).await {
-        Ok(endpoints) => endpoints,
-        Err(why) => {
-            tracing::warn!(issuer = %provider.issuer, reason = %why, "the identity provider could not be asked");
-            return Ok(page(502, "Sign in", &text(&format!("{} cannot be reached now: {why}.", provider.issuer))));
+fn context(host: &Host) -> Context<'_> {
+    Context { http: &host.identity_http, issuers: &host.issuers, hosts: &host.provider_hosts, now: host.store.now() }
+}
+
+/// Sends a person to the provider `provider_id` names, which alone may answer this sign-in, asking it which account to
+/// use where `select_account`.
+pub(super) async fn identity_begin(
+    host: &Host,
+    request: &RequestRow,
+    provider_id: &str,
+    select_account: bool,
+) -> Result<Outgoing, Failure> {
+    let loaded = in_read!(&host.store, tx => {
+        match provider_by_id(&tx, provider_id).await? {
+            Some(provider) => provider.loaded(&tx, &host.keys).await.map(Some),
+            None => Ok(None),
         }
+    })?;
+    let Some(loaded) = loaded else {
+        return sign_in_page(host, request, Some("Signing in through that provider is off.")).await;
     };
     let ((state, _), (nonce, _), (verifier, _)) = (new_secret()?, new_secret()?, new_secret()?);
-    let id = request.id.clone();
-    in_write!(&host.store, tx => note_identity_round(&tx, &id, &state, &nonce, &verifier).await)?;
     let redirect = endpoint(host, CALLBACK_PATH);
-    let url = authorization_url(&endpoints, &provider, &redirect, &state, &nonce, &s256(&verifier))
-        .map_err(|why| Failure::internal(format!("the identity provider's authorization endpoint: {why}")))?;
+    let begun = flow::begin(&context(host), &loaded, &redirect, &state, &nonce, &s256(&verifier), select_account).await;
+    let url = match begun {
+        Ok(url) => url,
+        Err(Trouble::Unreachable(why) | Trouble::Refused(why)) => {
+            tracing::warn!(provider = %loaded.provider.name, reason = %why, "the identity provider could not be asked");
+            return Ok(unreachable(host, &loaded.provider.name));
+        }
+    };
+    let (id, provider_id) = (request.id.clone(), loaded.provider.id.clone());
+    in_write!(&host.store, tx => note_identity_round(&tx, &id, &provider_id, &state, &nonce, &verifier).await)?;
     Ok(Outgoing::empty(303).header(LOCATION, url).header(header_name("referrer-policy"), "no-referrer"))
 }
 
+fn unreachable(host: &Host, name: &str) -> Outgoing {
+    page(502, &titled(host), &text(&format!("{name} cannot be reached now. Try again shortly.")))
+}
+
 pub async fn callback(host: &Host, query: Vec<(String, String)>) -> Result<Outgoing, Failure> {
-    let refused = |status: u16, why: &str| Ok(page(status, "Sign in", &text(why)));
+    let title = titled(host);
+    let refused = |status: u16, why: &str| Ok(page(status, &title, &text(why)));
     let Ok(fields) = Fields::new(query) else { return refused(400, "The answer is malformed.") };
     let Some(state) = fields.get("state") else { return refused(400, "The answer names no sign-in.") };
     let found = in_read!(&host.store, tx => {
         let Some(request) = request_by_identity_state(&tx, state).await? else { return Ok(None) };
-        Ok(identity_provider(&tx, &host.keys).await?.map(|provider| (request, provider)))
+        let Some(provider_id) = request.identity_provider_id.clone() else { return Ok(None) };
+        match provider_by_id(&tx, &provider_id).await? {
+            Some(provider) => Ok(Some((request, provider.loaded(&tx, &host.keys).await?))),
+            None => Ok(None),
+        }
     })?;
-    let Some((request, provider)) = found.filter(|(request, _)| request.account_id.is_none()) else {
+    let Some((request, loaded)) = found.filter(|(request, _)| request.account_id.is_none()) else {
         return refused(410, OVER);
     };
+    // Whoever answers first takes the round: a second answer, or one of an earlier round, finds the sign-in over.
+    let (id, taken_state) = (request.id.clone(), state.to_owned());
+    if !in_write!(&host.store, tx => take_identity_round(&tx, &id, &taken_state).await)? {
+        return refused(410, OVER);
+    }
+    let name = &loaded.provider.name;
+    if !flow::answers_for(&host.provider_hosts, &loaded.provider, fields.get("iss")) {
+        tracing::warn!(provider = %name, issuer = ?fields.get("iss"), "an answer is of another provider than the one asked");
+        return refused(400, &format!("That answer is not from {name}, which this sign-in was sent to."));
+    }
     if let Some(error) = fields.get("error") {
-        return refused(401, &format!("{} did not sign you in ({error}).", provider.issuer));
+        tracing::warn!(provider = %name, error, "a provider did not sign a person in");
+        return refused(401, &format!("{name} did not sign you in ({error})."));
     }
     let (Some(code), Some(nonce), Some(verifier)) =
         (fields.get("code"), request.identity_nonce.as_deref(), request.identity_verifier.as_deref())
@@ -408,26 +522,30 @@ pub async fn callback(host: &Host, query: Vec<(String, String)>) -> Result<Outgo
         return refused(400, "The answer carries no code.");
     };
     let redirect = endpoint(host, CALLBACK_PATH);
-    let asked = async {
-        let endpoints = endpoints(&host.identity_http, &provider.issuer).await?;
-        let id_token = exchange_code(&host.identity_http, &endpoints, &provider, code, &redirect, verifier).await?;
-        verified_claims(&host.issuers, &provider, &id_token, nonce, host.store.now()).await
-    };
-    let claims = match asked.await {
-        Ok(claims) => claims,
-        Err(why) => {
-            tracing::warn!(issuer = %provider.issuer, reason = %why, "a sign-in through the identity provider failed");
-            return refused(502, &format!("The sign-in through {} did not complete: {why}.", provider.issuer));
+    let identity = match flow::identify(&context(host), &loaded, code, &redirect, verifier, nonce).await {
+        Ok(identity) => identity,
+        Err(Trouble::Unreachable(why)) => {
+            tracing::warn!(provider = %name, reason = %why, "a sign-in through a provider could not be completed");
+            return Ok(unreachable(host, name));
+        }
+        Err(Trouble::Refused(why)) => {
+            tracing::warn!(provider = %name, reason = %why, "a sign-in through a provider failed");
+            return refused(502, &format!("The sign-in through {name} did not complete."));
         }
     };
-    let account = in_write!(&host.store, tx => federated_account(&tx, &provider.issuer, &claims).await)?;
+    // The provider as it is now: it may have been removed or changed while the exchange was asked.
+    let provider_id = loaded.provider.id.clone();
+    let signed = in_write!(&host.store, tx => {
+        match provider_by_id(&tx, &provider_id).await? {
+            Some(provider) => federated_account(&tx, &provider, &identity).await.map(Some),
+            None => Ok(None),
+        }
+    })?;
+    let Some(account) = signed else { return refused(410, OVER) };
     let Some(account) = account else {
-        let why = format!(
-            "No trust of this control plane admits your account at {}. Its operator adds one with telo deploy trusts \
-             add oidc --issuer {}.",
-            provider.issuer, provider.issuer
-        );
-        return refused(403, &why);
+        let seen = identity.email.clone().or_else(|| identity.facts.shown.clone());
+        let who = seen.map(|seen| format!(" {seen}")).unwrap_or_default();
+        return Ok(refusal_page(host, &request, Some(&loaded.provider), &who));
     };
     complete(host, &request, &account).await
 }

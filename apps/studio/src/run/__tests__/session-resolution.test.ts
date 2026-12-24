@@ -25,8 +25,8 @@ function connection(read: (id: string) => Promise<SessionDocument>) {
       ({
         id,
         read: () => read(id),
-        resume: async () => {
-          resumed.push(id);
+        resume: async (options?: { acceptedTermsVersion?: string }) => {
+          resumed.push(options?.acceptedTermsVersion ? `${id}@${options.acceptedTermsVersion}` : id);
         },
       }) as unknown as RunnerSession,
   };
@@ -64,5 +64,17 @@ describe("resolving a workspace's session", () => {
     expect(resolved.created).toBe(false);
     expect(resolved.session.id).toBe(created.sessionId);
     expect(runner.creates).toHaveLength(1);
+  });
+
+  it("resumes a suspended session with the terms version accepted", async () => {
+    const { conn, resumed } = connection(async (id) => document(id, { kind: "suspended" }));
+    await resolveSession({
+      ...input,
+      createOptions: { acceptedTermsVersion: "v2" },
+      connection: conn,
+      storedSessionId: null,
+      credentials: identity,
+    });
+    expect(resumed).toEqual(["s-existing@v2"]);
   });
 });

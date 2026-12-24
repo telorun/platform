@@ -47,18 +47,19 @@ export interface ResolvedSession {
 export async function resolveSession(input: SessionResolutionInput): Promise<ResolvedSession> {
   const resume = input.resume ?? true;
   const { connection, credentials } = input;
+  const terms = input.createOptions.acceptedTermsVersion;
   const found = (reached: { session: RunnerSession; document: SessionDocument }): ResolvedSession => ({
     ...reached,
     created: false,
   });
 
   if (input.storedSessionId) {
-    const reached = await reach(connection.session(input.storedSessionId, credentials), resume);
+    const reached = await reach(connection.session(input.storedSessionId, credentials), resume, terms);
     if (reached) return found(reached);
   }
   const [newest] = await connection.listSessions(input.workspace, credentials);
   if (newest) {
-    const reached = await reach(connection.session(newest.sessionId, credentials), resume);
+    const reached = await reach(connection.session(newest.sessionId, credentials), resume, terms);
     if (reached) return found(reached);
   }
 
@@ -68,7 +69,7 @@ export async function resolveSession(input: SessionResolutionInput): Promise<Res
   const document = await session.read();
   return {
     session,
-    document: answer.kind === "exists" ? await resumed(session, document, resume) : document,
+    document: answer.kind === "exists" ? await resumed(session, document, resume, terms) : document,
     created: answer.kind === "created",
   };
 }
@@ -78,9 +79,10 @@ export async function resolveSession(input: SessionResolutionInput): Promise<Res
 async function reach(
   session: RunnerSession,
   resume: boolean,
+  acceptedTermsVersion: string | undefined,
 ): Promise<{ session: RunnerSession; document: SessionDocument } | null> {
   try {
-    return { session, document: await resumed(session, await session.read(), resume) };
+    return { session, document: await resumed(session, await session.read(), resume, acceptedTermsVersion) };
   } catch (err) {
     if (err instanceof SessionGoneError) return null;
     throw err;
@@ -92,10 +94,11 @@ async function resumed(
   session: RunnerSession,
   document: SessionDocument,
   resume: boolean,
+  acceptedTermsVersion: string | undefined,
 ): Promise<SessionDocument> {
   if (!resume) return document;
   if (!isDown(document.status)) return document;
-  return { ...document, status: await resumeSession(session) };
+  return { ...document, status: await resumeSession(session, acceptedTermsVersion) };
 }
 
 function isDown(status: RunStatus): boolean {
@@ -105,10 +108,12 @@ function isDown(status: RunStatus): boolean {
 /** Resume a session, answering its status once asked back. A `409
  *  not_suspended` is a session another request resumed: it is starting or
  *  running, as its document says. One whose target no longer takes sessions is
- *  `SessionTargetUnavailableError`, carrying it so it can be started anew. */
-export async function resumeSession(session: RunnerSession): Promise<RunStatus> {
+ *  `SessionTargetUnavailableError`, carrying it so it can be started anew. One
+ *  answered `428 terms_required` throws `TermsRequiredError`: the caller asks
+ *  for the terms and resumes with the version accepted. */
+export async function resumeSession(session: RunnerSession, acceptedTermsVersion?: string): Promise<RunStatus> {
   try {
-    await session.resume();
+    await session.resume(acceptedTermsVersion ? { acceptedTermsVersion } : undefined);
     return { kind: "starting" };
   } catch (err) {
     if (err instanceof RunnerRefusal && err.code === "not_suspended") {

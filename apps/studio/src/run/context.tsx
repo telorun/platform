@@ -237,6 +237,8 @@ interface RunContextValue {
   session: WorkspaceSessionState | null;
   /** The runner's terms were accepted: carry on opening the session. */
   acceptSessionTerms(version: string): void;
+  /** The terms a resume asked for were declined: nothing waits for them. */
+  declineSessionTerms(): void;
   /** Try to open the session again after it could not be had. */
   retrySession(): void;
   /** Delete the session its target no longer takes and create the
@@ -1054,6 +1056,7 @@ export function RunProvider({ children }: { children: ReactNode }) {
   );
 
   const acceptSessionTerms = useCallback((version: string) => controllerRef.current?.acceptTerms(version), []);
+  const declineSessionTerms = useCallback(() => controllerRef.current?.declineTerms(), []);
   const retrySession = useCallback(() => void controllerRef.current?.open(), []);
   const startSessionAnew = useCallback(async () => {
     await controllerRef.current?.startAnew();
@@ -1410,6 +1413,7 @@ export function RunProvider({ children }: { children: ReactNode }) {
       suspendSessionOn,
       session,
       acceptSessionTerms,
+      declineSessionTerms,
       retrySession,
       startSessionAnew,
       setDesiredApps,
@@ -1455,6 +1459,7 @@ export function RunProvider({ children }: { children: ReactNode }) {
       suspendSessionOn,
       session,
       acceptSessionTerms,
+      declineSessionTerms,
       retrySession,
       startSessionAnew,
       setDesiredApps,

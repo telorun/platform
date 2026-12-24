@@ -302,7 +302,8 @@ function configurations() {
         // The pod CIDR of a kind cluster: IPv4, and IPv6-only (kind's default of that family).
         trustedProxies: ["10.244.0.0/16", "fd00:10:244::/56"],
         persistence: { storageClass: "standard", size: "2Gi" },
-        sessions: { maxPerOwner: 2 },
+        sessions: { maxPerOwner: 2, maxKeptPerOwner: 10, maxRunningSeconds: 21600, retentionSeconds: 604800 },
+        terms: { title: "Terms of Acme Cloud", body: "Run nothing you would not show.\n" },
         shares: { maxConnectedPerOwner: 3, maxBytesPerSecond: 1048576 },
         resources: { requests: { cpu: "50m", memory: "64Mi" } },
         agent: {
@@ -453,6 +454,9 @@ const CONTROL_PLANE_REFUSALS = [
   { name: "the agent's own refusal: a release namespace it makes", set: [], namespace: "telo-state", says: "is a name the agent makes namespaces under" },
   { name: "a session agent file key nobody reads", set: ["sessionAgent.definition.portEnvv=PORT"], says: "portEnvv" },
   { name: "a session agent file without its port", set: ["sessionAgent.definition.name=assistant"], says: "port" },
+  { name: "a kept cap below the running one", set: ["sessions.maxPerOwner=3", "sessions.maxKeptPerOwner=2"], says: "sessions.maxKeptPerOwner (2) is below sessions.maxPerOwner (3)" },
+  { name: "terms with no body", set: ["terms.title=Terms"], says: "terms.title and terms.body are set together" },
+  { name: "terms of whitespace", set: ["terms.title=Terms", "terms.body= "], says: "more than whitespace" },
   { name: "a value nobody defines", set: ["studio.url=https://studio.example.com"], says: "studio" },
 ];
 
@@ -1456,8 +1460,17 @@ class RunnerClient {
     return { request, verifier, redirect };
   }
 
-  /** A sign-in code redeemed at the sign-in page for the authorization request `begun`: the page's answer. */
-  redeem(begun, code) {
+  /** The sign-in page of the authorization request `begun`, as a browser shows it. */
+  async signInPage(begun) {
+    const page = await exchange("GET", `${this.address}/sign-in?request=${encodeURIComponent(begun.request)}`);
+    if (page.status !== 200) throw new Error(`the sign-in page is answered ${page.status}: ${page.text}`);
+    return page.text;
+  }
+
+  /** A sign-in code redeemed at the sign-in page for the authorization request `begun`: the page's answer. The page
+   *  is loaded first, since signing in accepts the terms it showed. */
+  async redeem(begun, code) {
+    await this.signInPage(begun);
     return exchange("POST", `${this.address}/sign-in`, {
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ request: begun.request, code }).toString(),
@@ -1999,6 +2012,13 @@ async function checkDiscoveryName(plane, name) {
   console.log(`discovery names the control plane ${name}`);
 }
 
+/** The sign-in page shows the terms the chart's `terms` set; the session created later shows signing in accepted them. */
+async function checkTermsShown(plane, client, title) {
+  const page = await client.signInPage(await client.authorize(`${plane.address}/studio/callback`));
+  if (!page.includes(title)) throw new Error(`the sign-in page does not show the terms "${title}"`);
+  console.log("the sign-in page shows the terms");
+}
+
 /** A share relay is registered and serving: the control plane offers shares. */
 async function checkSharesOffered(client, maxConnectedPerOwner) {
   const offered = await until("a share relay is registered: the control plane offers shares", 240, async () => {
@@ -2024,6 +2044,7 @@ async function verifySqlite(configuration, plane, images) {
   const prefix = "telo";
   const { client, code } = await signInOwner(plane);
   await checkCodeIsSingleUse(plane, client, code);
+  await checkTermsShown(plane, client, configuration.values(renderEnv).terms.title);
   await checkStudioAt(plane.host, plane);
   await checkLocalTarget(plane);
   checkRights(plane.release, prefix);

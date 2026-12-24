@@ -368,6 +368,16 @@ control plane. When the machine a suspended session lives on no longer takes
 sessions, Run offers **Start a new session**: the session's app data and
 agent conversation are lost, and your files stay, because they are Studio's.
 
+A server may keep the number of sessions you have, running or not, below a limit
+(its operator sets it): opening a workspace past it deletes your longest suspended session,
+and with it that session's app data and agent conversation; your files stay, because they
+are Studio's. A server with terms asks you to accept them when you sign in. When its
+operator changes them, Studio shows them in the same dialog the next time a session opens or
+resumes (opening a workspace, or **Run** on a suspended one); accepting opens the session and
+**Run** then starts the app, declining opens nothing and is not asked again until you press
+**Run** or open the workspace again, and the server remembers the acceptance for your account,
+so no other browser asks again.
+
 ### Deploying to a control plane
 
 With a control plane signed in, an Application has **Deploy to…** beside its tabs

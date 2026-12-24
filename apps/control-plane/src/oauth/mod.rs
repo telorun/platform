@@ -7,6 +7,7 @@ pub mod authorize;
 pub mod cors;
 pub mod endpoints;
 pub mod html;
+mod provider_icons;
 pub mod sign_in_page;
 
 use std::sync::Arc;
@@ -19,7 +20,7 @@ use url::form_urlencoded;
 use crate::bounds::FORM_BYTES;
 use crate::error::Failure;
 use crate::host::Host;
-use crate::identity::identity_provider::CALLBACK_PATH;
+use crate::identity::providers::CALLBACK_PATH;
 use crate::protocol::message::{body_failure, Incoming, Outgoing};
 use crate::protocol::refusal::Refusal;
 

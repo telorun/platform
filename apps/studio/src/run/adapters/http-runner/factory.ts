@@ -176,8 +176,12 @@ function createSession(
     method: string,
     route: string,
     what: string,
-    init: { body?: unknown; query?: string; timeoutMs?: number } = {},
+    init: { body?: unknown; query?: string; timeoutMs?: number; headers?: Record<string, string> } = {},
   ): Promise<Response> => {
+    const headers = {
+      ...(init.body !== undefined ? { "content-type": "application/json" } : {}),
+      ...init.headers,
+    };
     const res = await authorizedFetch(
       transport,
       base,
@@ -186,9 +190,8 @@ function createSession(
       `${path}${route}`,
       {
         ...(init.query ? { query: init.query } : {}),
-        ...(init.body !== undefined
-          ? { headers: { "content-type": "application/json" }, body: JSON.stringify(init.body) }
-          : {}),
+        ...(Object.keys(headers).length > 0 ? { headers } : {}),
+        ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
       },
       init.timeoutMs ?? WORKSPACE_TIMEOUT_MS,
       what,
@@ -246,8 +249,13 @@ function createSession(
       noteStatus(doc.status);
       return { ...doc, status: fillEndpointHost(doc.status, base) };
     },
-    async resume() {
-      await call("POST", "/resume", "resume the session", { timeoutMs: startTimeoutMs });
+    async resume(options) {
+      await call("POST", "/resume", "resume the session", {
+        timeoutMs: startTimeoutMs,
+        ...(options?.acceptedTermsVersion
+          ? { headers: { [ACCEPTED_TERMS_HEADER]: options.acceptedTermsVersion } }
+          : {}),
+      });
     },
     async suspend() {
       await call("POST", "/suspend", "suspend the session");

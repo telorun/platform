@@ -19,6 +19,9 @@ services:
       TELO_CONTROL_PLANE_MAX_CONNECTED_SHARES_PER_OWNER: ${TELO_CONTROL_PLANE_MAX_CONNECTED_SHARES_PER_OWNER:-}
       TELO_CONTROL_PLANE_MAX_SHARE_BYTES_PER_SECOND: ${TELO_CONTROL_PLANE_MAX_SHARE_BYTES_PER_SECOND:-}
       TELO_CONTROL_PLANE_MAX_SESSIONS_PER_OWNER: ${TELO_CONTROL_PLANE_MAX_SESSIONS_PER_OWNER:-}
+      TELO_CONTROL_PLANE_MAX_KEPT_SESSIONS_PER_OWNER: ${TELO_CONTROL_PLANE_MAX_KEPT_SESSIONS_PER_OWNER:-}
+      TELO_CONTROL_PLANE_MAX_SESSION_RUNNING_SECONDS: ${TELO_CONTROL_PLANE_MAX_SESSION_RUNNING_SECONDS:-}
+      TELO_CONTROL_PLANE_SESSION_RETENTION_SECONDS: ${TELO_CONTROL_PLANE_SESSION_RETENTION_SECONDS:-}
       TELO_CONTROL_PLANE_PACKAGE_UPSTREAM: ${TELO_CONTROL_PLANE_PACKAGE_UPSTREAM:-}
       TELO_CONTROL_PLANE_STUDIO_ENABLED: ${TELO_CONTROL_PLANE_STUDIO_ENABLED:-}
       TELO_CONTROL_PLANE_STUDIO_URL: ${TELO_CONTROL_PLANE_STUDIO_URL:-}
@@ -27,6 +30,8 @@ services:
       TELO_CONTROL_PLANE_LOCAL_TARGET_BASE_DOMAIN: ${TELO_CONTROL_PLANE_LOCAL_TARGET_BASE_DOMAIN:-}
       # The session agent's file, which .env names by its path on the machine, is mounted here; unset, nothing is.
       TELO_CONTROL_PLANE_SESSION_AGENT_FILE: ${TELO_CONTROL_PLANE_SESSION_AGENT_FILE:+/etc/telo-control-plane/session-agent}
+      # The terms' file, mounted the same way.
+      TELO_CONTROL_PLANE_TERMS_FILE: ${TELO_CONTROL_PLANE_TERMS_FILE:+/etc/telo-control-plane/terms}
     # Its secrets, TELO_CONTROL_PLANE_SESSION_AGENT_SECRET_<NAME>, are the operator's own file; none is no secret.
     env_file:
       - path: /opt/telo-control-plane/session-agent.env
@@ -34,6 +39,7 @@ services:
     volumes:
       - /var/lib/telo-control-plane:/var/lib/telo-control-plane
       - ${TELO_CONTROL_PLANE_SESSION_AGENT_FILE:-/dev/null}:/etc/telo-control-plane/session-agent:ro
+      - ${TELO_CONTROL_PLANE_TERMS_FILE:-/dev/null}:/etc/telo-control-plane/terms:ro
 
   # The share relay of `telo run --share`, on the same store. It listens on loopback, where the agent's router
   # (host network) leads every share host, and visitor traffic never passes the control plane.

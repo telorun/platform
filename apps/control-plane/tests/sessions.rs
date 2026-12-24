@@ -14,8 +14,13 @@ use telo_agent_protocol::{
     Capability, CapabilityStatus, DesiredSession, ObservedSessionAgent, Outcome, Resources, RunState,
     SessionAgentProblem, SessionFacts, SessionRouteState, SessionSealedFor,
 };
-use telo_control_plane::bounds::SECOND;
-use telo_control_plane::sign_in_commands::remove_user;
+use telo_control_plane::bounds::{DAY, SECOND};
+use telo_control_plane::host::Faults;
+use telo_control_plane::model::sessions::SessionRow;
+use telo_control_plane::store::records::insert;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Arc;
+use telo_control_plane::sign_in_commands::{block_user, remove_user};
 use telo_control_plane::{in_read, in_write};
 use telorun_deploy_protocol::EventStreamDecoder;
 use telorun_http_transport::http::{Method, Request};
@@ -568,6 +573,11 @@ async fn deleting_a_target_deletes_its_sessions_and_removing_an_account_its_own(
         owners,
         [("ana@example.com", "shop"), ("bo@example.com", "billing")]
     );
+    // The audit entries of an editor session name its account by id, never by address.
+    let made = admin.get("audit?action=session.created").await.ok();
+    let actors: Vec<&Value> = made["items"].as_array().unwrap().iter().map(|entry| &entry["actor"]).collect();
+    assert!(actors.iter().any(|actor| actor["type"] == "user" && actor["id"] == ana.account.as_str()), "{made}");
+    assert!(!made.to_string().contains("example.com"), "{made}");
     let shown = admin.get(&format!("targets/{target}")).await.ok();
     assert_eq!(shown["sessions"], json!({ "max": 4, "running": 2 }));
     assert_eq!(shown["isolated"], true);
@@ -579,7 +589,10 @@ async fn deleting_a_target_deletes_its_sessions_and_removing_an_account_its_own(
     // Removing an account deletes its sessions; its agent is asked to remove each, and the item goes once it did.
     assert!(remove_user(&running.host.store, "bo@example.com")
         .await
-        .unwrap());
+        .unwrap()
+        .is_ok());
+    let deleted = admin.get("audit?action=session.deleted").await.ok();
+    assert_eq!((deleted["items"].as_array().unwrap().len(), deleted.to_string().contains("example.com")), (1, false));
     step(&mut agent).await;
     assert!(matches!(
         agent.session(&billing),
@@ -1065,4 +1078,378 @@ async fn an_agent_whose_telo_cannot_be_had_leaves_the_session_made_and_is_asked_
     step(&mut agent).await;
     assert_eq!(item(&agent, &id).agent.map(|agent| agent.runtime.telo), Some("0.150.0".to_owned()));
     assert_eq!(stream.running().await["agentStatus"], json!({ "state": "starting", "restarts": 0 }));
+}
+
+async fn status_of(running: &Running, id: &str) -> Option<String> {
+    in_read!(&running.host.store, tx => {
+        let row = tx.get("SELECT status FROM sessions WHERE id = ?", telo_control_plane::values![id]).await?;
+        row.map(|mut row| row.take::<String>("status")).transpose()
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+async fn blocking_an_account_has_the_next_tend_suspend_its_running_session_and_its_agent_is_sent_the_suspension() {
+    let running = started(Options::default()).await;
+    let admin = running.admin().await;
+    let (mut agent, _target) = session_target(&admin, "eu-1", 4).await;
+    let ana = Holder::of(&running, "ana@example.com").await;
+    let shop = text(&ana.create("shop", shop()).await.ok(), "sessionId");
+    step(&mut agent).await;
+    assert!(!item(&agent, &shop).suspended);
+    block_user(&running.host.store, "ana@example.com").await.unwrap().unwrap();
+    // The command has no host to render an item with: the session is the tend's to suspend.
+    assert_eq!(status_of(&running, &shop).await.as_deref(), Some("running"));
+    telo_control_plane::model::sessions::tend(&running.host, "test").await.unwrap();
+    assert_eq!(status_of(&running, &shop).await.as_deref(), Some("suspended"));
+    step(&mut agent).await;
+    assert!(item(&agent, &shop).suspended);
+    assert_eq!(ana.call(Method::GET, &format!("sessions/{shop}"), None).await.status, 401);
+}
+
+#[tokio::test]
+async fn an_account_that_registered_and_owns_a_session_is_not_deleted_as_unused() {
+    use telo_control_plane::identity::accounts::federated_account;
+    use telo_control_plane::identity::providers::flow::{Facts, Identity};
+    use telo_control_plane::identity::providers::{add_provider, Kind, Provider, Registration, Restrictions, Written};
+    use telo_control_plane::identity::tokens::Grant;
+    use telorun_deploy_protocol::shapes::Role;
+    let running = started(Options::default()).await;
+    let admin = running.admin().await;
+    session_target(&admin, "eu-1", 4).await;
+    let viewer = Grant { role: Role::Viewer, projects: Some(Vec::new()), stages: None };
+    let provider = Provider::new("Google", Kind::Google, "https://accounts.google.com", "telo", Registration::Open, viewer, Restrictions::default());
+    let keys = &running.host.keys;
+    let draft = provider;
+    let provider = in_write!(&running.host.store, tx => {
+        add_provider(&tx, keys, Written { provider: draft.clone(), client_secret: Some("s".to_owned()) }).await
+    })
+    .unwrap()
+    .unwrap();
+    let identity = |subject: &str| Identity {
+        issuer: provider.issuer.clone(),
+        subject: subject.to_owned(),
+        claims: serde_json::Map::from_iter([("sub".to_owned(), json!(subject))]),
+        email: None,
+        facts: Facts::default(),
+    };
+    let mut ids = Vec::new();
+    for subject in ["owns", "owns-nothing"] {
+        let account = in_write!(&running.host.store, tx => federated_account(&tx, &provider, &identity(subject)).await).unwrap();
+        ids.push(account.unwrap().id);
+    }
+    let owner = Holder::for_account(&running, &ids[0]).await;
+    owner.create("shop", shop()).await.ok();
+    running.forward(91 * DAY);
+    let maintenance = telo_control_plane::maintenance::Maintenance::new(running.host.clone(), running.releases.clone());
+    maintenance.unwrap().round().await.unwrap();
+    let kept = in_read!(&running.host.store, tx => {
+        tx.all("SELECT id FROM accounts WHERE kind = 'federated' ORDER BY id", telo_control_plane::values![]).await
+    })
+    .unwrap();
+    let kept: Vec<String> = kept.into_iter().map(|mut row| row.take("id").unwrap()).collect();
+    assert_eq!(kept, [ids[0].clone()]);
+}
+
+/// A session record of its own, as a round of the tend reads it: no apps, no workload.
+fn bare(id: &str, owner: &str, workspace: &str, target: &str, status: &str, at: i64) -> SessionRow {
+    SessionRow {
+        id: id.to_owned(),
+        owner_id: owner.to_owned(),
+        workspace: workspace.to_owned(),
+        target_id: target.to_owned(),
+        base_domain: "eu-1.example.com".to_owned(),
+        status: status.to_owned(),
+        status_message: None,
+        agent_name: None,
+        agent_token_sealed: None,
+        agent_sealed_json: None,
+        agent_runtime_json: None,
+        config_json: "{}".to_owned(),
+        workload_created_at: at,
+        front_json: None,
+        front_instance: None,
+        front_seq: 0,
+        agent_running: 0,
+        agent_state: "starting".to_owned(),
+        agent_front_reason: None,
+        agent_starts: 0,
+        agent_ended_json: None,
+        agent_code: None,
+        agent_reason: None,
+        agent_runtime_reason: None,
+        agent_runtime_retry_at: None,
+        agent_runtime_pause: 0,
+        routes_json: "[]".to_owned(),
+        event_seq: 0,
+        created_at: at,
+        last_active_at: at,
+        suspended_at: (status == "suspended").then_some(at),
+        ended_at: None,
+    }
+}
+
+async fn store_now(running: &Running) -> i64 {
+    in_read!(&running.host.store, tx => Ok(tx.now)).unwrap()
+}
+
+async fn count_of(running: &Running, status: &str) -> i64 {
+    in_read!(&running.host.store, tx => {
+        let row = tx.get("SELECT count(*) AS n FROM sessions WHERE status = ?", telo_control_plane::values![status]).await?;
+        row.unwrap().take::<i64>("n")
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+async fn every_session_is_tended_however_many_there_are_and_a_round_longer_than_the_lease_keeps_it() {
+    for database in [None, postgres().await] {
+        let moved = Arc::new(AtomicI64::new(0));
+        let clock = Arc::clone(&moved);
+        // Each page of the round takes 40 seconds, six of them four times the lease.
+        let faults = Faults::stopping_where(move |point| {
+            if point == "sessions_tend_page" {
+                clock.fetch_add(40 * SECOND, Ordering::SeqCst);
+            }
+            false
+        });
+        let running = started(Options { clock: Some(moved), faults, ..Options::on(database) }).await;
+        let admin = running.admin().await;
+        let (_agent, target) = session_target(&admin, "eu-1", 1000).await;
+        let ana = Holder::of(&running, "ana@example.com").await;
+        let now = store_now(&running).await;
+        in_write!(&running.host.store, tx => {
+            for n in 0..501 {
+                let row = bare(&format!("a{n:03}"), &ana.account, &format!("w{n}"), &target, "running", now);
+                insert(&tx, &row, "").await?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        running.forward(301 * SECOND);
+        telo_control_plane::model::sessions::tend(&running.host, "test").await.unwrap();
+        assert_eq!(count_of(&running, "suspended").await, 501);
+    }
+}
+
+#[tokio::test]
+async fn a_session_that_cannot_be_tended_leaves_the_sessions_after_it_to_be() {
+    let running = started(Options::default()).await;
+    let admin = running.admin().await;
+    let (_agent, broken) = session_target(&admin, "eu-1", 4).await;
+    let (_other, target) = session_target(&admin, "eu-2", 4).await;
+    let ana = Holder::of(&running, "ana@example.com").await;
+    let now = store_now(&running).await;
+    in_write!(&running.host.store, tx => {
+        // What the first by id is shown with is its target's facts, which do not read.
+        tx.run("UPDATE targets SET facts_json = '{' WHERE id = ?", telo_control_plane::values![&broken]).await?;
+        insert(&tx, &bare("a000", &ana.account, "w0", &broken, "running", now), "").await?;
+        insert(&tx, &bare("a001", &ana.account, "w1", &target, "running", now), "").await
+    })
+    .unwrap();
+    running.forward(301 * SECOND);
+    telo_control_plane::model::sessions::tend(&running.host, "test").await.unwrap();
+    assert_eq!((count_of(&running, "suspended").await, count_of(&running, "running").await), (1, 1));
+}
+
+#[tokio::test]
+async fn a_round_over_suspended_sessions_that_are_not_due_renders_none_of_them() {
+    let running = started(Options::default()).await;
+    let admin = running.admin().await;
+    let (mut agent, _) = session_target(&admin, "eu-1", 4).await;
+    let ana = Holder::of(&running, "ana@example.com").await;
+    let live = text(&ana.create("shop", shop()).await.ok(), "sessionId");
+    let down = text(&ana.create("billing", shop()).await.ok(), "sessionId");
+    assert_eq!(ana.call(Method::POST, &format!("sessions/{down}/suspend"), None).await.status, 202);
+    step(&mut agent).await;
+    // An origin admitted since reaches the fronts of what runs; what is down is rendered when it resumes.
+    in_write!(&running.host.store, tx => telo_control_plane::identity::origins::add_origin(&tx, "https://studio.example.org").await.map(drop)).unwrap();
+    telo_control_plane::model::sessions::tend(&running.host, "test").await.unwrap();
+    step(&mut agent).await;
+    let admitted = |id: &str| item(&agent, id).authority.origins.contains(&"https://studio.example.org".to_owned());
+    assert!(admitted(&live));
+    assert!(!admitted(&down));
+}
+
+#[tokio::test]
+async fn a_suspended_session_holds_no_open_request() {
+    let running = started(Options::default()).await;
+    let admin = running.admin().await;
+    let (mut agent, _) = session_target(&admin, "eu-1", 4).await;
+    let ana = Holder::of(&running, "ana@example.com").await;
+    let id = text(&ana.create("shop", shop()).await.ok(), "sessionId");
+    step(&mut agent).await;
+    agent.report().await.unwrap();
+    ana.call(Method::POST, &format!("sessions/{id}/apps/shop/run"), Some(json!({ "env": {}, "io": "streams" }))).await.ok();
+    step(&mut agent).await;
+    agent.script().lock().unwrap().session_routes = SessionRouteState::Pending;
+    agent.session_event(&id, json!({ "type": "openUrl", "app": "shop", "generation": 1, "url": format!("https://8080-{id}.eu-1.example.com/cart") })).unwrap();
+    agent.report().await.unwrap();
+    let held = || async {
+        in_read!(&running.host.store, tx => {
+            let row = tx.get("SELECT count(*) AS held FROM session_opens", telo_control_plane::values![]).await?;
+            row.unwrap().take::<i64>("held")
+        })
+        .unwrap()
+    };
+    assert_eq!(held().await, 1);
+    assert_eq!(ana.call(Method::POST, &format!("sessions/{id}/suspend"), None).await.status, 202);
+    assert_eq!(held().await, 0);
+}
+
+#[tokio::test]
+async fn a_session_is_suspended_at_the_running_setting_and_deleted_at_the_retention_setting() {
+    let variables = vec![
+        ("TELO_CONTROL_PLANE_MAX_SESSION_RUNNING_SECONDS", "600".to_owned()),
+        ("TELO_CONTROL_PLANE_SESSION_RETENTION_SECONDS", "3600".to_owned()),
+    ];
+    let running = started(Options { variables, ..Options::default() }).await;
+    let admin = running.admin().await;
+    let (mut agent, _) = session_target(&admin, "eu-1", 4).await;
+    let ana = Holder::of(&running, "ana@example.com").await;
+    let id = text(&ana.create("shop", shop()).await.ok(), "sessionId");
+    step(&mut agent).await;
+    for _ in 0..9 {
+        running.forward(60 * SECOND);
+        in_write!(&running.host.store, tx => telo_control_plane::model::sessions::touch(&tx, &id).await).unwrap();
+    }
+    telo_control_plane::model::sessions::tend(&running.host, "test").await.unwrap();
+    assert_eq!(status_of(&running, &id).await.as_deref(), Some("running"));
+    running.forward(60 * SECOND);
+    in_write!(&running.host.store, tx => telo_control_plane::model::sessions::touch(&tx, &id).await).unwrap();
+    telo_control_plane::model::sessions::tend(&running.host, "test").await.unwrap();
+    assert_eq!(status_of(&running, &id).await.as_deref(), Some("suspended"));
+    running.forward(3600 * SECOND - 60 * SECOND);
+    telo_control_plane::model::sessions::tend(&running.host, "test").await.unwrap();
+    assert_eq!(status_of(&running, &id).await.as_deref(), Some("suspended"));
+    running.forward(60 * SECOND);
+    telo_control_plane::model::sessions::tend(&running.host, "test").await.unwrap();
+    assert_eq!(status_of(&running, &id).await.as_deref(), Some("stopped"));
+}
+
+#[tokio::test]
+async fn at_the_kept_cap_a_new_session_deletes_the_longest_suspended_one_and_where_all_run_is_refused() {
+    for database in [None, postgres().await] {
+        let mut options = Options::on(database);
+        options.variables.push(("TELO_CONTROL_PLANE_MAX_KEPT_SESSIONS_PER_OWNER", "2".to_owned()));
+        let running = started(options).await;
+        let admin = running.admin().await;
+        let (_agent, _) = session_target(&admin, "eu-1", 10).await;
+        let ana = Holder::of(&running, "ana@example.com").await;
+        let first = text(&ana.create("one", shop()).await.ok(), "sessionId");
+        running.forward(SECOND);
+        let second = text(&ana.create("two", shop()).await.ok(), "sessionId");
+        // All running: refused, and nothing was deleted.
+        let refused = ana.create("three", shop()).await;
+        assert_eq!((refused.status, refused.body["code"].as_str()), (429, Some("too_many_sessions")), "{}", refused.body);
+        assert_eq!(count_of(&running, "stopped").await, 0);
+        // The one suspended longest goes, whatever its age as a record.
+        for id in [&second, &first] {
+            running.forward(SECOND);
+            assert_eq!(ana.call(Method::POST, &format!("sessions/{id}/suspend"), None).await.status, 202);
+        }
+        let third = text(&ana.create("three", shop()).await.ok(), "sessionId");
+        assert_eq!(status_of(&running, &second).await.as_deref(), Some("stopped"));
+        assert_eq!(status_of(&running, &first).await.as_deref(), Some("suspended"));
+        assert_eq!(status_of(&running, &third).await.as_deref(), Some("starting"));
+        let deleted = admin.get("audit?action=session.deleted").await.ok();
+        let entry = &deleted["items"][0];
+        assert_eq!((entry["target"]["id"].as_str(), entry["metadata"]["reason"].as_str()), (Some(second.as_str()), Some("kept_limit")), "{deleted}");
+    }
+}
+
+#[tokio::test]
+async fn two_creates_at_once_never_pass_the_kept_cap() {
+    for database in [None, postgres().await] {
+        let mut options = Options::on(database);
+        options.variables.push(("TELO_CONTROL_PLANE_MAX_KEPT_SESSIONS_PER_OWNER", "1".to_owned()));
+        let running = started(options).await;
+        let admin = running.admin().await;
+        let (_agent, _) = session_target(&admin, "eu-1", 10).await;
+        let ana = Holder::of(&running, "ana@example.com").await;
+        let (a, b) = tokio::join!(ana.create("one", shop()), ana.create("two", shop()));
+        let mut statuses = [a.status, b.status];
+        statuses.sort_unstable();
+        assert_eq!(statuses, [201, 429], "{} {}", a.body, b.body);
+        let kept = in_read!(&running.host.store, tx => {
+            let row = tx.get("SELECT count(*) AS n FROM sessions WHERE status <> 'stopped'", telo_control_plane::values![]).await?;
+            row.unwrap().take::<i64>("n")
+        })
+        .unwrap();
+        assert_eq!(kept, 1);
+    }
+}
+
+fn terms_options(version_file: &std::path::Path) -> Options {
+    Options {
+        variables: vec![("TELO_CONTROL_PLANE_TERMS_FILE", version_file.display().to_string())],
+        ..Options::default()
+    }
+}
+
+#[tokio::test]
+async fn terms_are_asked_where_a_session_opens_accepted_once_with_the_header_and_never_asked_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("terms.yaml");
+    std::fs::write(&file, "title: Terms\nbody: Be kind.\n").unwrap();
+    let running = started(terms_options(&file)).await;
+    let admin = running.admin().await;
+    let (_agent, _) = session_target(&admin, "eu-1", 10).await;
+    // The capabilities name no terms: they are answered before anyone is known.
+    let url = format!("{}/runner/v1/capabilities", running.address);
+    let capabilities = Client::of(&running.address).send(Request::get(url).body(Body::empty()).unwrap()).await.ok();
+    assert!(!capabilities.to_string().contains("Be kind"), "{capabilities}");
+
+    let ana = Holder::of(&running, "ana@example.com").await;
+    let asked = ana.create("shop", shop()).await;
+    assert_eq!((asked.status, asked.body["code"].as_str()), (428, Some("terms_required")), "{}", asked.body);
+    let terms = &asked.body["terms"];
+    assert_eq!((terms["title"].as_str(), terms["body"].as_str()), (Some("Terms"), Some("Be kind.")));
+    let version = terms["version"].as_str().unwrap().to_owned();
+    assert_eq!(version.len(), 32);
+    // A stale version is refused the same way; nothing was made.
+    let stale = ana.create_accepting("shop", shop(), "0123").await;
+    assert_eq!(stale.status, 428);
+    assert_eq!(count_of(&running, "starting").await, 0);
+
+    let created = ana.create_accepting("shop", shop(), &version).await;
+    assert_eq!(created.status, 201, "{}", created.body);
+    let id = text(&created.body, "sessionId");
+    // Kept on the account: neither a later create nor a resume names the version again.
+    ana.call(Method::POST, &format!("sessions/{id}/suspend"), None).await.ok();
+    assert_eq!(ana.call(Method::POST, &format!("sessions/{id}/resume"), None).await.status, 202);
+    let again = ana.create("billing", shop()).await;
+    assert_eq!(again.status, 201, "{}", again.body);
+
+    // Changed terms: the account's kept version is no longer the one in force. It stays signed in, and its next resume
+    // and its next create are each asked until one accepts.
+    in_write!(&running.host.store, tx => {
+        tx.run("UPDATE accounts SET terms_version = 'older' WHERE id = ?", telo_control_plane::values![&ana.account]).await.map(drop)
+    })
+    .unwrap();
+    ana.call(Method::POST, &format!("sessions/{id}/suspend"), None).await.ok();
+    let resume = format!("sessions/{id}/resume");
+    let asked = ana.call(Method::POST, &resume, None).await;
+    assert_eq!((asked.status, asked.body["terms"]["version"].as_str()), (428, Some(version.as_str())), "{}", asked.body);
+    assert_eq!(ana.create("again", shop()).await.status, 428);
+    let accepted = ana.call_with(Method::POST, &resume, None, &[("x-telo-accepted-terms", &version)]).await;
+    assert_eq!(accepted.status, 202, "{}", accepted.body);
+    assert_eq!(ana.create("again", shop()).await.status, 201);
+}
+
+#[tokio::test]
+async fn a_page_of_an_admitted_origin_may_send_the_terms_header_to_the_runner() {
+    let running = started(Options::default()).await;
+    let url = format!("{}/runner/v1/sessions/x/resume", running.address);
+    let preflight = Request::builder()
+        .method(Method::OPTIONS)
+        .uri(&url)
+        .header("origin", "tauri://localhost")
+        .header("access-control-request-method", "POST")
+        .header("access-control-request-headers", "x-telo-accepted-terms")
+        .body(Body::empty())
+        .unwrap();
+    let answered = Client::of(&running.address).send(preflight).await;
+    let allowed = answered.headers.get("access-control-allow-headers").and_then(|value| value.to_str().ok()).unwrap_or_default();
+    assert!(allowed.to_ascii_lowercase().contains("x-telo-accepted-terms"), "{allowed}");
 }

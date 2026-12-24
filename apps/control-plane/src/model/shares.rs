@@ -19,7 +19,7 @@ use super::desired_items::{item_of, put_item, Item, ItemKind};
 use super::placements::{facts_of, Facts};
 use super::rows::TargetRow;
 use crate::bounds::{
-    SECOND, SHARE_HOSTS, SHARE_LEASE, SHARE_RELAY_KEPT, SHARE_RETENTION_SECONDS, SHARES_PER_OWNER, SHARES_TENDED,
+    SECOND, SHARE_HOSTS, SHARE_LEASE, SHARE_RELAY_KEPT, SHARE_RETENTION_SECONDS, SHARES_PER_OWNER, TEND_PAGE,
     TUNNELS_PER_RELAY,
 };
 use crate::error::Failure;
@@ -544,7 +544,7 @@ pub async fn take_reports(tx: &Tx<'_>, target: &str, shares: &[ObservedShare]) -
 /// `SHARE_RETENTION_SECONDS` after their last activity are deleted with their items; relays lapsed long ago that
 /// hold no share are forgotten.
 pub async fn tend(host: &Host, holder: &str) -> Result<(), Failure> {
-    use crate::store::leases::{claim, guard, release};
+    use crate::store::leases::{claim, guard, release, renew};
     use crate::{in_read, in_write};
     let store = &host.store;
     let any = in_read!(store, tx => tx.exists("SELECT 1 AS found FROM share_relays LIMIT 1", values![]).await)?;
@@ -553,16 +553,28 @@ pub async fn tend(host: &Host, holder: &str) -> Result<(), Failure> {
         return Ok(());
     }
     let Some(lease) = claim(store, LEASE, holder, crate::bounds::FORWARD_LEASE).await? else { return Ok(()) };
-    let ids: Vec<String> = in_read!(store, tx => {
-        let rows = tx.all("SELECT id FROM shares ORDER BY id LIMIT ?", values![SHARES_TENDED]).await?;
-        rows.into_iter().map(|mut row| row.take::<String>("id")).collect::<Result<Vec<_>, Failure>>()
-    })?;
-    for id in ids {
-        in_write!(store, tx => {
-            guard(&tx, &lease).await?;
-            let Some(row) = share_by_id(&tx, &id).await? else { return Ok(()) };
-            tend_one(&tx, row).await
-        })?;
+    let mut after = String::new();
+    loop {
+        let ids = in_read!(store, tx => due_page(&tx, &after).await)?;
+        for id in &ids {
+            let tended = in_write!(store, tx => {
+                guard(&tx, &lease).await?;
+                let Some(row) = share_by_id(&tx, id).await? else { return Ok(()) };
+                tend_one(&tx, row).await
+            });
+            // One that cannot be tended leaves the others to be; a lost lease ends the round.
+            match tended {
+                Err(lost @ Failure::LeaseLost(_)) => return Err(lost),
+                Err(failure) => tracing::error!(share = %id, error = %failure, "a share could not be tended"),
+                Ok(()) => {}
+            }
+        }
+        renew(store, &lease, crate::bounds::FORWARD_LEASE).await?;
+        host.faults.reached("shares_tend_page")?;
+        match ids.last() {
+            Some(last) if i64::try_from(ids.len()).is_ok_and(|read| read == TEND_PAGE) => after = last.clone(),
+            _ => break,
+        }
     }
     in_write!(store, tx => {
         guard(&tx, &lease).await?;
@@ -572,6 +584,21 @@ pub async fn tend(host: &Host, holder: &str) -> Result<(), Failure> {
         Ok(())
     })?;
     release(store, &lease).await
+}
+
+/// The next page of shares after `after` the tend looks at: those not connected and idle for their retention, and
+/// those whose relay is gone. A share that is fine is not read.
+async fn due_page(tx: &Tx<'_>, after: &str) -> Result<Vec<String>, Failure> {
+    let sql = "SELECT id FROM shares WHERE id > ? AND ( \
+               (created_at <= ? AND (connected_at IS NULL OR connected_at <= ?) \
+                AND (lease_expires_at IS NULL OR lease_expires_at <= ?)) \
+               OR relay_id IS NULL \
+               OR NOT EXISTS (SELECT 1 FROM share_relays WHERE share_relays.id = shares.relay_id \
+                              AND share_relays.lease_expires_at > ?)) \
+               ORDER BY id LIMIT ?";
+    let idle = tx.now - SHARE_RETENTION_SECONDS * SECOND;
+    let values = values![after, idle, idle, idle, tx.now, TEND_PAGE];
+    tx.all(sql, values).await?.into_iter().map(|mut row| row.take::<String>("id")).collect()
 }
 
 async fn tend_one(tx: &Tx<'_>, row: ShareRow) -> Result<(), Failure> {

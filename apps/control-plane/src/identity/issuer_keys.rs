@@ -23,6 +23,9 @@ pub struct IssuerSource {
     pub jwks: Option<String>,
     /// PEM certificates its servers' chains must end in, and no other.
     pub ca: Option<String>,
+    /// Where its key set is where discovery does not name it: an issuer whose tokens each name their own
+    /// tenant's issuer, which no one metadata document can be.
+    pub keys_url: Option<String>,
 }
 
 /// An issuer whose keys cannot be obtained, with none kept.
@@ -158,6 +161,9 @@ impl IssuerKeys {
 
     /// RFC 8414 metadata, else the OpenID Connect discovery document, whose issuer must be the one asked.
     async fn key_set_url(&self, http: &HttpClient, source: &IssuerSource) -> Result<String, String> {
+        if let Some(url) = &source.keys_url {
+            return Ok(url.clone());
+        }
         let issuer = &source.issuer;
         let parsed = Url::parse(issuer).map_err(|_| "its issuer is not a URL".to_owned())?;
         if parsed.scheme() != "https" {

@@ -10,6 +10,8 @@ use telo_control_plane::commands::{self, TokenArguments};
 use telo_control_plane::config::Config;
 use telo_control_plane::error::StartRefusal;
 use telo_control_plane::host::ShareSettings;
+use telo_control_plane::identity::providers::Kind;
+use telo_control_plane::provider_commands::{self as providers, ProviderArguments};
 use telo_control_plane::relay::{open_relay, refuse_unspecified, RelayOptions, RelayTimings};
 use telo_control_plane::release_files::{self, FetchArguments};
 use telo_control_plane::sign_in_commands::{self as sign_in, UserArguments};
@@ -34,12 +36,22 @@ Usage: telo-control-plane [command]
   tokens revoke <id>
   users add <email> --role <viewer|deployer|admin> [--project <id|slug>]… [--stage <id|slug>]…
                               an account, and a single-use link where its person sets a password
-  users list
-  users reset <email>         another set-password link
-  users remove <email>        the account, its sessions and its sign-ins
-  identity-provider set --issuer <url> --client-id <id> --client-secret-file <file|->
-  identity-provider show
-  identity-provider unset
+  users list                  each account's id, name, role, limits, and how it signs in
+  users reset <email|id>      another set-password link
+  users remove <email|id>     the account, its sessions and its sign-ins
+  users block <email|id>      ends its sign-ins, suspends its sessions, deletes its shares, refuses it
+  users unblock <email|id>
+  identity-providers add <google|github|microsoft|oidc> --client-id <id> --client-secret-file <file|->
+         [--name <name>] [--issuer <url>] [--registration open|closed]
+         [--hosted-domain <domain>]… [--email-domain <domain>]… [--tenant <id|domain>]… [--organization <login>]…
+         [--role viewer|deployer] [--project <id|slug>]… [--stage <id|slug>]… [--all-projects | --no-projects]
+                              a provider people sign in through, as Google, GitHub, Microsoft or any OpenID
+                              Connect issuer (--issuer, for oidc alone)
+  identity-providers update <name> [any flag of add but the type and --issuer] [--no-hosted-domain]
+         [--no-email-domain] [--no-tenant] [--no-organization]
+                              --name renames it; a flag given replaces what it held
+  identity-providers list
+  identity-providers remove <name>
   origins add <origin>        a page origin that may sign in, as https://studio.example.org
   origins remove <origin>
   origins list
@@ -82,14 +94,18 @@ pub fn main() -> ExitCode {
         ["users", "list"] => with_config(|config| run(sign_in::users_list(&config))),
         ["users", "reset", email] => with_config(|config| run(sign_in::users_reset(&config, email))),
         ["users", "remove", email] => with_config(|config| run(sign_in::users_remove(&config, email))),
-        ["identity-provider", "set", ref given @ ..] => match provider_arguments(given) {
-            Some((issuer, client_id, file)) => {
-                with_config(|config| run(sign_in::identity_provider_set(&config, issuer, client_id, file)))
-            }
+        ["users", "block", named] => with_config(|config| run(sign_in::users_block(&config, named))),
+        ["users", "unblock", named] => with_config(|config| run(sign_in::users_unblock(&config, named))),
+        ["identity-providers", "add", kind, ref given @ ..] => match (Kind::parse(kind), provider_arguments(given, false)) {
+            (Some(kind), Some(arguments)) => with_config(|config| run(providers::providers_add(&config, kind, arguments))),
+            _ => return usage(),
+        },
+        ["identity-providers", "update", name, ref given @ ..] => match provider_arguments(given, true) {
+            Some(arguments) => with_config(|config| run(providers::providers_update(&config, name, arguments))),
             None => return usage(),
         },
-        ["identity-provider", "show"] => with_config(|config| run(sign_in::identity_provider_show(&config))),
-        ["identity-provider", "unset"] => with_config(|config| run(sign_in::identity_provider_unset(&config))),
+        ["identity-providers", "list"] => with_config(|config| run(providers::providers_list(&config))),
+        ["identity-providers", "remove", name] => with_config(|config| run(providers::providers_remove(&config, name))),
         ["origins", "add", origin] => with_config(|config| run(sign_in::origins_add(&config, origin))),
         ["origins", "remove", origin] => with_config(|config| run(sign_in::origins_remove(&config, origin))),
         ["origins", "list"] => with_config(|config| run(sign_in::origins_list(&config))),
@@ -193,20 +209,41 @@ fn user_arguments(email: &str, given: &[&str]) -> Option<UserArguments> {
     Some(user)
 }
 
-/// `--issuer <url> --client-id <id> --client-secret-file <file>`, in any order.
-fn provider_arguments<'a>(given: &[&'a str]) -> Option<(&'a str, &'a str, &'a str)> {
-    let (mut issuer, mut client_id, mut file) = (None, None, None);
+/// The flags of `identity-providers add` and, where `updating`, of `update`, in any order; `None` for any other.
+fn provider_arguments(given: &[&str], updating: bool) -> Option<ProviderArguments> {
+    let mut asked = ProviderArguments::default();
     let mut given = given.iter();
     while let Some(flag) = given.next() {
-        let value = *given.next()?;
         match *flag {
-            "--issuer" if issuer.is_none() => issuer = Some(value),
-            "--client-id" if client_id.is_none() => client_id = Some(value),
-            "--client-secret-file" if file.is_none() => file = Some(value),
-            _ => return None,
+            "--all-projects" => asked.all_projects = true,
+            "--no-projects" => asked.no_projects = true,
+            "--no-hosted-domain" => asked.hosted_domain.cleared = true,
+            "--no-email-domain" => asked.email_domain.cleared = true,
+            "--no-tenant" => asked.tenant.cleared = true,
+            "--no-organization" => asked.organization.cleared = true,
+            _ => {
+                let value = (*given.next()?).to_owned();
+                match *flag {
+                    "--name" if asked.name.is_none() => asked.name = Some(value),
+                    "--issuer" if !updating && asked.issuer.is_none() => asked.issuer = Some(value),
+                    "--client-id" if asked.client_id.is_none() => asked.client_id = Some(value),
+                    "--client-secret-file" if asked.client_secret_file.is_none() => {
+                        asked.client_secret_file = Some(value)
+                    }
+                    "--registration" if asked.registration.is_none() => asked.registration = Some(value),
+                    "--hosted-domain" => asked.hosted_domain.values.push(value),
+                    "--email-domain" => asked.email_domain.values.push(value),
+                    "--tenant" => asked.tenant.values.push(value),
+                    "--organization" => asked.organization.values.push(value),
+                    "--role" if asked.role.is_none() => asked.role = Some(value),
+                    "--project" => asked.projects.push(value),
+                    "--stage" => asked.stages.push(value),
+                    _ => return None,
+                }
+            }
         }
     }
-    Some((issuer?, client_id?, file?))
+    Some(asked)
 }
 
 /// `[--address <ip>] [--port <port>] [--target <target>]`, in any order.
@@ -322,7 +359,24 @@ async fn serve(port: Option<u16>) -> Result<(), StartRefusal> {
 
 #[cfg(test)]
 mod tests {
-    use super::relay_arguments;
+    use super::{provider_arguments, relay_arguments};
+
+    #[test]
+    fn identity_providers_take_every_flag_of_the_plan_and_update_not_the_issuer() {
+        let given = [
+            "--client-id", "telo", "--client-secret-file", "-", "--name", "Acme Login", "--registration", "open",
+            "--email-domain", "acme.com", "--email-domain", "acme.org", "--no-tenant", "--role", "deployer",
+            "--project", "shop", "--stage", "staging", "--all-projects", "--issuer", "https://login.acme.com",
+        ];
+        let added = provider_arguments(&given, false).unwrap();
+        assert_eq!(added.email_domain.values, ["acme.com", "acme.org"]);
+        assert!(added.tenant.cleared && added.all_projects);
+        assert_eq!(added.issuer.as_deref(), Some("https://login.acme.com"));
+        assert_eq!(provider_arguments(&given, true), None);
+        assert_eq!(provider_arguments(&["--name", "a", "--name", "b"], false), None);
+        assert_eq!(provider_arguments(&["--unknown", "a"], false), None);
+        assert_eq!(provider_arguments(&["--name"], false), None);
+    }
 
     #[test]
     fn the_relay_takes_its_address_and_port_as_two_flags_and_no_listen() {

@@ -5,6 +5,7 @@ import type { SessionControlPlane } from "../session-control-plane";
 import type { WorkspaceIdentity } from "../workspace-session";
 import {
   RunnerRefusal,
+  TermsRequiredError,
   SessionGoneError,
   type CreateSessionRequest,
   type CreatedSession,
@@ -89,8 +90,17 @@ export class FakeSession implements RunnerSession {
    *  leaving the session starting or already running. */
   resumedElsewhere: "starting" | "running" | null = null;
 
-  async resume() {
+  /** Set to answer a resume `428 terms_required` until it carries this version. */
+  termsInForce: { version: string; title: string; body: string } | null = null;
+  /** The version each resume carried. */
+  resumeTerms: (string | undefined)[] = [];
+
+  async resume(options?: { acceptedTermsVersion?: string }) {
     this.resumes++;
+    this.resumeTerms.push(options?.acceptedTermsVersion);
+    if (this.termsInForce && options?.acceptedTermsVersion !== this.termsInForce.version) {
+      throw new TermsRequiredError(this.termsInForce);
+    }
     if (this.resumeRefusal) throw this.resumeRefusal;
     const elsewhere = this.resumedElsewhere;
     this.resumedElsewhere = null;
@@ -217,6 +227,8 @@ export class FakeRunner {
   /** Each session's account. */
   readonly owners = new Map<string, string>();
   private minted = 0;
+  /** Set to answer a create `428 terms_required` until it carries this version. */
+  termsInForce: { version: string; title: string; body: string } | null = null;
   capabilities: RunnerCapabilities;
 
 
@@ -247,6 +259,9 @@ export class FakeRunner {
     audience: this.address,
     capabilities: async () => this.capabilities,
     createSession: async (request, options): Promise<CreatedSession> => {
+      if (this.termsInForce && options.acceptedTermsVersion !== this.termsInForce.version) {
+        throw new TermsRequiredError(this.termsInForce);
+      }
       this.creates.push(request);
       const id = `${this.prefix}${++this.minted}`;
       this.sessions.set(id, new FakeSession(id, request.apps, request.agent ?? null));
@@ -273,7 +288,7 @@ export class FakeRunner {
       return {
         id: sessionId,
         read: () => guard((s) => s.read()),
-        resume: () => guard((s) => s.resume()),
+        resume: (options) => guard((s) => s.resume(options)),
         suspend: () => guard((s) => s.suspend()),
         setApps: (apps) => guard((s) => s.setApps(apps)),
         setAgent: (name) => guard((s) => s.setAgent(name)),

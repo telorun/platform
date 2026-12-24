@@ -24,13 +24,22 @@ Usage: telo-control-plane <command>
   tokens revoke <id>
   users add <email> --role <viewer|deployer|admin> [--project <id|slug>]... [--stage <id|slug>]...
                                    an account, and a single-use link where its person sets a password
-  users list
-  users reset <email>              another set-password link
-  users remove <email>             the account, its sessions and its sign-ins
-  identity-provider set --issuer <url> --client-id <id> --client-secret-file <file>
-                                   federates sign-in to an OpenID Connect provider
-  identity-provider show
-  identity-provider unset
+  users list                       each account's id, name, role, limits, and how it signs in
+  users reset <email|id>           another set-password link
+  users remove <email|id>          the account, its sessions and its sign-ins
+  users block <email|id>           ends its sign-ins, suspends its sessions, deletes its shares, refuses it
+  users unblock <email|id>
+  identity-providers add <google|github|microsoft|oidc> --client-id <id> --client-secret-file <file|->
+         [--name <name>] [--issuer <url>] [--registration open|closed]
+         [--hosted-domain <domain>]... [--email-domain <domain>]... [--tenant <id|domain>]... [--organization <login>]...
+         [--role viewer|deployer] [--project <id|slug>]... [--stage <id|slug>]... [--all-projects | --no-projects]
+                                   a provider people sign in through, as Google, GitHub, Microsoft or any OpenID
+                                   Connect issuer (--issuer, for oidc alone); `-` reads the secret from standard input
+  identity-providers update <name> [any flag of add but the type and --issuer] [--no-hosted-domain]
+         [--no-email-domain] [--no-tenant] [--no-organization]
+                                   --name renames it; a flag given replaces what it held
+  identity-providers list
+  identity-providers remove <name>
   origins add <origin>             a page origin that may sign in, as https://studio.example.org
   origins remove <origin>
   origins list
@@ -373,32 +382,49 @@ case "$command" in
     needs_root
     case "$#:${1:-}" in
       1:list) program users list ;;
-      2:reset | 2:remove) program users "$@" ;;
+      2:reset | 2:remove | 2:block | 2:unblock) program users "$@" ;;
       [4-9]:add | [1-9][0-9]:add) program users "$@" ;;
       *) wrong ;;
     esac
     ;;
-  identity-provider)
+  identity-providers)
     needs_root
-    case "$#:${1:-}" in
-      1:show | 1:unset) program identity-provider "$1" ;;
-      7:set)
+    case "${1:-}" in
+      list)
+        [ $# -eq 1 ] || wrong
+        program identity-providers list
+        ;;
+      remove)
+        [ $# -eq 2 ] || wrong
+        program identity-providers remove "$2"
+        ;;
+      add | update)
+        [ $# -ge 2 ] || wrong
+        verb="$1"
         shift
-        issuer=''
-        client_id=''
         secret_file=''
-        while [ $# -gt 0 ]; do
-          case "$1" in
-            --issuer) issuer="$2" ;;
-            --client-id) client_id="$2" ;;
-            --client-secret-file) secret_file="$2" ;;
-            *) wrong ;;
-          esac
-          shift 2
+        left=$#
+        while [ "$left" -gt 0 ]; do
+          argument="$1"
+          shift
+          left=$((left - 1))
+          if [ "$argument" = --client-secret-file ]; then
+            [ "$left" -gt 0 ] && [ -z "$secret_file" ] || wrong
+            secret_file="$1"
+            shift
+            left=$((left - 1))
+          else
+            set -- "$@" "$argument"
+          fi
         done
-        [ -n "$issuer" ] && [ -n "$client_id" ] && [ -n "$secret_file" ] || wrong
-        [ -r "$secret_file" ] || fail "$secret_file cannot be read"
-        program identity-provider set --issuer "$issuer" --client-id "$client_id" --client-secret-file - < "$secret_file"
+        case "$secret_file" in
+          '') program identity-providers "$verb" "$@" ;;
+          -) program identity-providers "$verb" "$@" --client-secret-file - ;;
+          *)
+            [ -r "$secret_file" ] || fail "$secret_file cannot be read"
+            program identity-providers "$verb" "$@" --client-secret-file - < "$secret_file"
+            ;;
+        esac
         ;;
       *) wrong ;;
     esac

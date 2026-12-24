@@ -35,6 +35,13 @@ button:active{transform:translateY(1px)}\
 button.other{background:var(--secondary);color:var(--secondary-foreground)}\
 button.other:hover{background:color-mix(in oklch,var(--secondary) 80%,transparent)}\
 form+form{margin-top:1.25rem;padding-top:.25rem;border-top:1px solid var(--border)}\
+.providers button{width:100%;height:2.25rem;margin:.5rem 0 0;gap:.5rem;background:var(--card);\
+color:var(--foreground);border:1px solid var(--border)}\
+.providers button:first-child{margin-top:0}\
+.providers button:hover{background:var(--secondary)}\
+.providers svg{flex:none;width:1.125rem;height:1.125rem}\
+details{margin-top:1.25rem}summary{cursor:pointer;font-size:.875rem;color:var(--muted-foreground)}\
+details[open]>summary{margin-bottom:.5rem}\
 a{color:inherit;text-underline-offset:3px}\
 .error{color:var(--destructive)}.quiet{color:var(--muted-foreground);font-size:.875rem}";
 
@@ -123,6 +130,40 @@ pub fn form(action: &str, fields: &[Field<'_>], buttons: &[(&str, &str, &str)]) 
     }
     html.push_str("</form>");
     html
+}
+
+/// A provider's button: its id, the name its text says and its type's icon.
+pub struct ProviderButton<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    /// An `svg` element, which the page holds itself so nothing is fetched.
+    pub icon: &'static str,
+}
+
+/// One form of a button per provider, alike in every way but their icon and name; the icon is hidden from assistive
+/// technology, so a button's accessible name is its text.
+pub fn provider_buttons(action: &str, request: &str, buttons: &[ProviderButton<'_>]) -> String {
+    let mut html = format!(
+        "<form class=\"providers\" method=\"post\" action=\"{}\"><input type=\"hidden\" name=\"request\" value=\"{}\">",
+        escape(action),
+        escape(request)
+    );
+    for button in buttons {
+        html.push_str(&format!(
+            "<button type=\"submit\" name=\"identity_provider\" value=\"{}\">{}<span>Continue with {}</span></button>",
+            escape(button.id),
+            button.icon,
+            escape(button.name)
+        ));
+    }
+    html.push_str("</form>");
+    html
+}
+
+/// What is folded away under `summary`, open where it is asked to be.
+pub fn fold(summary: &str, open: bool, inner: &str) -> String {
+    let open = if open { " open" } else { "" };
+    format!("<details{open}><summary>{}</summary>{inner}</details>", escape(summary))
 }
 
 #[cfg(test)]

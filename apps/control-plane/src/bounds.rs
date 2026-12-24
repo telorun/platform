@@ -95,6 +95,11 @@ pub const ACCESS_TOKEN_LIFE: i64 = 300 * SECOND;
 /// A refresh token ends this long after its last use, and this long after its sign-in.
 pub const REFRESH_IDLE: i64 = 14 * DAY;
 pub const REFRESH_ABSOLUTE: i64 = 90 * DAY;
+/// How long a sign-in lasts while a trust or a restriction is what admits its account, so someone who left an
+/// organization keeps access no longer.
+pub const REFRESH_ADMITTED: i64 = 7 * DAY;
+/// How long an account that registered itself may go unused before it is deleted.
+pub const UNUSED_ACCOUNT_KEPT: i64 = 90 * DAY;
 /// How precisely a refresh token's last use is kept.
 pub const REFRESH_USE_PRECISION: i64 = HOUR;
 pub const INVITE_LIFE: i64 = 15 * MINUTE;
@@ -137,6 +142,14 @@ const _: () = assert!(
 /// An identity provider's answers.
 pub const IDENTITY_PROVIDER_TIMEOUT: Duration = Duration::from_secs(10);
 pub const IDENTITY_PROVIDER_ANSWER_BYTES: u64 = 256 * 1024;
+/// The providers people sign in through, the characters of a provider's name, the values of one restriction, and
+/// the pages of GitHub's list of a person's organizations that are read (100 each).
+pub const IDENTITY_PROVIDERS: usize = 16;
+pub const IDENTITY_PROVIDER_NAME_CHARACTERS: usize = 64;
+/// What a provider's name for a person is cut to: a stranger's text, kept and printed.
+pub const SHOWN_NAME_CHARACTERS: usize = 200;
+pub const IDENTITY_PROVIDER_RESTRICTIONS: usize = 32;
+pub const GITHUB_MEMBERSHIP_PAGES: usize = 10;
 
 /// Certificates an operator may name for the address: an old authority and a new one, and some to spare.
 pub const ADDRESS_CERTIFICATES: usize = 8;
@@ -327,8 +340,18 @@ pub const SESSION_TOUCH_EVERY: i64 = 60 * SECOND;
 pub const STOPPED_SESSION_KEPT: i64 = 24 * 60 * 60 * SECOND;
 /// What a resume refused for a full target asks to wait.
 pub const SESSION_RETRY_SECONDS: u64 = 60;
-/// Sessions tended per round.
+/// Sessions an agent's telo is asked for again per round.
 pub const SESSIONS_TENDED: i64 = 500;
+/// Sessions and shares read at once by the tend, which goes on by id to the end and renews its lease at each page.
+pub const TEND_PAGE: i64 = 100;
+/// What `TELO_CONTROL_PLANE_MAX_SESSION_RUNNING_SECONDS` may be, and the least a retention may be.
+pub const SESSION_RUNNING_SECONDS_LEAST: i64 = 600;
+pub const SESSION_RETENTION_SECONDS_LEAST: i64 = 3600;
+/// The most a retention may be, 100 years: past it a retention in milliseconds would overflow.
+pub const SESSION_RETENTION_SECONDS_MOST: i64 = 3_153_600_000;
+/// The terms' file, and the bytes of their hash kept as their version.
+pub const TERMS_FILE_BYTES: usize = 64 * 1024;
+pub const TERMS_VERSION_BYTES: usize = 16;
 /// A session agent's telo that could not be had is asked for again after this, doubling to the most.
 pub const AGENT_RUNTIME_FIRST: i64 = 15 * SECOND;
 pub const AGENT_RUNTIME_MOST: i64 = 300 * SECOND;
@@ -348,8 +371,6 @@ pub const SHARE_LEASE_RENEWED_EVERY: Duration = Duration::from_secs(5);
 pub const SHARE_HOSTS: usize = telo_agent_protocol::bounds::SHARE_HOSTS;
 /// A relay whose lease lapsed this long ago, with no share assigned to it, is forgotten.
 pub const SHARE_RELAY_KEPT: i64 = HOUR;
-/// Shares looked at per round of the shares' tend.
-pub const SHARES_TENDED: i64 = 500;
 
 /// The share relay's tunnels (`telo-share-2`, `packages/share-tunnel/specs/tunnel-protocol.md`): the largest text
 /// and binary message, judged from the frame header before the payload is read; no `hello` this long after the

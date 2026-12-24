@@ -186,7 +186,12 @@ async fn admits(
     token: &UnverifiedToken<'_>,
     now: i64,
 ) -> Result<Result<(String, Option<GithubRepository>), VerificationFailure>, Failure> {
-    let source = IssuerSource { issuer: trust.issuer.clone(), jwks: trust.jwks_json.clone(), ca: trust.ca.clone() };
+    let source = IssuerSource {
+        issuer: trust.issuer.clone(),
+        jwks: trust.jwks_json.clone(),
+        ca: trust.ca.clone(),
+        keys_url: None,
+    };
     let claims: Claims = serde_json::from_str(&trust.claims_json)?;
     let held = async {
         keys.verify(&source, token, now).await?;
@@ -322,16 +327,28 @@ pub async fn matching_trust(
     issuer: &str,
     claims: &serde_json::Map<String, serde_json::Value>,
 ) -> Result<Option<TrustRow>, Failure> {
+    Ok(judged_trusts(tx, issuer, claims).await?.0)
+}
+
+/// As [`matching_trust`], with why each trust of the issuer that comes before the match, or all of them, does not
+/// meet the claims.
+pub async fn judged_trusts(
+    tx: &Tx<'_>,
+    issuer: &str,
+    claims: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(Option<TrustRow>, Vec<(String, String)>), Failure> {
     let of = "WHERE issuer = ? AND kind = ? ORDER BY created_at, id";
     let mut trusts = select::<TrustRow>(tx, of, values![issuer, TrustType::Oidc.as_str()]).await?;
     trusts.sort_by_key(|trust| std::cmp::Reverse(role_of(&trust.role).ok()));
+    let mut refused = Vec::new();
     for trust in trusts {
         let named: Claims = serde_json::from_str(&trust.claims_json)?;
-        if verify_named(claims, named.iter()).is_ok() {
-            return Ok(Some(trust));
+        match verify_named(claims, named.iter()) {
+            Ok(()) => return Ok((Some(trust), refused)),
+            Err(TokenRefusal(reason)) => refused.push((trust.id, reason)),
         }
     }
-    Ok(None)
+    Ok((None, refused))
 }
 
 /// What a trust gives.

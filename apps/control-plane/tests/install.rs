@@ -47,7 +47,7 @@ case "$1" in
         case "$*" in
           *sign-in*) echo 'telo auth login tsc_fake' ;;
           *'ca show'*) [ ! -f "$FAKE_DIR/ca" ] || cat "$FAKE_DIR/ca" ;;
-          *'identity-provider set'*) cat > "$FAKE_DIR/secret" ;;
+          *'client-secret-file -'*) cat > "$FAKE_DIR/secret" ;;
           *'labels reserve'*) cat > "$FAKE_DIR/labels" ;;
           *'targets teardown --list'*)
             [ -z "${FAKE_UNASKED:-}" ] || exit 1
@@ -450,16 +450,28 @@ fn the_host_command_hands_a_client_secret_to_the_control_plane_on_standard_input
     let secret = machine.path("telo-oidc-secret");
     fs::write(&secret, "s3cret\n").unwrap();
     let wrapper = "control-plane/install/telo-control-plane";
-    let set = ["identity-provider", "set", "--issuer", "https://login.example.com", "--client-id", "telo"];
-    let ran = machine.run(wrapper, &[&set[..], &["--client-secret-file", secret.to_str().unwrap()]].concat(), &[]);
+    let add = ["identity-providers", "add", "oidc", "--issuer", "https://login.example.com", "--client-id", "telo"];
+    let ran = machine.run(wrapper, &[&add[..], &["--client-secret-file", secret.to_str().unwrap()]].concat(), &[]);
     assert_eq!(ran.status, 0, "{}", ran.stderr);
     assert!(ran.calls.contains("--client-secret-file -"), "{}", ran.calls);
     assert!(!ran.calls.contains(secret.to_str().unwrap()), "{}", ran.calls);
     assert_eq!(fs::read_to_string(machine.path("secret")).unwrap(), "s3cret\n");
+    // Every other flag reaches the program as it was given, the secret's file wherever it stood among them.
+    let update = ["identity-providers", "update", "Acme Login", "--client-secret-file", secret.to_str().unwrap(), "--no-email-domain"];
+    let updated = machine.run(wrapper, &update, &[]);
+    assert_eq!(updated.status, 0, "{}", updated.stderr);
+    assert!(updated.calls.contains("identity-providers update Acme Login --no-email-domain --client-secret-file -"), "{}", updated.calls);
     let missing = machine.path("missing");
-    let unread = machine.run(wrapper, &[&set[..], &["--client-secret-file", missing.to_str().unwrap()]].concat(), &[]);
+    let unread = machine.run(wrapper, &[&add[..], &["--client-secret-file", missing.to_str().unwrap()]].concat(), &[]);
     assert!(unread.status == 1 && unread.stderr.contains("cannot be read"), "{}", unread.stderr);
     assert!(!changes_something(&unread.calls), "{}", unread.calls);
+    // Without a secret there is nothing to read: the program is handed what was given.
+    let without = machine.run(wrapper, &["identity-providers", "update", "Acme Login", "--registration", "closed"], &[]);
+    assert_eq!(without.status, 0, "{}", without.stderr);
+    assert!(without.calls.contains("identity-providers update Acme Login --registration closed"), "{}", without.calls);
+    assert!(!without.calls.contains("client-secret-file"), "{}", without.calls);
+    assert_eq!(machine.run(wrapper, &["identity-providers", "update"], &[]).status, 2);
+    assert_eq!(machine.run(wrapper, &["identity-provider", "show"], &[]).status, 2);
 }
 
 #[test]

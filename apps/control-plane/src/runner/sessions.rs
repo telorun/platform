@@ -17,15 +17,17 @@ use super::{body, events, not_found, refused};
 use crate::bounds::{RUN_ENV_BYTES, SESSION_RETRY_SECONDS};
 use crate::error::Failure;
 use crate::host::Host;
+use crate::identity::accounts::{account_by_id, accept_terms};
 use crate::identity::caller::{still_works, Caller};
+use crate::terms::ACCEPTED_HEADER;
 use crate::instants::instant;
 use crate::model::placements::target_by_id;
 use crate::model::sessions::{
-    agent_status_before, apps_of, ask_reload, ask_run, ask_stop, create, place, resumable, resume,
+    agent_status_before, apps_of, ask_reload, ask_run, ask_stop, create, make_room_under_kept_cap, place, resumable, resume,
     running_of_owner, session_by_id, session_document, session_of_workspace, set_agent, set_apps, stop,
     suspend, tell_agent_change, touch, NewSession, SessionRow, Unresumable, FAILED, RUNNING, SUSPENDED,
 };
-use crate::protocol::message::{Incoming, Outgoing};
+use crate::protocol::message::{header, Incoming, Outgoing};
 use crate::protocol::refusal::Refusal;
 use crate::store::records::select;
 use crate::store::Tx;
@@ -50,7 +52,7 @@ pub async fn route(
         (&Method::POST, [id, "apps", app, "stop"]) => stop_run(host, &caller, id, app).await,
         (&Method::POST, [id, "reload"]) => reload(host, incoming, &caller, id).await,
         (&Method::POST, [id, "suspend"]) => suspend_session(host, &caller, id).await,
-        (&Method::POST, [id, "resume"]) => resume_session(host, &caller, id).await,
+        (&Method::POST, [id, "resume"]) => resume_session(host, accepted_terms(&incoming), &caller, id).await,
         _ => Err(refused(
             404,
             "not_found",
@@ -130,6 +132,7 @@ async fn create_session(
     incoming: Incoming,
     caller: &Caller,
 ) -> Result<Outgoing, Failure> {
+    let accepted = accepted_terms(&incoming);
     let request = read_create_session(&body(incoming).await?)?;
     if !request.config.is_empty() {
         return Err(refused(
@@ -153,6 +156,10 @@ async fn create_session(
             return Err(Refusal::runner(telo_sessions::directory::Refusal::new(409, "session_exists", message).with("sessionId", held.id)).into());
         }
         refuse_past_owner_cap(&tx, host, caller).await?;
+        if let Err(kept) = make_room_under_kept_cap(&tx, host, owner(caller)).await? {
+            let message = format!("You keep {kept} sessions, the most this control plane allows, and all of them run. Suspend one first.");
+            return Err(refused(429, "too_many_sessions", message));
+        }
         let target = match place(&tx).await? {
             Ok(target) => target,
             Err(skipped) => return Err(refused(409, "session_target_missing", missing_message(&skipped))),
@@ -166,10 +173,39 @@ async fn create_session(
             agent_runtime: agent_runtime.clone(),
             config: request.config.clone(),
         };
+        // Last, so what is accepted is kept only with the session it opens.
+        require_terms(&tx, host, caller, accepted.as_deref()).await?;
         create(&tx, host, &target, new).await
     })?;
     let answer = json!({ "sessionId": row.id, "streamUrl": session_url_of(host, &row.id), "createdAt": instant(row.created_at) });
     Outgoing::json(201, &answer)
+}
+
+/// The version a request accepts the terms with, if it names one.
+fn accepted_terms(incoming: &Incoming) -> Option<String> {
+    header(&incoming.head.headers, ACCEPTED_HEADER).map(|version| version.trim().to_owned())
+}
+
+/// `428 terms_required`, with the terms, for an account that has not accepted the version in force; the version
+/// `accepted` names is the acceptance, kept on the account. Checked where a session opens, after every refusal that
+/// would have kept it from opening, so an acceptance is kept only with the session it opens.
+async fn require_terms(tx: &Tx<'_>, host: &Host, caller: &Caller, accepted: Option<&str>) -> Result<(), Failure> {
+    let Some(terms) = &host.terms else { return Ok(()) };
+    let Some(account) = account_by_id(tx, owner(caller)).await? else { return Ok(()) };
+    if account.terms_version.as_deref() == Some(terms.version.as_str()) {
+        return Ok(());
+    }
+    if accepted == Some(terms.version.as_str()) {
+        return accept_terms(tx, &account.id, &terms.version).await;
+    }
+    let shown = json!({ "version": terms.version, "title": terms.title, "body": terms.body });
+    let refusal = telo_sessions::directory::Refusal::new(
+        428,
+        "terms_required",
+        "Accept the terms and retry with x-telo-accepted-terms.",
+    )
+    .with("terms", shown);
+    Err(refusal.into())
 }
 
 /// `429 too_many_sessions` for an owner running as many sessions as the control plane allows.
@@ -376,7 +412,12 @@ async fn suspend_session(host: &Arc<Host>, caller: &Caller, id: &str) -> Result<
     Outgoing::json(202, &json!({ "sessionId": id }))
 }
 
-async fn resume_session(host: &Arc<Host>, caller: &Caller, id: &str) -> Result<Outgoing, Failure> {
+async fn resume_session(
+    host: &Arc<Host>,
+    accepted: Option<String>,
+    caller: &Caller,
+    id: &str,
+) -> Result<Outgoing, Failure> {
     let answered = in_write!(&host.store, tx => {
         living(&tx, caller).await?;
         let row = owned(&tx, caller, id).await?;
@@ -404,6 +445,7 @@ async fn resume_session(host: &Arc<Host>, caller: &Caller, id: &str) -> Result<O
             Ok(()) => {}
         }
         refuse_past_owner_cap(&tx, host, caller).await?;
+        require_terms(&tx, host, caller, accepted.as_deref()).await?;
         resume(&tx, host, &row).await
     });
     answered?;

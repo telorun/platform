@@ -62,6 +62,19 @@ trustedProxies: []
 sessions:
   # The most editor sessions one account runs at once; no cap where 0.
   maxPerOwner: 0
+  # The most sessions one account keeps, running or not; a new one deletes the account's longest
+  # suspended one at the cap. No cap where 0; not below maxPerOwner.
+  maxKeptPerOwner: 0
+  # Seconds a session runs before it is suspended, 600 to 21600; 21600 (6 hours) where 0.
+  maxRunningSeconds: 0
+  # Seconds a suspended or failed session is kept, 3600 to 3153600000; 2592000 (30 days) where 0.
+  retentionSeconds: 0
+
+# What signing in accepts: both a title and a body, or neither. Once they change, nobody opens a
+# session before accepting the new ones, and the pod restarts.
+terms:
+  title: ""
+  body: ""
 
 shares:
   # The most shares one account holds connected at once; as many as it keeps where 0.

@@ -122,6 +122,18 @@ describe.each(TRANSPORTS)("over the %s transport", (transport) => {
       });
     });
 
+    it("accepts the terms in force at a resume with the version, and a resume refused them is TermsRequiredError", async () => {
+      const fetchMock = stub(problem(428, "terms_required", "accept", { terms: { version: "v3", title: "T", body: "B" } }), answer(202, { sessionId: "s1" }));
+      const session = (await connect()).session("s1", bearer("sek"));
+      await expect(session.resume()).rejects.toBeInstanceOf(TermsRequiredError);
+      await session.resume({ acceptedTermsVersion: "v3" });
+      expect(call(fetchMock, 1)).toMatchObject({
+        url: `${BASE}/v1/sessions/s1/resume`,
+        method: "POST",
+        headers: { authorization: "Bearer sek", "x-telo-accepted-terms": "v3" },
+      });
+    });
+
     it("says when to try an overloaded runner again", async () => {
       stub(
         new Response(JSON.stringify({ type: "about:blank", title: "", status: 503, code: "overloaded", detail: "eu-1 runs 4 of 4 sessions." }), {

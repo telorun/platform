@@ -25,6 +25,7 @@ use telo_control_plane::dns::Resolver;
 use telo_control_plane::host::{Faults, Host};
 use telo_control_plane::identity::sign_in_codes::create_sign_in_code;
 use telo_control_plane::model::telo_releases::ReleaseIndex;
+use telo_control_plane::identity::providers::hosts::ProviderHosts;
 use telo_control_plane::start::{open, Replaced};
 #[cfg(unix)]
 use telo_control_plane::store::open::{open_running_store, StoreSettings};
@@ -116,6 +117,8 @@ pub struct Options {
     pub state: Option<PathBuf>,
     pub database: Option<String>,
     pub issuer_egress: Option<EgressPolicy>,
+    /// Where Google, GitHub and Microsoft are asked, for the fakes of them a test serves.
+    pub provider_hosts: Option<ProviderHosts>,
     /// Registries of the test's own standing in for others: each one's name and the origin asked.
     pub registry_stand_ins: Vec<(String, String)>,
     pub resolver: Option<Resolver>,
@@ -124,6 +127,8 @@ pub struct Options {
     pub port: Option<u16>,
     /// What its clock begins ahead by, in milliseconds.
     pub ahead: i64,
+    /// A clock the test moves itself, from inside a fault point: used instead of a fresh one where given.
+    pub clock: Option<Arc<AtomicI64>>,
     /// What it says its address is, where that is not where it listens.
     pub public_url: Option<&'static str>,
     /// Opened and never served: it answers no request and does no work of its own, so a test drives that work.
@@ -178,7 +183,7 @@ impl Running {
             .state
             .clone()
             .unwrap_or_else(|| directory.as_ref().unwrap().path().to_owned());
-        let ahead = Arc::new(AtomicI64::new(options.ahead));
+        let ahead = options.clock.clone().unwrap_or_else(|| Arc::new(AtomicI64::new(options.ahead)));
         let of_clock = Arc::clone(&ahead);
         let clock: Clock =
             Arc::new(move || telo_control_plane::instants::now() + of_clock.load(Ordering::SeqCst));
@@ -189,6 +194,7 @@ impl Running {
             clock: Some(clock),
             releases: Some(Arc::new(NoReleases)),
             issuer_egress: options.issuer_egress,
+            provider_hosts: options.provider_hosts,
             // Registries and sources of the test's own, and nothing beyond this machine.
             mirror_egress: Some(EgressPolicy::admitting(|address| address.is_loopback())),
             registry_stand_ins: options.registry_stand_ins,

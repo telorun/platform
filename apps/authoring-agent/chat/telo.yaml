@@ -18,25 +18,25 @@ metadata:
 # 0.128.0: `Telo.Sequence`, which an older analyzer reads as UNDEFINED_KIND.
 requires: { telo: ">=0.128.0" }
 imports:
-  Anthropic: oci://ghcr.io/telorun/anthropic@0.17.0#sha256-xIQOLZoEBbbyR7WuZY9gg-MZzAA8ACKW7C3dyWERaJ4
-  HttpClient: oci://ghcr.io/telorun/http-client@0.28.0#sha256-zS7hTOtG_xEGqWgLX4W-RjHUEgHYT1sV-ATSODsCRfQ
-  AiMcp: oci://ghcr.io/telorun/ai-mcp@0.37.0#sha256-1eMLDjUpk0tnf72WFGlEjiG-eZlu4lynWK6QBGTkdO8
-  Mcp: oci://ghcr.io/telorun/mcp-client@0.21.0#sha256-62Ax-bmEl1j-ldi3gRPLFb9E73lI4K3Ap2rrUjixb1g
+  Anthropic: oci://ghcr.io/telorun/anthropic@0.19.0#sha256-S2uUhg0qdYCPyg08QjcVkOOqakG-h-nhAuD-p5uiMkU
+  HttpClient: oci://ghcr.io/telorun/http-client@0.29.0#sha256-sb2TXGAbciSvNlwjBPPacuj6FQcK8EgKdiu56n7agjA
+  AiMcp: oci://ghcr.io/telorun/ai-mcp@0.39.0#sha256-Ic0NULvTE7_dhaFns8vHtXJJCeLVjAHUQ-E55hrFyrM
+  Mcp: oci://ghcr.io/telorun/mcp-client@0.21.1#sha256-Ih8ENUV0Qd8GAjfUaQ2l5JnDTxPzpiCuZEQe9skYJK8
   Fs: oci://ghcr.io/telorun/fs@0.17.0#sha256-RB78JO0o48oqKKhuaE4LLgWJOLVfivVxbEIJVPCSrMU
   TextDiff: oci://ghcr.io/telorun/text-diff@0.5.0#sha256-pktFmVyn5yqTwKORj_G1nXTRzmC-FvYrkWaq5fURMzw
   Shell: oci://ghcr.io/telorun/shell@0.15.0#sha256-Zf-iwIS18ECkrhNpUUyjnXMWLq4LxWm2KnExhNS1ojI
-  SQLite: oci://ghcr.io/telorun/sqlite@0.20.0#sha256-Q9dVB__m2M1VNyNLDCxIboFpcz2FSRyZJ7SQfdub6uI
-  RecordStream: oci://ghcr.io/telorun/record-stream@0.23.0#sha256-OTWzjV6bHMnqXjgsfjv1XA9yhpVNR0iEcPlzNpRH2Es
-  RecordStreamSql: oci://ghcr.io/telorun/record-stream-sql@0.15.0#sha256-Ct2q_Tu3FHju5qTZxPnWCuzIShy3mre_e7z4ERSKAlg
+  SQLite: oci://ghcr.io/telorun/sqlite@0.20.1#sha256-Np5Gksw6BG0GZcmi_ngx7G-AikdPPMsLu_zuaj66tRI
+  RecordStream: oci://ghcr.io/telorun/record-stream@0.24.0#sha256-rcj5xKU1n-7V563y9pVtbJoqStDrUSxsYDbslnWrmOs
+  RecordStreamSql: oci://ghcr.io/telorun/record-stream-sql@0.16.0#sha256-G5ikZjcBaYf6sOdQr7e0ZDIaCxDgtSotY9HRbeWwYe0
   Stream: oci://ghcr.io/telorun/stream@0.16.0#sha256-7nwvqN51GKvGZOer-IfutkG7FJubN-PnaWgIDvVdFgM
-  Run: oci://ghcr.io/telorun/run@0.36.0#sha256-PEYHZqyT92SHN8FN2-q8LGPb0SsK-Z0Wc_pxrncn6l0
-  Lease: oci://ghcr.io/telorun/lease@0.17.0#sha256-RebKM6VUtxKkop6W1XW9Trubu0GGmaGaLWqYT7a1-NI
-  KvStoreMemory: oci://ghcr.io/telorun/kv-store-memory@0.9.0#sha256-nNCZDq4d1obJvcxKJhOX823aP0sJMCM4GNu-maZibPw
+  Run: oci://ghcr.io/telorun/run@0.38.0#sha256-oVb2J7H-3ogoK321drmilB2IkWk_nIK8R-uMN3AgOvA
+  Lease: oci://ghcr.io/telorun/lease@0.18.0#sha256-5_sULovazumgJheJWaQlsvQJyCGcE1is2eI7HdK_G9E
+  KvStoreMemory: oci://ghcr.io/telorun/kv-store-memory@0.10.0#sha256-YncdZQpdgvnAZlLwdnZSjPO55eI_QV9C-Z3yxSssyG4
   Cache: oci://ghcr.io/telorun/cache@0.16.0#sha256-fA8lezjxBB_7VpoqsfCNiV3MpLu3Q5ahHJKOIXuGRT0
   CacheMemory: oci://ghcr.io/telorun/cache-memory@0.14.0#sha256-FkniDOrbwNGV35X2y-WZ3bbXuYP4nVMIYhougkpIZwQ
   RateLimit: oci://ghcr.io/telorun/rate-limit@0.16.0#sha256-Q7uFxjxhkflMf_NY12Gozwq7UiDc6IwJQe4NZtEkFmc
-  Idempotency: oci://ghcr.io/telorun/idempotency@0.15.0#sha256-f7doF-28gEAmONipBuWKx92L_CKJ6jzJHYNikbFg2mo
-  KvStoreSql: oci://ghcr.io/telorun/kv-store-sql@0.21.0#sha256-1McfjdIhUCzGXWoe0oqBW2zO4P0CTn-R0KDDl7YzTGg
+  Idempotency: oci://ghcr.io/telorun/idempotency@0.16.0#sha256-8Gk6wNeyVjXZQBIGktLUNi-UFC7UaaE787A5A_cvTEA
+  KvStoreSql: oci://ghcr.io/telorun/kv-store-sql@0.22.0#sha256-V3Hlr04oCbI_O85WmFf_D9RqmJ_JTLNzlabluarpbgE
   SecretScan: oci://ghcr.io/telorun/secret-scan@0.4.0#sha256-jXx_U7Qx8fbPs-SKufGYWVlANkzobjIAIgzBtDRQpF4
   Log: oci://ghcr.io/telorun/log@0.4.0#sha256-tip1I6T0AePVEmeGBBEAG8cHDfu_3etz1SD9jTIZ5Eg
   Timer: oci://ghcr.io/telorun/timer@0.12.0#sha256-kxiNytY1JEHkKh5eT6inQ7FLvgZMdTiW3sGdEySR3Rk

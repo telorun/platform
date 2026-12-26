@@ -1,0 +1,84 @@
+{
+  "description": "Frozen across agent generations: the sidecar `connection-counter` of every version a connection can start, which a newer agent writes for an older pinned image, and its two answers. `idleSeconds` is whole seconds since a connection of anybody but the sidecar and the readiness probe was last seen, or since the sidecar started where there was none; 0 while one is open. `/readyz` carries the application's own status, and 503 where it gives none. Any other answer to `/idle`, or none, is read as in use.",
+  "container": {
+    "given": {
+      "image": "registry.example.com/telo-agent@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "ports": [
+        8080,
+        9000
+      ],
+      "healthPort": 9180,
+      "statusPort": 9181
+    },
+    "written": {
+      "name": "connection-counter",
+      "image": "registry.example.com/telo-agent@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "restartPolicy": "Always",
+      "args": [
+        "connection-counter",
+        "--port",
+        "8080",
+        "--port",
+        "9000",
+        "--health-port",
+        "9180",
+        "--listen",
+        ":9181"
+      ],
+      "ports": [
+        {
+          "name": "status",
+          "containerPort": 9181,
+          "protocol": "TCP"
+        }
+      ],
+      "resources": {
+        "requests": {
+          "cpu": "50m",
+          "memory": "32Mi"
+        },
+        "limits": {
+          "cpu": "50m",
+          "memory": "32Mi"
+        }
+      },
+      "securityContext": {
+        "allowPrivilegeEscalation": false,
+        "readOnlyRootFilesystem": true,
+        "runAsNonRoot": true,
+        "capabilities": {
+          "drop": [
+            "ALL"
+          ]
+        }
+      }
+    }
+  },
+  "idle": [
+    {
+      "request": "GET /idle HTTP/1.1",
+      "quietSeconds": 412,
+      "status": "HTTP/1.1 200 OK",
+      "body": {
+        "idleSeconds": 412
+      }
+    }
+  ],
+  "readyz": [
+    {
+      "request": "GET /readyz HTTP/1.1",
+      "application": "HTTP/1.1 200 OK",
+      "status": "HTTP/1.1 200 OK"
+    },
+    {
+      "request": "GET /readyz HTTP/1.1",
+      "application": "HTTP/1.1 503 Service Unavailable",
+      "status": "HTTP/1.1 503 Service Unavailable"
+    },
+    {
+      "request": "GET /readyz HTTP/1.1",
+      "application": null,
+      "status": "HTTP/1.1 503 Service Unavailable"
+    }
+  ]
+}

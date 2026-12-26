@@ -13,12 +13,25 @@ pub struct Claim {
     pub instances: u32,
     /// Its instances are replaced one by one, with one more while they are.
     pub surges: bool,
+    /// What the agent itself runs beside each instance: held against what there is, never against what applications
+    /// may take, and in nothing that is told of what they have.
+    pub beside_memory_mib: u64,
+    pub beside_cpu_millicores: u64,
 }
 
 impl Claim {
     fn memory(&self) -> u64 {
         let overhead = if self.instances > 0 { self.overhead_mib } else { 0 };
         self.memory_mib.saturating_mul(u64::from(self.instances)).saturating_add(overhead)
+    }
+
+    /// The same with what runs beside each instance counted as its own.
+    fn whole(&self) -> Self {
+        Self {
+            memory_mib: self.memory_mib.saturating_add(self.beside_memory_mib),
+            cpu_millicores: self.cpu_millicores.saturating_add(self.beside_cpu_millicores),
+            ..*self
+        }
     }
 
     fn surge(&self) -> u64 {
@@ -33,8 +46,19 @@ impl Claim {
 /// What there is to give.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Room {
+    /// What applications may take.
     pub memory_mib: u64,
     pub cpu_millicores: u64,
+    /// What there is for them and what runs beside them.
+    pub whole_memory_mib: u64,
+    pub whole_cpu_millicores: u64,
+}
+
+impl Room {
+    /// Where nothing runs beside an instance.
+    pub fn of(memory_mib: u64, cpu_millicores: u64) -> Self {
+        Self { memory_mib, cpu_millicores, whole_memory_mib: memory_mib, whole_cpu_millicores: cpu_millicores }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -56,16 +80,18 @@ impl Admission {
 
     /// How many of the instances asked for there is room for, with what every other environment has.
     pub fn fitting(&self, of: &str, wanted: Claim, room: Room) -> u32 {
-        if wanted.cpu_millicores > room.cpu_millicores {
+        if wanted.cpu_millicores > room.cpu_millicores || wanted.whole().cpu_millicores > room.whole_cpu_millicores {
             return 0;
         }
         let fits = |instances: &u32| {
             let wanted = Claim { instances: *instances, ..wanted };
-            let others = self.claims.iter().filter(|(id, _)| *id != of).map(|(_, claim)| claim);
-            let all = || others.clone().chain([&wanted]);
-            let memory = all().fold(0u64, |sum, claim| sum.saturating_add(claim.memory()));
-            let surge = all().map(Claim::surge).max().unwrap_or(0);
-            memory.saturating_add(surge) <= room.memory_mib
+            let others = self.claims.iter().filter(|(id, _)| *id != of).map(|(_, claim)| *claim);
+            let all = || others.clone().chain([wanted]);
+            let taken = |claim: fn(&Claim) -> Claim| {
+                let memory = all().fold(0u64, |sum, of| sum.saturating_add(claim(&of).memory()));
+                memory.saturating_add(all().map(|of| claim(&of).surge()).max().unwrap_or(0))
+            };
+            taken(|claim| *claim) <= room.memory_mib && taken(Claim::whole) <= room.whole_memory_mib
         };
         (1..=wanted.instances).rev().find(fits).unwrap_or(0)
     }
@@ -103,8 +129,8 @@ mod tests {
 
     #[test]
     fn there_is_always_room_for_the_largest_rollout() {
-        let room = Room { memory_mib: 2048, cpu_millicores: 2000 };
-        let claim = |memory_mib, instances, surges| Claim { overhead_mib: 0, memory_mib, cpu_millicores: 1000, instances, surges };
+        let room = Room::of(2048, 2000);
+        let claim = |memory_mib, instances, surges| Claim { memory_mib, cpu_millicores: 1000, instances, surges, ..Claim::default() };
         let mut admission = Admission::default();
         assert_eq!(admission.fitting("a", claim(512, 4, true), room), 3);
         admission.claim("a", claim(512, 2, true));
@@ -120,5 +146,31 @@ mod tests {
         admission.settle("a");
         assert!(admission.surge("b", 512, room));
         assert_eq!(admission.allocated(), (1536, 3000, 3));
+    }
+
+    #[test]
+    fn what_runs_beside_an_instance_is_held_against_what_there_is_and_never_against_what_applications_may_take() {
+        let counted = Claim {
+            memory_mib: 512,
+            cpu_millicores: 1000,
+            instances: 1,
+            surges: true,
+            beside_memory_mib: 32,
+            beside_cpu_millicores: 50,
+            ..Claim::default()
+        };
+        // Capped at what the application and its replacement take, it is replaced as often as is asked.
+        let capped = Room { memory_mib: 1024, cpu_millicores: 1000, whole_memory_mib: 4096, whole_cpu_millicores: 4000 };
+        let mut admission = Admission::default();
+        for _ in 0..2 {
+            assert_eq!(admission.fitting("a", counted, capped), 1);
+            admission.claim("a", counted);
+        }
+        assert_eq!(admission.allocated(), (512, 1000, 1));
+        // The machine itself has to have room for both, of either.
+        let machine = |whole_memory_mib, whole_cpu_millicores| Room { whole_memory_mib, whole_cpu_millicores, ..capped };
+        assert_eq!(admission.fitting("a", counted, machine(1088, 1050)), 1);
+        assert_eq!(admission.fitting("a", counted, machine(1087, 1050)), 0);
+        assert_eq!(admission.fitting("a", counted, machine(1088, 1049)), 0);
     }
 }

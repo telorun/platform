@@ -225,7 +225,7 @@ metadata:
 
 describe("the proposed name of an extracted starter card", () => {
   const todo = readFileSync(resolve(process.cwd(), "../../telo/starters/apps/todo/telo.yaml"), "utf8")
-    .replace("pages: [", "other: { kind: Ui.DesignTokens }\npages: [");
+    .replace("tokens: {", "other: { kind: Ui.DesignTokens }\ntokens: {");
 
   it("is written as a valid resource, and the next extraction proposes the next suffix", async () => {
     let workspace = workspaceOf(todo);

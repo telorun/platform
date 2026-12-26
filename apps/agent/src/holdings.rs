@@ -572,6 +572,7 @@ mod tests {
             retained: Vec::new(),
             replicas: 1,
             suspended: false,
+            scale_to_zero: None,
             routes: Vec::new(),
             hold_seconds: 30,
         };

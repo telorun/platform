@@ -25,6 +25,7 @@ use crate::model::deployments::{outcome, parsed, set_status};
 use crate::model::environments::environment_by_id;
 use crate::model::placements::{facts_of, target_by_id};
 use crate::model::publication::{access_of, publish_environment, sent_json, RecordedMount, SEED_VARIABLE};
+use crate::model::scale_to_zero;
 use crate::model::rows::{ClosureRow, DeploymentRow, EnvironmentRow, TargetRow};
 use crate::model::targets::AGENT_GENERATIONS;
 use crate::model::values::{recorded_variable_field, RecordedNeedRow, RecordedVariableRow};
@@ -62,6 +63,27 @@ async fn target_takes(tx: &Tx<'_>, since: i64, target: &TargetRow) -> Result<Res
     })
 }
 
+/// A version nothing can start on demand, deployed where scale to zero is in force over a current version that
+/// something can (or none): refused before anything is applied. A rollback is never judged, and a current version
+/// that cannot be started itself is never a reason to refuse its next.
+async fn not_wakeable(
+    tx: &Tx<'_>,
+    environment: &EnvironmentRow,
+    target: &TargetRow,
+    row: &DeploymentRow,
+    inputs_json: &str,
+) -> Result<Option<DeploymentError>, Failure> {
+    let in_force = scale_to_zero::in_force(&scale_to_zero::limit_of(target), environment.scale_to_zero);
+    if !in_force || row.trigger_name == Trigger::Rollback.as_str() || scale_to_zero::wakeable(Some(inputs_json)) {
+        return Ok(None);
+    }
+    if scale_to_zero::current_wakeable(tx, environment).await? == Some(false) {
+        return Ok(None);
+    }
+    let detail = "the version declares no port with transport tcp and exposure network";
+    Ok(Some(outcome(OutcomeCode::VersionNotWakeable, detail)))
+}
+
 pub async fn apply(tx: &Tx<'_>, host: &Host, row: &DeploymentRow, closure: &ClosureRow) -> Result<Applied, Failure> {
     let environment = environment_by_id(tx, &row.environment_id).await?;
     let Some(target) = target_by_id(tx, &row.target_id).await? else {
@@ -81,6 +103,9 @@ pub async fn apply(tx: &Tx<'_>, host: &Host, row: &DeploymentRow, closure: &Clos
     let inputs = serde_json::from_str(&closure.inputs_json)?;
     let report = serde_json::from_str(&closure.needs_json)?;
     let application = Application::read(inputs, report).map_err(Failure::internal)?;
+    if let Some(error) = not_wakeable(tx, &environment, &target, row, &closure.inputs_json).await? {
+        return Ok(Applied::Refused(error));
+    }
     if let Some(error) = check_values(&application, &recorded(tx, &host.keys, &environment, row).await?) {
         return Ok(Applied::Refused(error));
     }

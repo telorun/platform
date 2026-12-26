@@ -643,6 +643,14 @@ async fn take(
         values![i64::from(held.replicas), held.suspended, reason, tx.now, id],
     )
     .await?;
+    if held.suspended {
+        // Nothing runs, asleep or not: resumed, it does not read as asleep.
+        tx.run("UPDATE environments SET scaled_to_zero = 0 WHERE id = ?", values![id]).await?;
+    }
+    // What it was asked, where it says so; an agent that says nothing leaves what the store has.
+    if let Some(asked) = held.scale_to_zero {
+        tx.run("UPDATE environments SET scale_to_zero = ? WHERE id = ?", values![asked, id]).await?;
+    }
     let running = match &runs {
         Runs::Nothing => None,
         Runs::Known(row) => Some(row.id.clone()),

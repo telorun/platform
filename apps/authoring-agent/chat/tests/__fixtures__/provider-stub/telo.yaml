@@ -55,13 +55,12 @@ metadata:
     discovers offline against the same port.
 imports:
   HubTools: ../hub-tools
-  Http: oci://ghcr.io/telorun/http-server@0.51.0#sha256-6O0W6_99nM1B77NM0D6lEH-Ku4ou_I__HgAEnFVgcac
+  Http: oci://ghcr.io/telorun/http-server@0.52.0#sha256-uIm9HE3f_jnxy52PupReuz3kc-TJwgQh8fJQTEIB3ew
   PlainText: oci://ghcr.io/telorun/plain-text-codec@0.14.0#sha256-Nin3vSILe1vzemxZ23qe9W-XC4Ys9c6giR-JVb6OMYg
   Stream: oci://ghcr.io/telorun/stream@0.16.0#sha256-7nwvqN51GKvGZOer-IfutkG7FJubN-PnaWgIDvVdFgM
-  Sql: oci://ghcr.io/telorun/sql@0.35.0#sha256-6ooWdGaZnQtWk7qcC7YVX3XNAUUGZaufD2uqIgb_0Yc
-  SQLite: oci://ghcr.io/telorun/sqlite@0.20.0#sha256-Q9dVB__m2M1VNyNLDCxIboFpcz2FSRyZJ7SQfdub6uI
+  Sql: oci://ghcr.io/telorun/sql@0.35.1#sha256-7Q7ZLiqv75SHFC-PD-dwyZy-rTyGFIxvNUsEOQ7fq48
+  SQLite: oci://ghcr.io/telorun/sqlite@0.20.1#sha256-Np5Gksw6BG0GZcmi_ngx7G-AikdPPMsLu_zuaj66tRI
   Timer: oci://ghcr.io/telorun/timer@0.12.0#sha256-kxiNytY1JEHkKh5eT6inQ7FLvgZMdTiW3sGdEySR3Rk
-  Run: oci://ghcr.io/telorun/run@0.36.0#sha256-PEYHZqyT92SHN8FN2-q8LGPb0SsK-Z0Wc_pxrncn6l0
 ports: { http: { env: PORT, default: 0, protocol: http } }
 targets:
   - !ref schema
@@ -80,7 +79,7 @@ migrations:
   # Each POST /release: every request up to `through_id` is let go.
   create_releases: { statement: "CREATE TABLE releases (through_id INTEGER NOT NULL)" }
 ---
-kind: Run.Sequence
+kind: Telo.Sequence
 metadata: { name: respond }
 inputType:
   kind: Telo.JsonSchema

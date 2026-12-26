@@ -46,14 +46,14 @@ use crate::ledger::{contract_id, Kind, Ledger};
 use crate::state_lock::StateLock;
 use crate::teardown::{carry_out, Begun};
 
-const OWN: &str = "telo-agent";
+pub(super) const OWN: &str = "telo-agent";
 const STATE: &str = "telo-state";
 const INSTALL: &str = "acme";
-const ENVIRONMENT: &str = "env_aaaaaaaaaa";
+pub(super) const ENVIRONMENT: &str = "env_aaaaaaaaaa";
 const LABEL: &str = "shop-x7";
-const APPLICATIONS: &str = "telo-app-shop-x7";
+pub(super) const APPLICATIONS: &str = "telo-app-shop-x7";
 const RELAY: &str = "telo-agent-relay";
-const NEXT_IMAGE: &str = "registry.example.com/telo-agent@sha256:2";
+pub(super) const NEXT_IMAGE: &str = "registry.example.com/telo-agent@sha256:2";
 const AUTHORIZATION: &str = "Basic YWd0XzE6cw==";
 const ROLE: &str = "telo-agent-namespace";
 const EDGE: &str = "telo-edge";
@@ -150,9 +150,35 @@ async fn control_plane(plane: Arc<Mutex<Plane>>) -> String {
     address
 }
 
+/// How the pods of applications come up.
+pub(super) struct Workloads {
+    /// A pod's status by its metadata: ready at once where a test says nothing else.
+    pub(super) status: RefCell<Rc<dyn Fn(&Value) -> Value>>,
+    /// The deployment of each pod made, in order.
+    pub(super) made: RefCell<Vec<String>>,
+    /// Whether a ready pod was not ready for as long as its workload asks yet, so that it counts as none.
+    pub(super) not_yet: std::cell::Cell<bool>,
+}
+
+/// The status of a pod whose application runs and, where `ready`, answers for its health.
+pub(super) fn running(ready: bool) -> Value {
+    json!({
+        "phase": "Running",
+        "conditions": [{ "type": "Ready", "status": if ready { "True" } else { "False" }, "lastTransitionTime": "2026-12-07T10:00:12Z" }],
+        "containerStatuses": [{ "name": "app", "restartCount": 0, "started": true, "state": { "running": { "startedAt": "2026-12-07T10:00:00Z" } } }],
+    })
+}
+
+impl Default for Workloads {
+    fn default() -> Self {
+        Self { status: RefCell::new(Rc::new(|_| running(true))), made: RefCell::default(), not_yet: std::cell::Cell::new(false) }
+    }
+}
+
 /// The cluster's part: the network check's pods end as an enforcing network (or one that is not) has them end,
-/// each Deployment's pods of its template are made and ready and the others go, and each Ingress is claimed.
-async fn kubelet(fake: Rc<FakeCluster>, enforced: Arc<AtomicBool>) {
+/// each Deployment's pods of its template are made and come up as `workloads` says and the others go, each Service
+/// has a slice of Kubernetes' own, and each Ingress is claimed.
+async fn kubelet(fake: Rc<FakeCluster>, enforced: Arc<AtomicBool>, workloads: Rc<Workloads>) {
     let pods = Resource::pods();
     loop {
         let ready = json!({ "phase": "Running", "conditions": [{ "type": "Ready", "status": "True" }] });
@@ -167,10 +193,21 @@ async fn kubelet(fake: Rc<FakeCluster>, enforced: Arc<AtomicBool>) {
         let namespaces = fake.names(&Resource::namespaces(), None);
         for namespace in namespaces.iter().filter(|name| name.starts_with("telo-app-")) {
             if let Some(deployment) = fake.object(&Resource::deployments(), Some(namespace), "app") {
-                run_workload(&fake, namespace, &Resource::deployments(), &deployment);
+                run_workload(&fake, &workloads, namespace, &Resource::deployments(), &deployment);
             }
             if let Some(set) = fake.object(&Resource::stateful_sets(), Some(namespace), "app") {
-                run_workload(&fake, namespace, &Resource::stateful_sets(), &set);
+                run_workload(&fake, &workloads, namespace, &Resource::stateful_sets(), &set);
+            }
+            let slices = Resource::endpoint_slices();
+            if let Some(service) = fake.object(&Resource::services(), Some(namespace), "app") {
+                if fake.object(&slices, Some(namespace), KUBERNETES_SLICE).is_none() {
+                    // It carries the Service's labels, the agent's among them.
+                    let mut labels = service["metadata"]["labels"].clone();
+                    labels["kubernetes.io/service-name"] = json!("app");
+                    labels["endpointslice.kubernetes.io/managed-by"] = json!("endpointslice-controller.k8s.io");
+                    let slice = json!({ "metadata": { "name": KUBERNETES_SLICE, "labels": labels }, "addressType": "IPv4", "endpoints": [], "ports": [] });
+                    fake.put(&slices, Some(namespace), slice);
+                }
             }
             for name in fake.names(&Resource::persistent_volume_claims(), Some(namespace)) {
                 let claim = fake.object(&Resource::persistent_volume_claims(), Some(namespace), &name).unwrap();
@@ -187,7 +224,10 @@ async fn kubelet(fake: Rc<FakeCluster>, enforced: Arc<AtomicBool>) {
     }
 }
 
-fn run_workload(fake: &FakeCluster, namespace: &str, resource: &Resource, deployment: &Value) {
+/// The slice Kubernetes makes for a Service.
+pub(super) const KUBERNETES_SLICE: &str = "app-7k2xq";
+
+fn run_workload(fake: &FakeCluster, workloads: &Workloads, namespace: &str, resource: &Resource, deployment: &Value) {
     let template = &deployment["spec"]["template"];
     let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, template.to_string().as_bytes());
     let hash: String = digest.as_ref()[..5].iter().map(|byte| format!("{byte:02x}")).collect();
@@ -200,38 +240,45 @@ fn run_workload(fake: &FakeCluster, namespace: &str, resource: &Resource, deploy
             fake.remove(&Resource::pods(), Some(namespace), &name);
         }
     }
+    let mut ready = 0;
     for name in &wanted {
+        let metadata = json!({ "name": name, "labels": template["metadata"]["labels"], "annotations": template["metadata"]["annotations"] });
+        let status = (workloads.status.borrow())(&metadata);
+        if status["conditions"].as_array().into_iter().flatten().any(|of| of["type"] == "Ready" && of["status"] == "True") {
+            ready += 1;
+        }
         if fake.object(&Resource::pods(), Some(namespace), name).is_some() {
+            fake.set_status(&Resource::pods(), Some(namespace), name, status);
             continue;
         }
-        let pod = json!({
-            "metadata": { "name": name, "labels": template["metadata"]["labels"], "annotations": template["metadata"]["annotations"] },
-            "spec": template["spec"],
-            "status": {
-                "phase": "Running",
-                "conditions": [{ "type": "Ready", "status": "True", "lastTransitionTime": "2026-12-07T10:00:12Z" }],
-                "containerStatuses": [{ "name": "app", "restartCount": 0, "started": true, "state": { "running": { "startedAt": "2026-12-07T10:00:00Z" } } }],
-            },
-        });
+        let deployment = metadata["annotations"][super::objects::DEPLOYMENT_ANNOTATION].as_str().unwrap_or_default().to_owned();
+        workloads.made.borrow_mut().push(deployment);
+        let pod = json!({ "metadata": metadata, "spec": template["spec"], "status": status });
         fake.put(&Resource::pods(), Some(namespace), pod);
     }
     let generation = deployment["metadata"]["generation"].clone();
+    let available = if workloads.not_yet.get() { 0 } else { ready };
     let status = json!({
         "observedGeneration": generation, "replicas": replicas, "updatedReplicas": replicas,
-        "readyReplicas": replicas, "availableReplicas": replicas, "currentRevision": hash, "updateRevision": hash,
+        "readyReplicas": ready, "availableReplicas": available, "currentRevision": hash, "updateRevision": hash,
     });
     fake.set_status(resource, Some(namespace), "app", status);
 }
 
 /// A closure of `app/telo.yaml`, which `version` tells apart from another.
 fn closure_of(version: &str) -> (Vec<u8>, ClosureReference) {
-    let contract = json!({ "format": 1, "entry": "app/telo.yaml", "application": { "name": "Shop", "version": version }, "inputs": {}, "needs": {} });
+    closure_declaring(version, &json!({}))
+}
+
+/// The same, of an application that declares `inputs`.
+pub(super) fn closure_declaring(version: &str, inputs: &Value) -> (Vec<u8>, ClosureReference) {
+    let contract = json!({ "format": 1, "entry": "app/telo.yaml", "application": { "name": "Shop", "version": version }, "inputs": inputs, "needs": {} });
     let (bytes, digest) = closure(&[("closure.json", &contract.to_string()), ("app/telo.yaml", "kind: Telo.Application\n")]);
     let reference = ClosureReference { key: digest.clone(), digest, bytes: bytes.len() as u64, missing: false };
     (bytes, reference)
 }
 
-fn deployment(id: &str, closure: &ClosureReference) -> Deployment {
+pub(super) fn deployment(id: &str, closure: &ClosureReference) -> Deployment {
     Deployment {
         id: id.into(),
         trigger: Trigger::Deploy,
@@ -274,6 +321,7 @@ pub(super) fn desired(generation: u64, deployment: Option<Deployment>, others: b
         retained: Vec::new(),
         replicas: 2,
         suspended: false,
+        scale_to_zero: None,
         routes: vec![Route {
             need: "web".into(),
             port: "http".into(),
@@ -324,7 +372,7 @@ pub(super) struct World {
     pub(super) fake: Rc<FakeCluster>,
     state: AgentState,
     pub(super) lock: Option<StateLock>,
-    ledger: Rc<dyn Ledger>,
+    pub(super) ledger: Rc<dyn Ledger>,
     machine: String,
     plane: Arc<Mutex<Plane>>,
     address: String,
@@ -340,6 +388,14 @@ pub(super) struct World {
     asked: Rc<RefCell<Vec<String>>>,
     /// Whether the routing layer claims the routes of `telo-edge`.
     claim_edge: Rc<std::cell::Cell<bool>>,
+    pub(super) workloads: Rc<Workloads>,
+}
+
+impl World {
+    /// Has the control plane answer these closures.
+    pub(super) fn serves(&self, closures: impl IntoIterator<Item = (Vec<u8>, ClosureReference)>) {
+        self.plane.lock().unwrap().closures.extend(closures.into_iter().map(|(bytes, of)| (of.key, bytes)));
+    }
 }
 
 pub(super) async fn world(enforced: bool) -> World {
@@ -391,6 +447,7 @@ pub(super) async fn world(enforced: bool) -> World {
         relay_port: std::cell::Cell::new(0),
         asked: Rc::default(),
         claim_edge: Rc::new(std::cell::Cell::new(true)),
+        workloads: Rc::default(),
     }
 }
 
@@ -416,7 +473,7 @@ async fn edge_kubelet(fake: Rc<FakeCluster>, claim: Rc<std::cell::Cell<bool>>) {
 }
 
 /// What a driver of the agent image `image` is opened with.
-async fn parts(world: &World, image: &str) -> Parts {
+pub(super) async fn parts(world: &World, image: &str) -> Parts {
     parts_of(world, image, "{ http01Issuer: letsencrypt-http }").await
 }
 
@@ -472,7 +529,7 @@ pub(super) async fn agent_of(world: &World, parts: Parts) -> (Rc<Kubernetes>, Co
         control_plane_hosts: Rc::default(),
     };
     driver.start(context.clone()).await.unwrap();
-    tokio::task::spawn_local(kubelet(Rc::clone(&world.fake), Arc::clone(&world.enforced)));
+    tokio::task::spawn_local(kubelet(Rc::clone(&world.fake), Arc::clone(&world.enforced), Rc::clone(&world.workloads)));
     tokio::task::spawn_local(edge_kubelet(Rc::clone(&world.fake), Rc::clone(&world.claim_edge)));
     (driver, context)
 }
@@ -506,18 +563,18 @@ pub(super) async fn until(what: &str, done: impl Fn() -> bool) {
     panic!("{what} did not come about within 30 seconds");
 }
 
-fn view(driver: &Kubernetes) -> EnvironmentView {
+pub(super) fn view(driver: &Kubernetes) -> EnvironmentView {
     driver.environment(ENVIRONMENT).unwrap_or_default()
 }
 
-fn healthy(driver: &Kubernetes, deployment: &str) -> bool {
+pub(super) fn healthy(driver: &Kubernetes, deployment: &str) -> bool {
     let view = view(driver);
     view.serving.is_some_and(|serving| serving.deployment_id == deployment)
         && view.deployment.is_some_and(|last| last.status == DeploymentProgress::Healthy)
 }
 
 /// What was written to the cluster but renewals of the Lease.
-fn writes(fake: &FakeCluster) -> Vec<String> {
+pub(super) fn writes(fake: &FakeCluster) -> Vec<String> {
     fake.writes().into_iter().filter(|write| !write.contains("/leases/")).collect()
 }
 

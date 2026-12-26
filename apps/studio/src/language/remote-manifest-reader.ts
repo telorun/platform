@@ -5,6 +5,7 @@ import {
   type ManifestSource,
 } from "@telorun/analyzer";
 import type { RemoteReader } from "@telorun/language-host";
+import { DEFAULT_MANIFEST_CACHE_URL } from "../manifest-cache";
 
 /** A remote reader that remembers what the origin definitively does not hold. */
 export interface RemoteManifestReader extends RemoteReader {
@@ -24,7 +25,7 @@ export interface RemoteManifestReader extends RemoteReader {
  * again after every edit. A transport failure is never remembered.
  */
 export function remoteManifestReader(settingsSources: () => ManifestSource[]): RemoteManifestReader {
-  const builtIn: ManifestSource[] = [new ManifestCacheSource(), new HttpSource()];
+  const builtIn: ManifestSource[] = [new ManifestCacheSource([DEFAULT_MANIFEST_CACHE_URL]), new HttpSource()];
   const misses = new Map<string, ManifestNotFoundError>();
   const read: RemoteReader = async (uri) => {
     const known = misses.get(uri);

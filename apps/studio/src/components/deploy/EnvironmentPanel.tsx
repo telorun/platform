@@ -13,6 +13,7 @@ import { pathJoin } from "../../loader/paths";
 import { useDiagnosticsContext } from "../diagnostics/DiagnosticsContext";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { ScaleToZeroControl } from "./ScaleToZeroControl";
 
 type Panel = "history" | "logs" | "variables";
 
@@ -77,10 +78,14 @@ export function EnvironmentPanel({ view, onChanged, rootDir }: { view: Environme
         </span>
         <span className="flex-1" />
         <span className="text-xs">{environmentStateText(environment)}</span>
-        {environment.readyReplicas !== null && (
-          <span className="text-xs text-muted-foreground">
-            {environment.readyReplicas}/{environment.replicas} ready
-          </span>
+        {environment.scaledToZero === true ? (
+          <span className="text-xs text-muted-foreground">Scaled to zero</span>
+        ) : (
+          environment.readyReplicas !== null && (
+            <span className="text-xs text-muted-foreground">
+              {environment.readyReplicas}/{environment.replicas} ready
+            </span>
+          )
         )}
       </div>
       {environment.url && (
@@ -91,6 +96,7 @@ export function EnvironmentPanel({ view, onChanged, rootDir }: { view: Environme
       {environment.configurationChanged && (
         <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">Saved values are not deployed yet; deploy again to apply them.</p>
       )}
+      <ScaleToZeroControl view={view} onChanged={onChanged} />
       {isolated === false && <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">{NOT_ISOLATED_NOTICE}</p>}
       <div className="mt-2 flex flex-wrap gap-1">
         {environment.suspended && client.supports("suspend") && (

@@ -110,6 +110,19 @@ mod system {
         std::os::unix::fs::FileExt::write_all_at(file, bytes, at)
     }
 
+    pub fn raise_open_files() -> io::Result<()> {
+        use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
+        /// macOS takes no more for one process, whatever its hard limit says (`OPEN_MAX`).
+        const MACOS: u64 = 10_240;
+        let Rlimit { current, maximum } = getrlimit(Resource::Nofile);
+        let most = if cfg!(target_os = "macos") { Some(maximum.map_or(MACOS, |most| most.min(MACOS))) } else { maximum };
+        // `None` is without a limit.
+        if current.is_none_or(|current| most.is_some_and(|most| most <= current)) {
+            return Ok(());
+        }
+        Ok(setrlimit(Resource::Nofile, Rlimit { current: most, maximum })?)
+    }
+
     pub fn space(path: &Path) -> io::Result<Option<super::Space>> {
         let stat = rustix::fs::statvfs(path)?;
         let frsize = u64::from(stat.f_frsize);
@@ -301,6 +314,11 @@ mod system {
         Ok(())
     }
 
+    /// There is no such limit: what a process holds open is bounded by its memory.
+    pub fn raise_open_files() -> io::Result<()> {
+        Ok(())
+    }
+
     pub fn space(_: &Path) -> io::Result<Option<super::Space>> {
         Ok(None)
     }
@@ -449,6 +467,11 @@ pub fn space(path: &Path) -> io::Result<Option<Space>> {
     system::space(path)
 }
 
+/// Lets this process hold as many files and sockets open as it is allowed to be given (its hard limit).
+pub fn raise_open_files() -> io::Result<()> {
+    system::raise_open_files()
+}
+
 /// The path this program's own file is read from.
 pub fn current_executable() -> io::Result<PathBuf> {
     system::current_executable()
@@ -484,6 +507,18 @@ mod tests {
         assert!(!try_lock_exclusive(&second).unwrap());
         drop(first);
         assert!(try_lock_exclusive(&second).unwrap());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn as_many_files_as_the_hard_limit_may_be_open_once_it_is_raised() {
+        use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
+        let before = getrlimit(Resource::Nofile);
+        // Only a little lower: the other tests of this process open theirs meanwhile.
+        let lower = before.maximum.map_or(1 << 20, |most| most - 1);
+        setrlimit(Resource::Nofile, Rlimit { current: Some(lower), ..before }).unwrap();
+        raise_open_files().unwrap();
+        assert_eq!(getrlimit(Resource::Nofile).current, before.maximum);
     }
 
     #[test]

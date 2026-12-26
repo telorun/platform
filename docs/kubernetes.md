@@ -14,7 +14,14 @@ cluster credential ever leaves it.
   Until it passed, no environment is applied and no version is prepared, and a rollout
   meanwhile fails with `apply_failed`, naming why.
 - An Ingress controller, or Gateway API with a Gateway routes may attach to, for
-  anything with a public address.
+  anything with a public address. Its data plane runs as pods of the cluster: a
+  cloud load balancer sending straight to pod addresses reaches no application, awake
+  or asleep, since an application's namespace admits only pods. Put it in front of a
+  controller in the cluster.
+- Room on the nodes for 32 MiB of memory and 50 millicores more per instance of every
+  version that declares a TCP port open to the network, whether or not its environment
+  [scales to zero](scale-to-zero.md#kubernetes): each of its pods carries a sidecar that
+  reads whether it is used.
 - A StorageClass for the closure store, `ReadWriteMany` where applications run on
   more than one node.
 
@@ -32,8 +39,11 @@ token from standard input); the chart's `enrollment.token` makes that Secret its
 price of the token sitting in the release's values. Install into a namespace of your own
 that is none of the agent's (see [the namespaces](#the-namespaces-it-makes)): the chart
 refuses a release namespace the agent makes namespaces under. `helm uninstall` removes the
-agent and leaves the applications running; installing again with the same Secret brings
-back the same target.
+agent and leaves the applications running, and those that were [scaled to zero](scale-to-zero.md#upgrading-and-going-back)
+asleep until an agent runs there again; installing again with the same Secret brings
+back the same target, and a connection wakes what sleeps. An application meant to run
+without an agent has scale to zero turned off first, and the agent's `limits.scaleToZero`
+lifted before that where it is set.
 
 The Helm release name stays the same for the life of the install, `helm upgrade` and
 installing again included: every namespace the agent made binds `<helm release>-namespace`,
@@ -102,7 +112,7 @@ and a value it has no name for, `imagePullSecrets` included (it is `image.pullSe
 | `storage.storageClass` | The StorageClass of volumes. |
 | `closures.storageClass`, `.size`, `.accessMode` | The [closure store](#closures-and-preparations)'s claim. |
 | `network.egressExcept` | CIDR ranges no instance reaches. |
-| `limits` | The agent's `limits`: `memoryMiB`, `instance.cpuMillicores`, `preparation.{timeoutSeconds,memoryMiB,cpuMillicores}` and `grants`. |
+| `limits` | The agent's `limits`: `memoryMiB`, `instance.cpuMillicores`, `preparation.{timeoutSeconds,memoryMiB,cpuMillicores}`, `grants` and `scaleToZero` (`required`: every environment [scales to zero](scale-to-zero.md#requiring-it-on-an-agent)). |
 | `sessions` | The agent's `sessions`: `user.{uid,gid}`, `resources.{memoryMiB,cpuMillicores}` and `containers.max`, and each [session](#sessions)'s claim: `storageClass` (the cluster's default class where it is left out) and `size` (`10Gi` where it is left out). |
 | `resources`, `nodeSelector`, `tolerations` | The agent's own pod. |
 | `controlPlane.upstream` | `http://<service>.<release namespace>.svc:<port>` of a control plane in this cluster whose own target this is (rendered as a template; `telo-control-plane` sets it). The agent reaches its control plane there, and routes the hosts the control plane says it is answered at to that Service. |
@@ -184,11 +194,11 @@ while the agent's write leaves it as it was.
 The relay's EndpointSlices are the agent's alone. The chart renders only the Service
 `<helm release>-relay`; the agent holding the Lease creates `<helm release>-relay-ipv4` or
 `-ipv6` in the release namespace, so a `helm upgrade` has nothing of them to conflict over.
-The policy holds a slice the agent writes to those two names, labelled
+The policy holds a slice the agent writes in the release namespace to those two names, labelled
 `kubernetes.io/service-name: <helm release>-relay` and
 `endpointslice.kubernetes.io/managed-by: telo-agent`, owned by that Service alone and
 leading at most to one pod of the release namespace; a dry run of a slice labelled for
-another Service is refused by it. `helm uninstall` removes the Service and Kubernetes
+another Service is refused by it. In an application's namespace the only slice it admits is `app-activator`, labelled `kubernetes.io/service-name: app` and leading at most to one pod of the release namespace, which is there while the environment [sleeps](scale-to-zero.md#kubernetes). `helm uninstall` removes the Service and Kubernetes
 removes the slices with it.
 
 Watches are streams of HTTP/2 connections to the API server, at most 200 to a
@@ -346,8 +356,11 @@ cannot be reached, so the volume never has two writers.
   are kept out by their own deny-all policy; list ranges there that an application must
   not reach and Telo does not make, such as a database outside the cluster;
 - in: its routed ports, from the routing layer's data plane and the proxy of
-  `telo-edge` only. The data plane is the Gateway's `dataPlaneNamespaces` where they are
-  named; otherwise any namespace that is not one of the agent's.
+  `telo-edge`. The data plane is the Gateway's `dataPlaneNamespaces` where they are
+  named; otherwise any namespace that is not one of the agent's;
+- in, where the version declares a TCP port open to the network: those ports and its
+  sidecar's port `status`, from the agent's own pod alone (NetworkPolicy `wakeable`; see
+  [Scale to zero](scale-to-zero.md#kubernetes)).
 
 ## How objects are kept
 
@@ -425,6 +438,7 @@ from a volume copy's pods (`deploy.telo.run/role: copy` in a namespace of
 (`deploy.telo.run/role: session-slot` in a namespace of `deploy.telo.run/role: session`, see
 [Session containers](#session-containers)) alone, every one of those namespaces labelled
 `deploy.telo.run/install: <helm release>` too.
+It also admits ports 20000 to 29999, where the agent holds the connections of environments that [sleep](scale-to-zero.md#kubernetes), from the routing layer's data plane and `telo-edge` alone.
 The agent answers there only the address of a preparation pod it knows to be running,
 and only what that preparation may ask: registry and source reads through the control
 plane, one read of its own application archive, and one upload of its result.
@@ -573,6 +587,10 @@ on a Gateway such a host is refused, with that reason. A Gateway's listener must
 routes from the `telo-app-*` namespaces and from `telo-edge`. The route objects of `telo-edge`
 are named after the Service they lead to: `router` for the session hosts, `proxy-…` for the proxy's.
 
+**Timeouts.** An environment that [scales to zero](scale-to-zero.md#timeouts-in-front-of-the-app)
+holds its first connection until the app is ready, which a routing layer's own timeout may cut
+short: Envoy Gateway after 15 seconds, ingress-nginx after 60. The agent sets none on a route.
+
 **Certificates.** On Ingress each host's certificate comes from a cert-manager
 ClusterIssuer:
 
@@ -624,7 +642,7 @@ Deployment: an image the agent set would be reverted at the controller's next sy
 | Check | Passes when |
 | --- | --- |
 | `cluster_version` | The API server is Kubernetes 1.30 or newer. |
-| `cluster_rights` | The agent's account may do across the cluster what the driver does there, and in `telo-state` what it does in each namespace it makes, binding `<helm release>-namespace` among it. It may not read `kube-system`'s Secrets or pods, create a pod there, list every namespace's Secrets, or bind or escalate any other role. Server-side dry runs of the RoleBinding `agent` in `kube-system`, of deleting the agent's own namespace, of an EndpointSlice there labelled for another Service than the relay, and of making `telo-check-a` labelled `deploy.telo.run/install` with another install's value, are refused by its confinement policy. Each right it lacks or holds beyond these is named. |
+| `cluster_rights` | The agent's account may do across the cluster what the driver does there, and in `telo-state` what it does in each namespace it makes, binding `<helm release>-namespace` among it. It may not read `kube-system`'s Secrets or pods, create a pod there, list every namespace's Secrets, or bind or escalate any other role. Server-side dry runs of the RoleBinding `agent` in `kube-system`, of deleting the agent's own namespace, of an EndpointSlice there labelled for another Service than the relay, of an EndpointSlice `x` in `telo-state`, and of making `telo-check-a` labelled `deploy.telo.run/install` with another install's value, are refused by its confinement policy. Each right it lacks or holds beyond these is named. |
 | `cluster_network_policy` | Real connections show policies enforced. A pod listens in `telo-check-a` behind a deny-all policy and a policy admitting `telo-check-c`. A pod in `telo-check-b` must not reach it, and one in `telo-check-c` must. |
 | `cluster_closure_storage` | The closure store's StorageClass is there (the one named, or the cluster's default), its claim is bound, and the store answers. |
 
@@ -724,7 +742,8 @@ control plane takes a backup before it changes its store's schema. A `helm rollb
 a schema change is refused `schema_newer`; the way back is `restore` from that backup.
 
 **Uninstalling** keeps the state claim and everything the agent made, so installing again
-brings both back. To remove everything:
+brings both back; environments that were scaled to zero stay asleep until an agent runs there
+(see [Scale to zero](scale-to-zero.md#upgrading-and-going-back)). To remove everything:
 
 ```sh
 plane targets teardown --purge

@@ -46,7 +46,7 @@ use crate::{
     PresentEnvironment, PresentLogTail, PresentPreparation, Redactor, Relation, RoutingState, SealedFor, SealingError,
     SealingKeyPair, Serving, ShapeError, SourceVersion, StoredClosure, Teardown, TlsState, VolumeCopy, VolumeState,
     ARCHIVE_DIGEST_HEADER, CLOSURE_DIGEST_HEADER, CLOSURE_MEDIA_TYPE, CONTENT_DIGEST_HEADER, FENCING_TOKEN_HEADER, GENERATION,
-    VOLUME_COPY_MEDIA_TYPE,
+    VOLUME_COPY_MEDIA_TYPE, SCALE_TO_ZERO_FEATURE,
 };
 use crate::{
     AbsentSession, DesiredSession, DesiredShare, FrontEvent, ObservedFront, ObservedSession, ObservedSessionAgent, ObservedSessionRoute,
@@ -109,6 +109,13 @@ pub struct Script {
     pub share_routes: SessionRouteState,
     /// Why a running session's agent is not given to its front; none gives it, and says nothing.
     pub session_agent: Option<ObservedSessionAgent>,
+    /// The environments, by id, whose instances are stopped for want of connections: reported with no ready
+    /// instance and `scaledToZero`, and only once an answer's features hold `scaleToZero`.
+    pub asleep: BTreeSet<String>,
+    /// Why what runs has not the instances asked for, by the environment's id: what a report says in `scaling`.
+    pub scaling: BTreeMap<String, Outcome>,
+    /// How many instances of an environment are ready, by its id, in place of all it wants.
+    pub ready: BTreeMap<String, u64>,
 }
 
 impl Default for Script {
@@ -136,6 +143,9 @@ impl Default for Script {
             session_origin: (SessionRouteState::Programmed, None),
             share_routes: SessionRouteState::Programmed,
             session_agent: None,
+            asleep: BTreeSet::new(),
+            scaling: BTreeMap::new(),
+            ready: BTreeMap::new(),
         }
     }
 }
@@ -514,6 +524,12 @@ impl FakeAgent {
         Ok(())
     }
 
+    /// What it says of itself in the next report, as after an update: the words of its features and its facts.
+    pub fn changed(&mut self, features: Vec<String>, facts: impl FnOnce(&mut Facts)) {
+        self.software.features = features;
+        facts(&mut self.facts);
+    }
+
     fn begin_pass(&mut self) {
         self.reported.clear();
         self.pass_since = Some(self.sequence + 1);
@@ -858,8 +874,10 @@ impl FakeAgent {
             items.push(((kind, id.to_owned()), hasher.finish(), item));
             Ok(())
         };
+        let certificates_ready = self.scripted().certificates_ready;
         for (id, held) in &self.environments {
-            if let Some(observed) = held.observed(self.scripted().certificates_ready) {
+            if let Some(mut observed) = held.observed(certificates_ready) {
+                self.scale(&mut observed);
                 add("environment", id, Reported::Environment(Box::new(observed)))?;
             }
         }
@@ -946,6 +964,29 @@ impl FakeAgent {
         })
     }
 
+    /// Whether the control plane's last answer holds a word in its features.
+    fn holds(&self, word: &str) -> bool {
+        self.desired.as_ref().is_some_and(|desired| desired.features.iter().any(|feature| feature == word))
+    }
+
+    /// What the script says of scale to zero, added to an environment's report: the failure of a start in
+    /// `scaling` whenever there is one, and sleep only where the answered features hold the word, as an agent says it.
+    fn scale(&self, observed: &mut ObservedEnvironment) {
+        let script = self.scripted();
+        observed.scaling = script.scaling.get(&observed.environment_id).cloned();
+        if self.holds(SCALE_TO_ZERO_FEATURE) {
+            let asleep = script.asleep.contains(&observed.environment_id);
+            observed.scaled_to_zero = Some(asleep);
+            if asleep {
+                observed.replicas.ready = 0;
+                observed.instances.clear();
+            } else if let Some(ready) = script.ready.get(&observed.environment_id) {
+                observed.replicas.ready = observed.replicas.ready.min(*ready);
+                observed.instances.truncate(usize::try_from(*ready).unwrap_or(usize::MAX));
+            }
+        }
+    }
+
     /// What the ledger holds of an environment, its inputs sealed again to the control plane. Before it
     /// knows the control plane's key it holds nothing to tell.
     fn held_environment(
@@ -989,6 +1030,8 @@ impl FakeAgent {
             deployment,
             replicas: environment.replicas,
             suspended: environment.suspended,
+            scale_to_zero: (self.holds(SCALE_TO_ZERO_FEATURE) && self.software.features.iter().any(|word| word == SCALE_TO_ZERO_FEATURE))
+                .then(|| environment.scale_to_zero == Some(true)),
             volume_ids: mounts.map(|mount| mount.volume_id.clone()).collect(),
         }))
     }
@@ -1947,6 +1990,7 @@ impl Held {
             serving: self.serving.clone(),
             health: if ready > 0 { EnvironmentHealth::Healthy } else { EnvironmentHealth::Unknown },
             replicas: ObservedReplicas { wanted: replicas.into(), ready },
+            scaled_to_zero: None,
             scaling: None,
             instances: instances.collect(),
             routes: routes.collect(),

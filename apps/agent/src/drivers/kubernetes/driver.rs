@@ -7,24 +7,27 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::{IpAddr, SocketAddr};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Map};
 use telo_agent_protocol::{
+    wakeable_ports, ApplicationContract, PresentEnvironment,
     Allocated, Capability, CapabilityStatus, CheckResult, CheckStatus, DesiredEnvironment, DriverFacts, EngineFacts,
     DesiredVolume, Facts, InstanceCapacity, RouteAddress, MachineFacts, Platform, PresentPreparation, PreparedVersion,
     Redactor, Runtime, RuntimeArtifact, SealedFor, StorageGuarantee, StorageOffering, StoragePerformance, VolumeAccess,
     VolumeState,
 };
 use telorun_deploy_protocol::OutcomeCode;
+use telorun_http_transport::{EgressPolicy, HttpClient};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, Mutex, Notify};
-use tokio::task::spawn_local;
+use tokio::task::{spawn_local, JoinSet};
 
 use super::api::{Cluster, Endpoint, Resource};
-use super::apply::{Applier, Watching};
+use super::apply::{own, Applier, Watching};
 use super::bindings::{self, Bindings};
 use super::checks;
 use super::closure_objects::{
@@ -50,6 +53,7 @@ use super::volume_copies::{CopyShown, CopyTask};
 use super::watches::WatchConnections;
 use super::MACHINE_LABEL;
 use crate::bounds::{
+    COUNTER_CPU_MILLICORES, COUNTER_MEMORY_MIB, IDLE_LOOKS,
     NETWORK_CHECK_AGAIN, PREPARATION_CPU_MILLICORES, PREPARATION_MEMORY_MIB, PREPARATION_WITHIN, RECONCILE,
 };
 use crate::config::{Config, SessionSettings};
@@ -61,9 +65,12 @@ use crate::error::Refusal;
 use crate::holdings::{Changed, Holdings};
 use crate::ledger::{contract_id, read_document, write_document, Kind, Ledger};
 use crate::machine::admission::{self, Room};
+use crate::machine::ports::{self, Ports};
 use crate::machine::preparing::{read_build, read_end};
 use crate::relay::Onward;
 use crate::machine::router::RouterProgram;
+use crate::scale_to_zero::activator::Activator;
+use crate::scale_to_zero::{in_force, Timing};
 use crate::sessions::routes::{SessionRouter, WithShares};
 use crate::sessions::Sessions;
 use crate::Work;
@@ -132,6 +139,8 @@ pub struct Parts {
     pub router: Option<RouterProgram>,
     /// Where each router pod is controlled.
     pub router_control_port: u16,
+    /// When an environment that scales to zero is stopped.
+    pub scale_to_zero: Timing,
 }
 
 /// The pull and TLS Secrets of the agent's namespace, as each namespace that runs its images is given them.
@@ -202,6 +211,15 @@ pub struct Kubernetes {
     pub(super) gateway_listeners: RefCell<Option<Result<Vec<routing::Listener>, String>>>,
     state: Option<std::path::PathBuf>,
     pod: Option<String>,
+    own_address: OnceCell<IpAddr>,
+    /// What holds the connections of environments that sleep, and which port of the agent's pod is whose.
+    pub(super) activator: Activator,
+    pub(super) activator_ports: RefCell<Ports>,
+    pub(super) scale_to_zero: Timing,
+    /// The ports whose connections start a version, by its closure's digest, of every closure asked about.
+    wakeable: RefCell<BTreeMap<String, Rc<Vec<String>>>>,
+    /// What asks the sidecars of the instances.
+    pub(super) http: HttpClient,
     me: Weak<Kubernetes>,
 }
 
@@ -223,7 +241,7 @@ async fn probe(_: Replaced) -> Result<String, String> {
 }
 
 async fn open(surroundings: Surroundings) -> Result<Opened, Refusal> {
-    let Surroundings { machine, config, state: directory, .. } = surroundings;
+    let Surroundings { machine, config, state: directory, replaced, .. } = surroundings;
     let mut settings = Settings::of(&config).map_err(Refusal::other)?;
     settings.own_image = std::env::var(OWN_IMAGE_VARIABLE).ok().filter(|image| !image.trim().is_empty());
     let endpoint = Endpoint::in_cluster().map_err(Refusal::other)?;
@@ -238,6 +256,7 @@ async fn open(surroundings: Surroundings) -> Result<Opened, Refusal> {
     let cluster = Rc::new(Cluster::new(endpoint));
     let mut parts = Parts::read(cluster, settings, &machine, &own_namespace, Rc::clone(&ledger), config).await?;
     parts.state = Some(directory);
+    parts.scale_to_zero = replaced.scale_to_zero.unwrap_or_default();
     let pod = std::env::var("HOSTNAME").ok().filter(|name| !name.is_empty());
     let pod = pod.ok_or_else(|| Refusal::other("HOSTNAME names no pod: the agent finds its own Deployment by its pod"))?;
     parts.pod = Some(pod.clone());
@@ -293,6 +312,7 @@ impl Parts {
             pod: None,
             router: RouterProgram::embedded(),
             router_control_port: ROUTER_CONTROL_PORT,
+            scale_to_zero: Timing::default(),
         })
     }
 }
@@ -323,6 +343,7 @@ impl Kubernetes {
             Applier::new(Rc::clone(&parts.cluster), &parts.machine, Rc::clone(&watches), Rc::clone(&parts.bindings), cluster_kinds);
         // The routes of the control plane's own hosts are kept beside its Service.
         applier.keep_in_given(&parts.own_namespace);
+        let activator_ports = parts.settings.activator_port_range.clone().map(Ports::within).unwrap_or_default();
         let router = ClusterRouter::new(parts.router, parts.faults.clone(), parts.router_control_port);
         let shares = WithShares::new(Rc::clone(&router) as Rc<dyn SessionRouter>);
         Rc::new_cyclic(|me| Self {
@@ -371,6 +392,20 @@ impl Kubernetes {
             gateway_listeners: RefCell::default(),
             state: parts.state,
             pod: parts.pod,
+            own_address: OnceCell::new(),
+            activator: Activator::new({
+                let me = Weak::clone(me);
+                move |id| {
+                    let environment = me.upgrade().and_then(|me: Rc<Self>| me.environments.borrow().get(id).cloned());
+                    if let Some(environment) = environment {
+                        environment.woken();
+                    }
+                }
+            }),
+            activator_ports: RefCell::new(activator_ports),
+            scale_to_zero: parts.scale_to_zero,
+            wakeable: RefCell::default(),
+            http: HttpClient::tcp(None, EgressPolicy::open()),
             me: Weak::clone(me),
         })
     }
@@ -447,6 +482,10 @@ impl Kubernetes {
             Layer::Gateway { version, .. } => kinds.push(Resource::http_routes(version)),
             Layer::None => {}
         }
+        if self.activates() {
+            // A chart from before it gives no right to them.
+            kinds.push(Resource::endpoint_slices());
+        }
         kinds
     }
 
@@ -512,6 +551,8 @@ impl Kubernetes {
                 nodes.largest_cpu_millicores,
                 [instance.and_then(|of| of.cpu_millicores), self.setting(&["instance", "cpuMillicores"])],
             ),
+            whole_memory_mib: nodes.memory_mib,
+            whole_cpu_millicores: nodes.largest_cpu_millicores,
         })
     }
 
@@ -622,9 +663,15 @@ impl Kubernetes {
         for id in &ids {
             let run: Option<ClusterRun> = read_document(&*self.ledger, Kind::Run, id).await.map_err(failed)?;
             let Some(run) = run else { continue };
+            for port in run.activator_ports.values() {
+                self.activator_ports.borrow_mut().hold(id, *port);
+            }
             if let Some(version) = run.rolling.as_ref().or(run.serving.as_ref()) {
                 let resources = &version.deployment.resources;
+                let counted = run.counters.contains_key(&version.deployment.id);
                 let claim = admission::Claim {
+                    beside_memory_mib: if counted { COUNTER_MEMORY_MIB } else { 0 },
+                    beside_cpu_millicores: if counted { COUNTER_CPU_MILLICORES } else { 0 },
                     overhead_mib: 0,
                     memory_mib: resources.memory_mib,
                     cpu_millicores: resources.cpu_millicores,
@@ -652,20 +699,115 @@ impl Kubernetes {
         Ok(())
     }
 
+    /// The name of the agent's own pod; empty where a test gives it none.
+    pub(super) fn own_pod(&self) -> &str {
+        self.pod.as_deref().unwrap_or_default()
+    }
+
+    /// The address of the agent's own pod, of the relay Service's family: one and the same for as long as it runs.
+    async fn own_address(&self) -> Result<IpAddr, String> {
+        if let Some(address) = self.own_address.get() {
+            return Ok(*address);
+        }
+        let (namespace, pod) = (self.own_namespace.as_str(), self.pod.as_ref().ok_or("the agent's own pod is not known")?);
+        let read = self.cluster.read(&Resource::pods(), Some(namespace), pod).await;
+        let read = read.map_err(|error| format!("the agent's pod {pod} cannot be read: {}", error.why()))?;
+        let own = read.ok_or_else(|| format!("the agent's pod {pod} of {namespace} is not there"))?;
+        let listed = own["status"]["podIPs"].as_array().into_iter().flatten().filter_map(|ip| ip["ip"].as_str());
+        let addresses: Vec<IpAddr> = listed.chain(own["status"]["podIP"].as_str()).filter_map(|ip| ip.parse().ok()).collect();
+        let family = self.relay.address.is_ipv4();
+        let address = addresses.into_iter().find(|address| address.is_ipv4() == family).ok_or_else(|| {
+            format!("the agent's pod {pod} has no address of the relay Service's family yet")
+        })?;
+        Ok(*self.own_address.get_or_init(|| address))
+    }
+
+    // ---- scale to zero
+
+    /// Whether anything scales to zero here: its chart admits connections to the activator.
+    pub(super) fn activates(&self) -> bool {
+        self.settings.activator_port_range.is_some()
+    }
+
+    /// Whether an environment scales to zero here.
+    pub(super) fn scales(&self, environment: &PresentEnvironment) -> bool {
+        self.activates() && in_force(&self.config, environment)
+    }
+
+    /// The ports whose connections start what is made of a closure, by its contract; `None` where that is not kept.
+    pub(super) async fn wakeable_ports(&self, digest: &str) -> Result<Option<Rc<Vec<String>>>, String> {
+        if let Some(ports) = self.wakeable.borrow().get(digest) {
+            return Ok(Some(Rc::clone(ports)));
+        }
+        let Some(id) = contract_id(digest) else { return Ok(None) };
+        let contract: Option<ApplicationContract> =
+            read_document(&*self.ledger, Kind::Contract, &id).await.map_err(|error| error.to_string())?;
+        let Some(contract) = contract else { return Ok(None) };
+        let ports = Rc::new(wakeable_ports(&contract.inputs));
+        self.wakeable.borrow_mut().insert(digest.to_owned(), Rc::clone(&ports));
+        Ok(Some(ports))
+    }
+
+    /// Has the activator listen for the ports of an environment that a connection starts it by and that are routed,
+    /// each where the record says it is, for the life of its name; one that something else of the pod listens at is
+    /// given up for another, in the record before it is used. Where it listens, by name.
+    pub(super) async fn activate(
+        &self,
+        id: &str,
+        environment: &PresentEnvironment,
+        run: &mut ClusterRun,
+    ) -> Result<BTreeMap<String, SocketAddr>, String> {
+        let range = self.settings.activator_port_range.clone().ok_or("nothing scales to zero under this chart")?;
+        let address = self.own_address().await?;
+        let versions = [&run.serving, &run.rolling].into_iter().flatten();
+        let counted = versions.filter_map(|version| run.counters.get(&version.deployment.id));
+        let names: BTreeSet<&String> = counted.flat_map(|counted| counted.ports.keys()).collect();
+        let routed = |name: &str| environment.routes.iter().any(|route| route.port == name);
+        let names: Vec<String> = names.into_iter().filter(|name| routed(name)).cloned().collect();
+        let mut at = self.activator.listens(id);
+        at.retain(|name, _| names.contains(name));
+        let missing: Vec<String> = names.into_iter().filter(|name| !at.contains_key(name)).collect();
+        if !missing.is_empty() {
+            let had = missing.iter().filter_map(|name| Some((name.clone(), *run.activator_ports.get(name)?))).collect();
+            let free = |port| std::net::TcpListener::bind((address, port)).is_ok();
+            let start = ports::start_within(&range);
+            let given = self.activator_ports.borrow_mut().keep(id, &had, &missing, start, free);
+            let given = given.ok_or("no port of kubernetes.activatorPortRange is left for the activator to listen at")?;
+            if given != had {
+                run.activator_ports.extend(given.clone());
+                write_document(&*self.ledger, Kind::Run, id, run).await.map_err(|error| error.to_string())?;
+            }
+            at.extend(given.into_iter().map(|(name, port)| (name, SocketAddr::new(address, port))));
+        }
+        self.activator.listen(id, &at).map_err(|error| format!("the activator cannot listen for it: {error}"))?;
+        Ok(at)
+    }
+
+    /// Looks, for as long as the agent runs, at which environments nobody uses any more.
+    async fn look_for_quiet(self: Rc<Self>) {
+        loop {
+            tokio::time::sleep(self.scale_to_zero.look_every).await;
+            if !matches!(self.gate(), Gate::Passed(_)) {
+                continue;
+            }
+            let environments: Vec<Rc<ClusterEnvironment>> = self.environments.borrow().values().cloned().collect();
+            let mut looks = JoinSet::new();
+            for environment in environments {
+                if looks.len() >= IDLE_LOOKS {
+                    looks.join_next().await;
+                }
+                looks.spawn_local(async move { environment.look().await });
+            }
+            while looks.join_next().await.is_some() {}
+        }
+    }
+
     /// Leads the relay Service to this agent's pod, the one that holds the Lease, through the EndpointSlice it makes and
     /// owns: written where it is absent or differs, so an idle cluster is written nothing.
     async fn keep_relay_endpoint(&self) -> Result<(), String> {
         let Some(pod) = &self.pod else { return Ok(()) };
         let (namespace, slices) = (self.own_namespace.as_str(), Resource::endpoint_slices());
-        let read = self.cluster.read(&Resource::pods(), Some(namespace), pod).await;
-        let read = read.map_err(|error| format!("the agent's pod {pod} cannot be read: {}", error.why()))?;
-        let own = read.ok_or_else(|| format!("the agent's pod {pod} of {namespace} is not there"))?;
-        let listed = own["status"]["podIPs"].as_array().into_iter().flatten().filter_map(|ip| ip["ip"].as_str());
-        let addresses: Vec<std::net::IpAddr> = listed.chain(own["status"]["podIP"].as_str()).filter_map(|ip| ip.parse().ok()).collect();
-        let family = self.relay.address.is_ipv4();
-        let address = addresses.into_iter().find(|address| address.is_ipv4() == family).ok_or_else(|| {
-            format!("the agent's pod {pod} has no address of the relay Service's family yet")
-        })?;
+        let address = self.own_address().await?;
         let service = self.settings.relay_service.as_deref().unwrap_or_default();
         let name = cluster_relay::relay_endpoint_name(service, address);
         let there = self.cluster.read(&slices, Some(namespace), &name).await;
@@ -834,6 +976,7 @@ impl Kubernetes {
                 }
             }
         }
+        self.wakeable.borrow_mut().retain(|digest, _| keep.contains(digest));
         let removed = self.closures.retain(&keep).await.map_err(|error| error.to_string())?;
         if removed > 0 {
             tracing::info!(removed, "closures no version is made of any more are removed");
@@ -968,7 +1111,7 @@ impl Kubernetes {
                 // A copy's Job, and its token Secret with it.
                 kinds.push(Resource::jobs());
                 for kind in kinds.iter().filter(|kind| **kind != claims) {
-                    let listed = self.cluster.list_metadata(kind, Some(name), &selector).await.map_err(failed)?;
+                    let listed = self.cluster.list_metadata(kind, Some(name), &own(kind, selector.clone())).await.map_err(failed)?;
                     for object in listed.items.iter().filter_map(|object| object["metadata"]["name"].as_str()) {
                         self.cluster.delete(kind, Some(name), object, None).await.map_err(failed)?;
                     }
@@ -995,7 +1138,7 @@ pub(super) fn repository_of(reference: &str) -> &str {
 impl Driver for Kubernetes {
     fn facts(&self) -> Facts {
         let nodes = self.nodes.get().unwrap_or_default();
-        let room = self.room().unwrap_or(Room { memory_mib: 0, cpu_millicores: 0 });
+        let room = self.room().unwrap_or(Room::of(0, 0));
         let (memory_mib, cpu_millicores, instances) = self.admission.borrow().allocated();
         let mut details = Map::new();
         details.insert("namespacePrefix".to_owned(), json!(self.settings.namespace_prefix));
@@ -1111,6 +1254,9 @@ impl Driver for Kubernetes {
             spawn_local(Rc::clone(&me).keep_gate());
             spawn_local(Rc::clone(&me).tend());
             spawn_local(Rc::clone(&me).keep_edge());
+            if self.activates() {
+                spawn_local(Rc::clone(&me).look_for_quiet());
+            }
             for id in ids {
                 self.spawn(&id);
             }
@@ -1241,6 +1387,10 @@ impl Driver for Kubernetes {
 
     fn prepare<'a>(&'a self, item: &'a PresentPreparation) -> Work<'a, Result<Prepared, PreparationFailure>> {
         Box::pin(self.prepared(item))
+    }
+
+    fn scales_to_zero(&self) -> bool {
+        self.activates()
     }
 
     fn teardown(&self, purge: bool) -> Work<'_, Result<(), Refusal>> {

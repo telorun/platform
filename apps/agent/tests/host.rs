@@ -12,10 +12,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use telo_agent::agent::{Agent, Options};
 use telo_agent::config::Config;
 use telo_agent::control_plane::ControlPlane;
 use telo_agent::driver::{Context, Driver, EnvironmentView, Output, OutputRequest, Replaced, Session, Surroundings};
 use telo_agent::drivers::{open_host, HostProgram, HostRuntime, HostSeams};
+use telo_agent::enrollment::TokenSource;
 use telo_agent::holdings::Holdings;
 use telo_agent::identity::{Enrolled, Identity};
 use telo_agent::teardown::{self, Begun};
@@ -232,6 +234,7 @@ fn environment(name: &str, generation: u64, deployment: Deployment) -> DesiredEn
         retained: Vec::new(),
         replicas: 1,
         suspended: false,
+        scale_to_zero: None,
         routes: vec![Route {
             need: "publicUrl".into(),
             at: RouteAddress::Host(HostAddress { host: format!("{name}.localhost") }),
@@ -941,6 +944,25 @@ fn a_teardown_of_this_computer_ends_what_runs_and_opens_its_driver_with_what_the
         for gone in ["host", "closures", "instances", "sessions", "supervisor", "runtimes", "session-runtimes", "update"] {
             assert!(!path.join(gone).exists(), "{gone} is there still");
         }
+    });
+}
+
+#[test]
+fn an_agent_required_to_scale_to_zero_whose_driver_does_not_refuses_to_start() {
+    on_thread(|| async {
+        let state = tempfile::tempdir().unwrap();
+        let config = "proxy: { behind: { listen: 127.0.0.1:7709 } }\nlimits: { scaleToZero: required }";
+        let options = Options {
+            state: state.path().to_owned(),
+            tokens: TokenSource::of(None, None),
+            driver: Some("host".into()),
+            config: Rc::new(Config::load(Some(config)).unwrap()),
+            certificates: None,
+            replaced: Replaced { graphical: Some(Ok(String::new())), ..Replaced::default() },
+            host: Some(HostSeams { telo: stand_in(), caddy: nowhere(), router: None, owner: owner() }),
+        };
+        let refused = Agent::open(options, None).await.err().expect("it starts");
+        assert!(refused.message.starts_with("limits.scaleToZero is `required`"), "{refused}");
     });
 }
 

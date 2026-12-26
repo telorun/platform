@@ -102,7 +102,8 @@ describe("portEntrySchema", () => {
     const p = props(schema);
     expect(schema.required).toEqual(["env", "protocol"]);
     expect(Object.keys(p)).toEqual(["env", "protocol", "transport", "exposure", "default"]);
-    expect(p.protocol.not).toEqual({ enum: ["tcp", "udp"] });
+    // `tcp` and `udp` are transports, also when a protocol is layered over one (`acme.example/sync+tcp`).
+    expect(p.protocol.not).toEqual({ pattern: "^(?:.*\\+)?(?:tcp|udp)$" });
     expect(p.transport).toMatchObject({ enum: ["tcp", "udp"], default: "tcp" });
     expect(p.exposure).toMatchObject({ enum: ["network", "local"], default: "network" });
     expect(p.default.minimum).toBe(0);

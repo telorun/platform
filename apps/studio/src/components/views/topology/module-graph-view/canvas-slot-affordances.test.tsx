@@ -144,19 +144,20 @@ describe("a slot of a card with nothing to fill it", () => {
 
 describe("a reference slot", () => {
   it("names the kind of what it resolves to, on every box of the todo starter", () => {
-    const slots = todoGraph.nodes
-      .filter((node) => !node.owner && !node.root)
-      .flatMap((node) => layoutsIn(slotLayout(context(todoGraph), node, NODE_WIDTH)))
-      .flatMap((layout) => layout.lines)
-      .flatMap((line) => (line.kind === "slot" && line.site.state === "reference" ? [line.site] : []));
-    const pages = slots.filter((site) => site.path.startsWith("pages["));
-    expect(pages.map((site) => [site.target, site.targetKind])).toEqual([
+    const slotsOf = (nodes: GraphNode[]) =>
+      nodes
+        .flatMap((node) => layoutsIn(slotLayout(context(todoGraph), node, NODE_WIDTH)))
+        .flatMap((layout) => layout.lines)
+        .flatMap((line) => (line.kind === "slot" && line.site.state === "reference" ? [line.site] : []));
+    // The pages are declared inline in the app's router, so the navbar is where they are referenced.
+    const navbar = slotsOf(todoGraph.nodes.filter((node) => node.kind === "Ui.Navbar"));
+    expect(navbar.map((site) => [site.target, site.targetKind])).toEqual([
       ["todosPage", "Ui.Page"],
       ["statusPage", "Ui.Page"],
-      ["newTodoPage", "Ui.Page"],
-      ["todoPage", "Ui.Page"],
     ]);
-    expect(slots.filter((site) => site.targetKind === undefined).map((site) => site.path)).toEqual([]);
+    const everywhere = slotsOf(todoGraph.nodes.filter((node) => !node.root));
+    expect(everywhere.length).toBeGreaterThan(navbar.length);
+    expect(everywhere.filter((site) => site.targetKind === undefined).map((site) => site.path)).toEqual([]);
   });
 });
 

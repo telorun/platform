@@ -101,6 +101,9 @@ agent:
   enabled: true
   # `helm upgrade` moves the agent with its control plane.
   update: manual
+  # What the cluster's operator holds this control plane's admins to, whatever they set on the target. `scaleToZero:
+  # required` stops every environment on this cluster while nobody is connected to it:
+  # limits: { memoryMiB: 1024, instance: { cpuMillicores: 1000 }, scaleToZero: required }
   enrollment:
     existingSecret: "{{ .Release.Name }}-enrollment"
   controlPlane:

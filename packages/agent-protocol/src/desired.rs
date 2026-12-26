@@ -231,6 +231,10 @@ objects! {
         replicas: u32 = "replicas", integer(1, REPLICAS);
         /// Runs nothing and keeps everything.
         suspended: bool = "suspended", Boolean;
+        /// Whether the environment is asked to scale to zero, in place like `replicas`; sent only when true, and only to
+        /// an agent whose features hold `scaleToZero`. The machine's own limit applies over it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        scale_to_zero: Option<bool> = "scaleToZero", optional(Boolean);
         routes: Vec<Route> = "routes", list(ROUTES, of());
         /// How long requests wait while a `single-writer` directory changes hands.
         hold_seconds: u64 = "holdSeconds", integer(0, HOLD_SECONDS);

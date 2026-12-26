@@ -5,6 +5,7 @@ import "../src/app/globals.css";
 // Studio gets this one through its run view; this page has to ask for it.
 import "@xyflow/react/dist/style.css";
 
+import { DEFAULT_MANIFEST_CACHE_URL } from "../src/manifest-cache";
 import { Theme } from "@radix-ui/themes";
 import {
   AnalysisRegistry,
@@ -51,7 +52,7 @@ async function canvasProps(manifestPath: string) {
     entryAt: (base, relative) => checkout.entryAt(base, relative),
   };
 
-  const graph = await new Loader([new ManifestCacheSource(), recording, new HttpSource()]).loadGraph(entry, {
+  const graph = await new Loader([new ManifestCacheSource([DEFAULT_MANIFEST_CACHE_URL]), recording, new HttpSource()]).loadGraph(entry, {
     desugarImports: true,
     migrate: true,
   });

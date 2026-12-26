@@ -86,6 +86,10 @@ rules:
   - apiGroups: [gateway.networking.k8s.io]
     resources: [httproutes]
     verbs: [get, list, watch, create, patch, delete]
+  # What leads the connections of an environment that sleeps to the agent, beside Kubernetes' own.
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get, list, watch, create, patch, delete]
   - apiGroups: [""]
     resources: [pods]
     # update: a session container's pod is let go by removing its scheduling gate.

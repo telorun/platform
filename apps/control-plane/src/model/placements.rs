@@ -168,6 +168,7 @@ pub fn limits_of(target: &TargetRow) -> Result<Limits, Failure> {
         instances: Range { min: 1, max: instances.clamp(1, MAX_INSTANCES) },
         cpu_millicores: Range { min: MIN_CPU_MILLICORES, max: cpu.max(MIN_CPU_MILLICORES) },
         memory_mib: Range { min: MIN_MEMORY_MIB, max: memory.max(MIN_MEMORY_MIB) },
+        scale_to_zero: super::scale_to_zero::limit_of(target),
     })
 }
 

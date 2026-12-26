@@ -3,7 +3,7 @@
 use serde_json::{json, Map, Value};
 use telo_agent_protocol::{CheckRequest, RouteAddress, CHECK_ID_PREFIX};
 use telorun_deploy_protocol::shapes::{
-    CreateTarget, Enrollment, EnrollmentCommand, Forward, ForwardPage, Role, SetDrain, TargetEnvironment,
+    CreateTarget, Enrollment, EnrollmentCommand, Forward, ForwardPage, LimitsScaleToZero, Role, SetDrain, TargetEnvironment,
     TargetEnvironmentPage, TargetPage, TargetSession, TargetSessionPage, TargetSessionStatus, TargetStatus, TargetTest,
     TargetUpdate, UpdateTarget,
 };
@@ -137,6 +137,7 @@ pub async fn create(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
         drain_started_by_json: None,
         drain_attempt_at: None,
         sessions_max: 0,
+        scale_to_zero_limit: LimitsScaleToZero::Unavailable.as_str().to_owned(),
         version: 1,
         created_at: tx.now,
         updated_at: tx.now,

@@ -486,6 +486,7 @@ fn desired(deployment: Deployment) -> Desired {
         retained: Vec::new(),
         replicas: 1,
         suspended: false,
+        scale_to_zero: None,
         routes: vec![Route {
             need: "publicUrl".into(),
             at: RouteAddress::Host(HostAddress { host: "shop.localhost".into() }),

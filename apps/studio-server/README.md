@@ -72,7 +72,7 @@ Ctrl-C, SIGTERM (Unix), closing the console, logging off or shutting down (Windo
 - **The control plane** at `http://127.0.0.1:<port>`, its state in `<root>/control-plane`, reading nothing of the environment but `SSL_CERT_FILE`. On Windows its DNS servers (for proving domains) are read from the registry's TCP/IP interface settings.
 - **The local target** `local`, made at the first start: base domain `localhost`, up to 8 sessions, enrolled by this computer's agent on the host driver. Its capability `sessions` is available, `desktopHost` where the server runs in a graphical session, and it says `isolated: false`: everything runs as you, with your access.
 - **The bundled telo release**, kept by the control plane by its signed release document, so sessions and deployments resolve to it with no network. A workspace or deployment naming another telo release runs that release: the agent fetches it once through its control plane's mirror, as the archive for this computer's system, held to the SHA-256 the signed release lists, and keeps it under `agent/runtimes/<sha256>/` until nothing names it; offline, a release never fetched is refused naming its version.
-- **This computer's agent**, its state in `<root>/agent`, reaching the control plane over loopback HTTP; its edge listens on `127.0.0.1:<edge port>` (and `::1`), plain HTTP.
+- **This computer's agent**, its state in `<root>/agent`, reaching the control plane over loopback HTTP; its edge listens on `127.0.0.1:<edge port>` (and `::1`), plain HTTP. It does not scale to zero: it lists no `scaleToZero`, so the target's placement answers `limits.scaleToZero: unavailable`, and the server writes the agent's configuration itself, so no operator sets that limit there.
 
 ## The root
 

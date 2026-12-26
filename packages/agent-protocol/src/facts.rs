@@ -13,6 +13,7 @@ use crate::common::{detail, endpoint, host_pattern, sha256, volume_access, EdgeE
 use crate::desired::Grant;
 use crate::edge_intermediate::signing_request;
 use crate::public_listener::PublicListener;
+use crate::scale_to_zero::ScaleToZeroLimit;
 use crate::sessions::SessionFacts;
 use crate::shape::{
     count, filled_list, json, list, map, nullable, objects, of, optional, text, text_of, word, words, Boolean,
@@ -134,6 +135,10 @@ objects! {
         /// The grants that are honoured; all of them where it is absent.
         #[serde(skip_serializing_if = "Option::is_none")]
         grants: Option<Vec<Grant>> = "grants", optional(list(GRANTS, word()));
+        /// `required`: every environment on the machine scales to zero, whatever it is asked. Said only once an
+        /// answer's features hold `scaleToZero`; absent where the machine does not require it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        scale_to_zero: Option<ScaleToZeroLimit> = "scaleToZero", optional(word());
     }
 
     pub struct Allocated {

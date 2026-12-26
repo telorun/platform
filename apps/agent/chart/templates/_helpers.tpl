@@ -1,6 +1,15 @@
 {{/* The relay's port: the Service's port and the agent's numbered targetPort. */}}
 {{- define "telo-agent.relayPort" -}}8443{{- end -}}
 
+{{/* The ports of the agent's pod its activator listens at, which its configuration names and its NetworkPolicy admits:
+     no value, so that the two are always one. */}}
+{{- define "telo-agent.activatorPortRange" -}}20000-29999{{- end -}}
+
+{{/* Whether routes attach to a Gateway: no answer where `auto` is left to find the layer itself. */}}
+{{- define "telo-agent.gatewayLayer" -}}
+{{- if or (eq .Values.routing.mode "gateway") (and .Values.gateway.name (eq .Values.routing.mode "auto")) -}}true{{- end -}}
+{{- end -}}
+
 {{- define "telo-agent.readinessPort" -}}8090{{- end -}}
 
 {{/* The labels without `app.kubernetes.io/name`, for an object that names itself: a repeated key is refused by Flux's post-render parse. */}}
@@ -100,7 +109,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
      `controlPlane`. */}}
 {{- define "telo-agent.config" -}}
 {{- $v := .Values -}}
-{{- $kubernetes := dict "namespacePrefix" $v.namespacePrefix "install" .Release.Name "relayService" (printf "%s-relay" .Release.Name) "namespaceRole" (printf "%s-namespace" .Release.Name) "confinementPolicy" (printf "%s-confinement" .Release.Name) -}}
+{{- $kubernetes := dict "namespacePrefix" $v.namespacePrefix "install" .Release.Name "relayService" (printf "%s-relay" .Release.Name) "namespaceRole" (printf "%s-namespace" .Release.Name) "confinementPolicy" (printf "%s-confinement" .Release.Name) "activatorPortRange" (include "telo-agent.activatorPortRange" .) -}}
 {{- $sections := dict
   "image" (dict "pullSecrets" $v.image.pullSecrets)
   "instances" (dict "architecture" $v.instances.architecture "nodeSelector" $v.instances.nodeSelector "tolerations" $v.instances.tolerations "runtimeClassName" $v.instances.runtimeClassName)

@@ -1,0 +1,73 @@
+name: Re-run unstarted jobs
+
+# Re-runs what a run left out because GitHub had no runner to give a job, up to MAX_ATTEMPTS attempts in
+# total: "The job was not acquired by Runner of type hosted", as macOS jobs meet at busy hours. A step-level
+# retry cannot help, since no step ran, and a release stays half published until someone re-runs it.
+#
+# A run is re-run only where every job that did not succeed is such a job, or waited for one: a job that ran
+# and failed is never tried again here. Safe for a release, whose every step skips what is published
+# (`RELEASING.md`, Recovery).
+#
+# `workflow_run` reads this file from `main` alone, and fires again as the re-run it started completes, which
+# chains the attempts.
+
+on:
+  # Safe here: nothing is checked out and no event field is run as code; the run id and attempt are read
+  # through `env:`.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: [Publish, Release checks, Test]
+    types: [completed]
+
+permissions:
+  contents: read
+
+env:
+  MAX_ATTEMPTS: 6
+
+jobs:
+  rerun:
+    name: Re-run jobs no runner took
+    # A cancelled run was stopped by someone, or superseded.
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write # re-runs the failed jobs
+      checks: read # why a job did not start is an annotation of its check
+    steps:
+      - name: Re-run them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+          jobs=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" --jq '.jobs[]' | jq -s .)
+
+          # The jobs that only judge the others fail because of them.
+          ran=$(jq -r '.[] | select(.conclusion == "failure" or .conclusion == "timed_out")
+            | select(.name | IN("Test results", "Release PR results", "Verify the releases") | not) | .name' <<<"$jobs")
+          if [ -n "$ran" ]; then
+            echo "These ran and failed, so nothing is re-run:"
+            echo "$ran"
+            exit 0
+          fi
+
+          unstarted=0
+          for id in $(jq -r '.[] | select(.conclusion == "cancelled" and (.steps | length) == 0) | .id' <<<"$jobs"); do
+            why=$(gh api "repos/$REPO/check-runs/$id/annotations" --jq '.[].message')
+            if grep -q "was not acquired by Runner" <<<"$why"; then unstarted=$((unstarted + 1)); fi
+          done
+          if [ "$unstarted" -eq 0 ]; then
+            echo "Every job was given a runner; nothing is re-run."
+            exit 0
+          fi
+
+          if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
+            echo "::error::$unstarted jobs of run $RUN_ID were given no runner in $ATTEMPT attempts; not tried again."
+            exit 1
+          fi
+          sleep 120
+          echo "Re-running run $RUN_ID, $unstarted of whose jobs were given no runner (attempt $((ATTEMPT + 1)) of $MAX_ATTEMPTS)."
+          gh run rerun "$RUN_ID" --repo "$REPO" --failed

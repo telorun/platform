@@ -2,6 +2,7 @@
 //! its values and `config-schema.json` holds the shape of. No Node twin.
 
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -42,6 +43,20 @@ pub struct Settings {
     pub network: Network,
     /// The Service in the agent's own namespace that leads to the relay a preparation reaches it through.
     pub relay_service: Option<String>,
+    /// The ports of the agent's pod its activator listens at, `<first>-<last>`, which the chart's NetworkPolicy
+    /// admits. A chart from before scale to zero renders none, and there nothing scales to zero.
+    #[serde(deserialize_with = "port_range")]
+    pub activator_port_range: Option<RangeInclusive<u16>>,
+}
+
+/// `20000-29999`.
+fn port_range<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<RangeInclusive<u16>>, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    let ends = text.split_once('-').and_then(|(first, last)| Some((first.parse().ok()?, last.parse().ok()?)));
+    match ends {
+        Some((first, last)) if 0 < first && first <= last => Ok(Some(first..=last)),
+        _ => Err(serde::de::Error::custom(format!("activatorPortRange {text} is no range of ports"))),
+    }
 }
 
 impl Default for Settings {
@@ -62,6 +77,7 @@ impl Default for Settings {
             closures: ClosureStore::default(),
             network: Network::default(),
             relay_service: None,
+            activator_port_range: None,
         }
     }
 }
@@ -345,6 +361,9 @@ mod tests {
         assert_eq!(images.pull_secrets(true, true), ["agent-pull", "both", "runtime-pull"]);
         assert_eq!(images.pull_secrets(true, false), ["agent-pull", "both"]);
         assert_eq!(images.relay_service.as_deref(), Some("telo-agent-relay"));
+        assert_eq!(images.activator_port_range, None);
+        let range = of("kubernetes: { activatorPortRange: 20000-29999 }").unwrap();
+        assert_eq!(range.activator_port_range, Some(20_000..=29_999));
         images.namespace_role = None;
         assert!(images.required().unwrap_err().contains("kubernetes.namespaceRole"));
         images.install.clear();
@@ -369,6 +388,8 @@ mod tests {
             ("kubernetes: { namespacePrefix: Telo }", "/kubernetes/namespacePrefix"),
             ("kubernetes: { routing: { mode: mesh } }", "/kubernetes/routing/mode"),
             ("kubernetes: { closures: { size: 50GB } }", "/kubernetes/closures/size"),
+            ("kubernetes: { activatorPortRange: 20000 }", "/kubernetes/activatorPortRange"),
+            ("kubernetes: { activatorPortRange: 29999-20000 }", "is no range of ports"),
             ("kubernetes: { image: \"registry.example.com/telo-agent@sha256:1\" }", "/kubernetes/image"),
             ("kubernetes: { image: { reference: \"registry.example.com/telo-agent@sha256:1\" } }", "/kubernetes/image"),
             (

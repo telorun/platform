@@ -1,4 +1,4 @@
-import { makeTaggedSentinel, normalizeIncludePath } from "@telorun/templating";
+import { makeTaggedSentinel, normalizeIncludePath, parseNativePath } from "@telorun/templating";
 import { Check, ChevronDown } from "lucide-react";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { CelEvalMode } from "./cel-utils";
@@ -166,8 +166,13 @@ export function ValueTagField({
   // Reported for a path as it is typed rather than at save: an escaping or
   // absolute path is refused by the analyzer, and finding that out from a
   // diagnostic on another line is finding out too late.
+  const namesNativeEntry = option?.names === "native-entry";
   const pathError =
-    option?.editor === "path" && source ? normalizeIncludePath(source).diagnostic?.message : undefined;
+    option?.editor !== "path" || !source
+      ? undefined
+      : namesNativeEntry
+        ? refusalOf(parseNativePath(source))
+        : normalizeIncludePath(source).diagnostic?.message;
 
   // Only a tag holding CEL is evaluated per scope, so only it is qualified by
   // when. Saying "compile" beside `!literal` would describe the field, not the
@@ -296,7 +301,9 @@ export function ValueTagField({
             value={source}
             onChange={(e) => write(e.target.value)}
             onBlur={onBlur}
-            placeholder={option.editor === "path" ? "./assets/schema.sql" : "variables.value"}
+            placeholder={
+              namesNativeEntry ? "ffmpeg" : option.editor === "path" ? "./assets/schema.sql" : "variables.value"
+            }
             className={`w-full rounded border px-3 py-1 font-mono text-sm outline-none ${
               pathError
                 ? "border-red-400 bg-red-50/50 text-red-900 dark:border-red-700 dark:bg-red-950/30 dark:text-red-100"
@@ -312,7 +319,9 @@ export function ValueTagField({
             // because publish inlines every partial into one manifest and a
             // per-file path would silently move.
             <span className="text-[10px] leading-tight text-zinc-400">
-              Relative to the module root, and must stay inside it.
+              {namesNativeEntry
+                ? "The name of a native: entry of this module, and a path inside it for a directory."
+                : "Relative to the module root, and must stay inside it."}
             </span>
           )}
         </>
@@ -348,4 +357,8 @@ export function ValueTagField({
       {editor}
     </div>
   );
+}
+
+function refusalOf(parsed: ReturnType<typeof parseNativePath>): string | undefined {
+  return "refusal" in parsed ? parsed.refusal : undefined;
 }

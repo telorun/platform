@@ -33,6 +33,7 @@ use crate::model::placements::{any_target_by_id, Facts};
 use crate::model::environments::{environments_where, SUSPENDED_FINISHED};
 use crate::model::publication::{is_applied, publish_environment, publish_target, RecordedMount};
 use crate::model::rows::{DeploymentRow, EnvironmentRow, TargetRow, VolumeRow};
+use crate::model::scale_to_zero;
 use crate::model::targets::remove_deleted;
 use crate::protocol::dispatch::unauthorized;
 use crate::protocol::message::{Incoming, Outgoing};
@@ -82,6 +83,11 @@ async fn take(tx: &Tx<'_>, host: &Host, agent: &AgentRow, observed: &Observed) -
         return torn_down(tx, &target).await;
     }
     take_facts(tx, host, &target, &observed.facts).await?;
+    let (features, facts) = (&observed.agent.features, serde_json::to_value(&observed.facts)?);
+    let listed_before = scale_to_zero::lists_feature(&serde_json::from_str::<Vec<String>>(&agent.features_json)?);
+    scale_to_zero::take_agent(tx, &host.keys, &target, listed_before, features, &facts).await?;
+    // Its environments are judged by the limit this report says.
+    let target = any_target_by_id(tx, &target.id).await?.ok_or_else(unauthorized)?;
     crate::edge_intermediates::take_request(tx, host, &target, observed).await?;
     let carried = Carried { run: &observed.run, sequence };
     for volume in &observed.volumes {
@@ -116,7 +122,7 @@ async fn take(tx: &Tx<'_>, host: &Host, agent: &AgentRow, observed: &Observed) -
 }
 
 /// What this control plane reads in a report beyond the generation: `desktopHost`, and `sessions`,
-/// `edgeIntermediate`, `publicListener` and `diagnosticLocations` of an agent that speaks them.
+/// `edgeIntermediate`, `publicListener`, `diagnosticLocations` and `scaleToZero` of an agent that speaks them.
 fn features_for(observed: &Observed) -> Vec<String> {
     let spoken = super::desired::Spoken::in_features(&observed.agent.features);
     super::desired::features_answered(spoken).into_iter().map(str::to_owned).collect()
@@ -339,7 +345,7 @@ async fn take_environment(
     if environment.deleted_at.is_some() {
         return Ok(());
     }
-    note(tx, &environment, observed, held.as_ref(), carried).await?;
+    note(tx, target, &environment, observed, held.as_ref(), carried).await?;
     close(tx, host, &environment, observed).await?;
     progress(tx, host, target, &environment, observed).await
 }
@@ -364,8 +370,8 @@ async fn close(
     if tx.exists(unfinished, values![&environment.id]).await? {
         return Ok(());
     }
-    let sql = "UPDATE environments SET suspended = 1, suspended_reason = ?, version = version + 1, updated_at = ? \
-               WHERE id = ?";
+    let sql = "UPDATE environments SET suspended = 1, suspended_reason = ?, scaled_to_zero = 0, version = version + 1, \
+               updated_at = ? WHERE id = ?";
     tx.run(sql, values![SUSPENDED_FINISHED, tx.now, &environment.id]).await?;
     publish_environment(tx, &host.keys, &environment.id).await
 }
@@ -380,6 +386,7 @@ async fn moved_here(tx: &Tx<'_>, environment: &EnvironmentRow, target: &str) -> 
 /// How it runs, for whoever looks at it.
 async fn note(
     tx: &Tx<'_>,
+    target: &TargetRow,
     environment: &EnvironmentRow,
     observed: &ObservedEnvironment,
     held: Option<&ItemRow>,
@@ -397,13 +404,29 @@ async fn note(
     let follows = held.is_none_or(|held| generation >= held.generation);
     let ready = i64::try_from(observed.replicas.ready).unwrap_or(0);
     let wanted = i64::try_from(observed.replicas.wanted).unwrap_or(0);
-    let (scale, scale_error) = match &observed.scaling {
-        Some(outcome) if follows => (EnvironmentScaleStatus::Failing, Some(outcome.code.clone())),
-        _ if follows && wanted == environment.replicas && ready >= wanted => (EnvironmentScaleStatus::Applied, None),
-        _ if follows && (environment.suspended || environment.current_deployment_id.is_none()) => {
-            (EnvironmentScaleStatus::Applied, None)
+    // Asleep is the instances stopped for want of connections, which an agent says while the setting is in force; a
+    // report that still says it after the setting went out of force says nothing of what runs now.
+    let force = scale_to_zero::in_force(&scale_to_zero::limit_of(target), environment.scale_to_zero);
+    let asleep = force && !environment.suspended && observed.scaled_to_zero == Some(true);
+    let settled = asleep
+        || (wanted == environment.replicas && ready >= wanted)
+        || environment.suspended
+        || environment.current_deployment_id.is_none();
+    let (scale, code, message, detail) = match &observed.scaling {
+        Some(outcome) if follows => {
+            (EnvironmentScaleStatus::Failing, Some(outcome.code.clone()), Some(outcome.message.clone()), outcome.detail.clone())
         }
-        _ => (EnvironmentScaleStatus::from(environment.scale_status.as_str()), environment.scale_error_code.clone()),
+        _ if follows && settled => (EnvironmentScaleStatus::Applied, None, None, None),
+        // Awake after a sleep, and not every replica ready yet: a start's old failure is over, the wake is not.
+        _ if follows && environment.scaled_to_zero && observed.scaled_to_zero == Some(false) => {
+            (EnvironmentScaleStatus::Pending, None, None, None)
+        }
+        _ => (
+            EnvironmentScaleStatus::from(environment.scale_status.as_str()),
+            environment.scale_error_code.clone(),
+            environment.scale_error_message.clone(),
+            environment.scale_error_detail.clone(),
+        ),
     };
     let health = match observed.health {
         telo_agent_protocol::EnvironmentHealth::Healthy => EnvironmentHealth::Healthy,
@@ -411,10 +434,25 @@ async fn note(
         telo_agent_protocol::EnvironmentHealth::Missing => EnvironmentHealth::Missing,
         telo_agent_protocol::EnvironmentHealth::Unknown => EnvironmentHealth::Unknown,
     };
+    // What was last seen while it ran stays, with the time it was seen, while it sleeps.
+    let (health, checked_at) = match asleep {
+        true => (environment.health.clone(), environment.health_checked_at),
+        false => (health.as_str().to_owned(), Some(tx.now)),
+    };
     tx.run(
         "UPDATE environments SET health = ?, health_checked_at = ?, ready_replicas = ?, scale_status = ?, \
-         scale_error_code = ? WHERE id = ?",
-        values![health.as_str(), tx.now, ready, scale.as_str(), scale_error, &environment.id],
+         scale_error_code = ?, scale_error_message = ?, scale_error_detail = ?, scaled_to_zero = ? WHERE id = ?",
+        values![
+            health,
+            checked_at,
+            ready,
+            scale.as_str(),
+            code,
+            message,
+            detail,
+            observed.scaled_to_zero == Some(true),
+            &environment.id
+        ],
     )
     .await?;
     Ok(())

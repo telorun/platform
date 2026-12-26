@@ -49,7 +49,7 @@ variables:
     x-telo-type: Telo.HostPath
     default: apps/authoring-agent/chat/tests/.scratch/asks-before-building
 imports:
-  Mcp: oci://ghcr.io/telorun/mcp-client@0.21.0#sha256-62Ax-bmEl1j-ldi3gRPLFb9E73lI4K3Ap2rrUjixb1g
+  Mcp: oci://ghcr.io/telorun/mcp-client@0.21.1#sha256-Ih8ENUV0Qd8GAjfUaQ2l5JnDTxPzpiCuZEQe9skYJK8
   Chat:
     source: ../
     resources:
@@ -67,7 +67,7 @@ imports:
       teloProgram: [bun, ../../telo/cli/nodejs/bin/telo.ts]
   Fs: oci://ghcr.io/telorun/fs@0.17.0#sha256-RB78JO0o48oqKKhuaE4LLgWJOLVfivVxbEIJVPCSrMU
   Stream: oci://ghcr.io/telorun/stream@0.16.0#sha256-7nwvqN51GKvGZOer-IfutkG7FJubN-PnaWgIDvVdFgM
-  Assert: oci://ghcr.io/telorun/assert@0.26.0#sha256-LtdRwmYtdBeB_CJgESdbEficZMjMFmDbcxcIjefG5bU
+  Assert: oci://ghcr.io/telorun/assert@0.26.1#sha256-Poxm6ATRL3N5fQ3MWcYxJYRpwdvnTL8RyiYcX-QGOOo
 targets:
   # Before ensureWorkspace, which creates the directory this removes.
   - !ref cleanWorkspace

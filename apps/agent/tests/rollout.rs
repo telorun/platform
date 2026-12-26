@@ -3,10 +3,13 @@
 //! Not on macOS, which answers on `127.0.0.1` alone: these instances listen on `127.<pool>.x.y`.
 #![cfg(any(target_os = "linux", target_os = "windows"))]
 
+#[path = "rollout/scale_to_zero.rs"]
+mod scale_to_zero;
+
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
-use std::net::{SocketAddr, SocketAddrV4};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -23,9 +26,10 @@ use telo_agent::machine::edge::{
 };
 use telo_agent::machine::file_ledger::FileLedger;
 use telo_agent::machine::instances::*;
-use telo_agent::machine::packet_filter::{Filtered, PacketFilter, Service};
+use telo_agent::machine::packet_filter::{Filtered, Opened, PacketFilter, Service};
 use telo_agent::machine::subnets::Subnet;
 use telo_agent::machine::{Machine, MachineParts};
+use telo_agent::scale_to_zero::Timing;
 use telo_agent::Work;
 use telo_agent_protocol::*;
 use telorun_http_transport::{EgressPolicy, HttpClient};
@@ -46,6 +50,10 @@ enum Does {
     Ends(i64),
     /// Runs, and is never ready.
     Nothing,
+    /// Serves from when the test lets it (`World::go`).
+    Waits,
+    /// Cannot be started.
+    Refused,
 }
 
 struct Made {
@@ -61,6 +69,13 @@ type Ended = Rc<dyn Fn(&str)>;
 /// The instances of a test's machine, which outlive its agent as containers do.
 #[derive(Default)]
 struct World {
+    /// Lets whoever waits serve.
+    go: tokio::sync::watch::Sender<bool>,
+    /// How often each port of a service address was asked since where it leads was written, and the visitors there
+    /// are now, as the kernel tracks them; and how often the agent looked.
+    opened: RefCell<Opened>,
+    visitors: Cell<usize>,
+    looks: Cell<usize>,
     does: RefCell<BTreeMap<String, Does>>,
     made: RefCell<BTreeMap<String, Made>>,
     networks: RefCell<BTreeMap<String, Subnet>>,
@@ -226,23 +241,40 @@ impl Instances for Engine {
             instance.state = SeenState::Running;
             (instance.deployment.clone(), instance.address)
         };
+        let does = world.does.borrow().get(&deployment).copied().unwrap_or(Does::Serves);
+        if does == Does::Refused {
+            world.made.borrow_mut().get_mut(id).unwrap().state = SeenState::Made;
+            return Box::pin(std::future::ready(Err(EngineError::Refused("it has no such program".into()))));
+        }
         world.say(format!("start {deployment}"));
         world.note_group("start", &deployment);
         let running = world.running().len();
         let mut most = world.most.borrow_mut();
         *most = running.max(*most);
-        let does = world.does.borrow().get(&deployment).copied().unwrap_or(Does::Serves);
         match does {
-            Does::Serves => {
+            Does::Serves | Does::Waits => {
+                let (mut go, waits) = (world.go.subscribe(), does == Does::Waits);
                 // Not the agent's, so it does not die with it.
                 let serving = tokio::spawn(async move {
+                    if waits {
+                        go.wait_for(|go| *go).await.unwrap();
+                    }
+                    // Told by its port who it is, to the end of the connection or its own.
+                    let mut greeted = tokio::task::JoinSet::new();
                     // The one before may have let go of it a moment ago; a failure that persists is said, since
                     // an instance that cannot listen is otherwise only never healthy.
                     let listener = bound(address).await;
                     let main = bound(SocketAddr::new(address.ip(), 8080)).await;
                     loop {
                         tokio::select! {
-                            accepted = main.accept() => drop(accepted),
+                            accepted = main.accept() => {
+                                let (Ok((mut stream, _)), who) = (accepted, format!("{deployment}\n")) else { continue };
+                                greeted.spawn(async move {
+                                    // The agent's own look at its port is gone by then.
+                                    let _ = stream.write_all(who.as_bytes()).await;
+                                    let _ = stream.read(&mut [0; 1]).await;
+                                });
+                            }
                             accepted = listener.accept() => {
                                 let Ok((mut stream, _)) = accepted else { continue };
                                 tokio::spawn(async move {
@@ -263,7 +295,7 @@ impl Instances for Engine {
                     world.end(&id, code);
                 });
             }
-            Does::Nothing => {}
+            Does::Nothing | Does::Refused => {}
         }
         done(())
     }
@@ -324,6 +356,10 @@ impl Instances for Engine {
 
     fn uids(&self) -> Option<telo_agent::machine::owners::UidRange> {
         None
+    }
+
+    fn scales_to_zero(&self) -> bool {
+        true
     }
 }
 
@@ -401,6 +437,13 @@ impl FakeFilter {
             let (before, after) = (before.services.get(id), filtered.services.get(id));
             if before != after {
                 self.0.say(format!("lead {}", of(after)));
+                // A chain that is written begins to count anew.
+                let written = after.iter().flat_map(|of| of.ports.iter().map(move |(port, to)| (of.address, port, to)));
+                for (address, port, to) in written {
+                    if before.and_then(|before| before.ports.get(port)) != Some(to) {
+                        self.0.opened.borrow_mut().insert((address, *port), 0);
+                    }
+                }
             }
         }
         Ok(())
@@ -414,10 +457,15 @@ impl PacketFilter for FakeFilter {
 
     fn switch<'a>(&'a self, before: Option<&'a Service>, after: Option<&'a Service>) -> Work<'a, Result<(), String>> {
         let mut filtered = self.0.filtered.borrow().clone();
-        assert_eq!(filtered.services.get(ENVIRONMENT), before);
+        // Told by its address, as the kernel is.
+        let address = before.or(after).unwrap().address;
+        let networks = self.0.networks.borrow().clone();
+        let of = networks.into_iter().find(|(_, subnet)| subnet.service() == address);
+        let id = of.map_or_else(|| ENVIRONMENT.to_owned(), |(id, _)| id);
+        assert_eq!(filtered.services.get(&id), before);
         match after.cloned() {
-            Some(service) => drop(filtered.services.insert(ENVIRONMENT.to_owned(), service)),
-            None => drop(filtered.services.remove(ENVIRONMENT)),
+            Some(service) => drop(filtered.services.insert(id, service)),
+            None => drop(filtered.services.remove(&id)),
         }
         Box::pin(std::future::ready(self.take(filtered)))
     }
@@ -432,6 +480,21 @@ impl PacketFilter for FakeFilter {
 
     fn remove(&self) -> Work<'_, Result<(), String>> {
         Box::pin(std::future::ready(self.take(Filtered::default())))
+    }
+
+    fn opened<'a>(&'a self, services: &'a [Service]) -> Work<'a, Result<Opened, String>> {
+        let opened = self.0.opened.borrow();
+        let of = services.iter().flat_map(|of| of.ports.keys().map(|port| (of.address, *port)));
+        let counted = of.filter_map(|at| Some((at, *opened.get(&at)?))).collect();
+        Box::pin(std::future::ready(Ok(counted)))
+    }
+
+    fn connected<'a>(&'a self, addresses: &'a BTreeSet<Ipv4Addr>) -> Work<'a, Result<BTreeSet<Ipv4Addr>, String>> {
+        self.0.looks.set(self.0.looks.get() + 1);
+        let filtered = self.0.filtered.borrow();
+        let of = filtered.services.get(ENVIRONMENT).map(|service| service.address);
+        let connected = of.filter(|address| self.0.visitors.get() > 0 && addresses.contains(address));
+        Box::pin(std::future::ready(Ok(connected.into_iter().collect())))
     }
 }
 
@@ -502,6 +565,9 @@ struct Wanted {
     deployment: Option<Deployment>,
     replicas: u32,
     suspended: bool,
+    scale_to_zero: bool,
+    /// Whether the one port has an address.
+    routed: bool,
     /// Ports that are routed beside the one.
     more_routes: Vec<String>,
     /// The copy the volume's item names.
@@ -523,7 +589,8 @@ impl Wanted {
             retained: Vec::new(),
             replicas: self.replicas,
             suspended: self.suspended,
-            routes: std::iter::once("http".to_owned())
+            scale_to_zero: self.scale_to_zero.then_some(true),
+            routes: self.routed.then(|| "http".to_owned()).into_iter()
                 .chain(self.more_routes.clone())
                 .map(|port| Route {
                     need: "publicUrl".into(),
@@ -543,6 +610,12 @@ impl Wanted {
         }
         desired
     }
+}
+
+/// A closure whose application has one port, open to the network by `transport`.
+fn closure_document(transport: &str) -> String {
+    let ports = format!(r#"[{{"name":"http","transport":"{transport}","exposure":"network"}}]"#);
+    format!(r#"{{"format":1,"entry":"app/telo.yaml","application":{{"name":"Shop"}},"inputs":{{"ports":{ports}}},"needs":{{}}}}"#)
 }
 
 fn desired(deployments: Vec<DesiredEnvironment>) -> Desired {
@@ -596,6 +669,8 @@ struct Bench {
     /// Where its control plane is asked.
     control_plane: String,
     copy_limits: CopyLimits,
+    healthy_for: Duration,
+    timing: Timing,
 }
 
 struct Running {
@@ -610,13 +685,14 @@ impl Bench {
         // It is there as if it had been fetched.
         let closure = state.path().join("closures").join(&CLOSURE[7..]);
         std::fs::create_dir_all(&closure).unwrap();
-        let document = r#"{"format":1,"entry":"app/telo.yaml","application":{"name":"Shop"},"inputs":{},"needs":{}}"#;
-        std::fs::write(closure.join("closure.json"), document).unwrap();
+        std::fs::write(closure.join("closure.json"), closure_document("tcp")).unwrap();
         let wanted = Wanted {
             generation: 0,
             deployment: None,
             replicas: 1,
             suspended: false,
+            scale_to_zero: false,
+            routed: true,
             more_routes: Vec::new(),
             copy: None,
         };
@@ -629,6 +705,8 @@ impl Bench {
             settings: None,
             control_plane: "http://localhost:9".into(),
             copy_limits: CopyLimits::default(),
+            healthy_for: Duration::from_millis(50),
+            timing: Timing::default(),
         }
     }
 
@@ -651,7 +729,8 @@ impl Bench {
             found: found(),
             filter: Rc::new(FakeFilter(Rc::clone(&self.world))),
             memory_mib: None,
-            healthy_for: Duration::from_millis(50),
+            healthy_for: self.healthy_for,
+            scale_to_zero: self.timing,
             copy_limits: self.copy_limits,
             supervisor: None,
             router: None,

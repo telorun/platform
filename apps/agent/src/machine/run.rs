@@ -1,7 +1,7 @@
 //! What the machine did of one environment: the record a restarted agent goes on from. It is written before
 //! what it says is done, so a kill leaves at most something the record knows of. No Node twin.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::time::Duration;
 
@@ -17,6 +17,8 @@ use super::packet_filter::Service;
 use super::ports::LOOPBACK;
 use super::subnets::Subnet;
 use crate::bounds::{HEALTH_PORT, ROUTE_HOLD};
+use crate::scale_to_zero::activator::Leads as ActivatorLeads;
+use crate::scale_to_zero::{Asleep, Waking};
 
 /// A deployment, and since when it is what it is.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -118,6 +120,16 @@ pub struct Run {
     /// known once its closure is had, before any instance of it is made.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub desktops: BTreeMap<String, Desktop>,
+    /// That it is asleep: written once its last instance stopped for want of connections, cleared once one is
+    /// ready, or a deployment is healthy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asleep: Option<Asleep>,
+    /// That its instances are being started with nothing ready, since it stopped sleeping without a connection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waking: Option<Waking>,
+    /// Where the activator listens for each wakeable port, on loopback, for the life of the port's name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub activator_ports: BTreeMap<String, u16>,
 }
 
 /// The loopback ports of one version's instance in one slot.
@@ -212,7 +224,7 @@ impl Run {
             Some(desktop) => drop(self.desktops.insert(deployment_id.to_owned(), desktop)),
             None => drop(self.desktops.remove(deployment_id)),
         }
-        let there: std::collections::BTreeSet<String> =
+        let there: BTreeSet<String> =
             self.wanted().chain(&self.leaving).map(|version| version.deployment.id.clone()).collect();
         self.desktops.retain(|id, _| there.contains(id));
     }
@@ -245,7 +257,12 @@ impl Run {
 
     /// The version being made to serve is given up: what is there of it is to be gone.
     pub fn give_up(&mut self) {
-        self.leaving.extend(self.rolling.take());
+        let Some(rolling) = self.rolling.take() else { return };
+        self.leaving.push(rolling);
+        if let Some(waking) = &mut self.waking {
+            // What serves is started from here on.
+            *waking = Waking { since: crate::instants::now(), failure: None };
+        }
     }
 
     /// The version being made to serve serves, and the one before it is to be gone.
@@ -297,7 +314,7 @@ impl Run {
 
     /// Gives up the loopback ports of slots no instance of their version has any more; those given up, by holder.
     pub fn prune_ports(&mut self) -> Vec<String> {
-        let held: std::collections::BTreeSet<String> =
+        let held: BTreeSet<String> =
             self.instances.iter().map(|instance| ports_key(&instance.deployment_id, instance.slot)).collect();
         let gone: Vec<String> = self.ports.keys().filter(|key| !held.contains(*key)).cloned().collect();
         for key in &gone {
@@ -461,12 +478,47 @@ impl Run {
     /// The environment's one address, and where each port of it leads: `None` before anything is asked there.
     /// `up` is whether an instance runs and answers for its health.
     pub fn service(&self, environment: &PresentEnvironment, up: impl Fn(&str) -> bool) -> Option<Service> {
+        self.service_to(|name| if environment.suspended { Vec::new() } else { self.endpoints(name, &up) })
+    }
+
+    /// The same address while the activator holds its connections: each port leads to where that listens for it
+    /// on the machine's loopback, by name, and one it does not hold leads nowhere.
+    pub fn service_held(&self, activator: &BTreeMap<String, SocketAddr>) -> Option<Service> {
+        self.service_to(|name| match activator.get(name) {
+            Some(SocketAddr::V4(at)) => vec![*at],
+            _ => Vec::new(),
+        })
+    }
+
+    /// The same address where these instances take its connections, healthy for long enough or not.
+    pub fn service_by(&self, instances: &BTreeSet<String>) -> Option<Service> {
+        self.service_to(|name| {
+            let taking = self.instances.iter().filter(|instance| instances.contains(&instance.id));
+            let at = taking.filter_map(|instance| self.endpoint(self.version(&instance.deployment_id)?, instance.slot, name));
+            let mut at: Vec<_> = at.collect();
+            at.sort_unstable();
+            at
+        })
+    }
+
+    fn service_to(&self, to: impl Fn(&str) -> Vec<SocketAddrV4>) -> Option<Service> {
         let subnet = self.subnet.filter(|_| !self.service_ports.is_empty())?;
-        let ports = self.service_ports.iter().map(|(name, port)| {
-            let endpoints = if environment.suspended { Vec::new() } else { self.endpoints(name, &up) };
-            (*port, endpoints)
-        });
+        let ports = self.service_ports.iter().map(|(name, port)| (*port, to(name)));
         Some(Service { address: subnet.service(), ports: ports.collect() })
+    }
+
+    /// Where a service leads, by the names of its ports: where the activator carries what it held.
+    pub fn leads_of(&self, service: Option<&Service>) -> ActivatorLeads {
+        let to = |port: &u16| service.and_then(|service| service.ports.get(port)).cloned().unwrap_or_default();
+        let named = self.service_ports.iter().map(|(name, port)| {
+            (name.clone(), to(port).into_iter().map(SocketAddr::V4).collect())
+        });
+        named.collect()
+    }
+
+    /// Whether an instance takes connections as its item asks: healthy, and staying.
+    pub fn answered_by(&self, up: impl Fn(&str) -> bool) -> bool {
+        self.instances.iter().any(|instance| self.listens(instance) && up(&instance.id))
     }
 
     /// Those that are ready and stay, or slot 0 of a version that writes alone. One that ended leaves at once where
@@ -624,6 +676,7 @@ mod tests {
             retained: Vec::new(),
             replicas: 1,
             suspended,
+            scale_to_zero: None,
             routes: Vec::new(),
             hold_seconds: 45,
         }
@@ -809,6 +862,20 @@ mod tests {
         let http_only = move |port, endpoint| (port == 8080).then(|| led(port, endpoint)).flatten();
         assert_eq!(several.reached(1000, http_only), None);
         assert_eq!(several.reached(1000, led), Some(1700));
+    }
+
+    #[test]
+    fn a_record_of_an_agent_that_scaled_nothing_to_zero_reads_and_is_of_what_is_awake() {
+        let before = serde_json::to_value(serving(false)).unwrap();
+        assert!(before.get("asleep").is_none() && before.get("waking").is_none());
+        assert!(before.get("activatorPorts").is_none());
+        let read: Run = serde_json::from_value(before).unwrap();
+        assert_eq!((read.asleep, read.waking, read.activator_ports), (None, None, BTreeMap::new()));
+        let failure = crate::driver::outcome(telorun_deploy_protocol::OutcomeCode::RolloutFailed, "It ended.", None);
+        let asleep = Run { asleep: Some(Asleep { failure: Some(failure) }), ..serving(false) };
+        assert_eq!(serde_json::from_value::<Run>(serde_json::to_value(&asleep).unwrap()).unwrap(), asleep);
+        let waking = Run { waking: Some(Waking { since: 1700, failure: None }), ..serving(false) };
+        assert_eq!(serde_json::from_value::<Run>(serde_json::to_value(&waking).unwrap()).unwrap(), waking);
     }
 
     #[test]

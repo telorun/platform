@@ -4,6 +4,7 @@ import {
   type VersionCompatibilityCheck,
 } from "@telorun/ide-support";
 import { useMemo } from "react";
+import { DEFAULT_MANIFEST_CACHE_URL } from "../../manifest-cache";
 
 /** Reads one version's `telo.yaml` from the static manifest cache — the only
  *  module read path a browser has, and the same one the VS Code lenses take, so
@@ -16,7 +17,7 @@ import { useMemo } from "react";
 function readManifest(
   baseRef: string,
   version: string,
-  cacheBaseUrl: string | undefined,
+  cacheBaseUrl: string,
 ): Promise<string | null> {
   const url = moduleManifestCacheUrl(baseRef, version, cacheBaseUrl);
   if (!url) return Promise.resolve(null);
@@ -34,7 +35,7 @@ export function useVersionCompatibility(
   manifestCacheUrl: string | undefined,
 ): VersionCompatibilityCheck {
   return useMemo(() => {
-    const base = manifestCacheUrl?.trim() || undefined;
+    const base = manifestCacheUrl?.trim() || DEFAULT_MANIFEST_CACHE_URL;
     return createVersionCompatibility((baseRef, version) =>
       readManifest(baseRef, version, base),
     );

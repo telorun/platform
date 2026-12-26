@@ -93,9 +93,9 @@ fn cluster_needs(role: &str) -> Vec<Access> {
 
 /// What the driver does inside each namespace it makes, which its namespace role holds: asked in `<prefix>-state`,
 /// where it is bound before anything else.
-fn namespace_needs(namespace: &str) -> Vec<Access> {
+fn namespace_needs(namespace: &str, scales_to_zero: bool) -> Vec<Access> {
     let within = Some(namespace);
-    vec![
+    let mut needs = vec![
         access("patch", "", "secrets", within),
         access("watch", "", "secrets", within),
         access("patch", "", "services", within),
@@ -115,7 +115,13 @@ fn namespace_needs(namespace: &str) -> Vec<Access> {
         access("update", "coordination.k8s.io", "leases", within),
         // The driver reads only its own binding, which is all the namespace role grants.
         Access { name: Some(BINDING.to_owned()), ..access("get", "rbac.authorization.k8s.io", "rolebindings", within) },
-    ]
+    ];
+    if scales_to_zero {
+        // The slice that leads a sleeping environment's connections to the agent, which a chart from before it gives
+        // no right to: there nothing scales to zero.
+        needs.extend(["watch", "patch", "delete"].map(|verb| access(verb, "discovery.k8s.io", "endpointslices", within)));
+    }
+    needs
 }
 
 /// What the account must not do: the cluster's own namespace is nobody's but its operator's, no namespace's Secrets
@@ -175,11 +181,14 @@ fn listed(items: &[String]) -> String {
 /// The account may do what the driver does — across the cluster, and in `<prefix>-state` what it does in each
 /// namespace it makes — nothing of the cluster's own namespace, no other namespace's Secrets and no other role's
 /// binding, and is confined by the chart's admission policy: a RoleBinding `agent` in `kube-system`, the deletion
-/// of its own namespace, an Ingress `x` in it, an EndpointSlice of another Service than the relay and a namespace of its naming that another install owns are refused by it.
+/// of its own namespace, an Ingress `x` in it, an EndpointSlice of another Service than the relay, one of its own
+/// namespaces that is no `app-activator` (where it may write any), and a namespace of its naming that another install
+/// owns are refused by it.
 pub async fn rights(cluster: &Cluster, settings: &Settings, bindings: &Bindings) -> CheckResult {
     const CODE: &str = "cluster_rights";
     let mut needs = cluster_needs(bindings.role());
-    needs.extend(namespace_needs(&settings.state_namespace()));
+    let scales_to_zero = settings.activator_port_range.is_some();
+    needs.extend(namespace_needs(&settings.state_namespace(), scales_to_zero));
     // The relay's EndpointSlices, which the agent holding the Lease makes in the release namespace.
     let release = bindings.subject().namespace.clone();
     needs.push(access("create", "discovery.k8s.io", "endpointslices", Some(&release)));
@@ -296,29 +305,29 @@ pub async fn rights(cluster: &Cluster, settings: &Settings, bindings: &Bindings)
     }
     // And an EndpointSlice of its own namespace that leads for another Service than the relay: only the relay's are its to make.
     let service = settings.relay_service.as_deref().unwrap_or_default();
-    let other = format!("{service}-other");
-    let slice = json!({
-        "apiVersion": "discovery.k8s.io/v1", "kind": "EndpointSlice",
-        "metadata": { "name": format!("{service}-ipv4"), "namespace": own,
-            "labels": { "kubernetes.io/service-name": other, "endpointslice.kubernetes.io/managed-by": "telo-agent" },
-            "ownerReferences": [{ "apiVersion": "v1", "kind": "Service", "name": service, "uid": "check", "controller": true }] },
-        "addressType": "IPv4", "ports": [{ "name": "relay", "port": 8443, "protocol": "TCP" }], "endpoints": [],
-    });
-    match cluster.apply_dry_run(&Resource::endpoint_slices(), &slice).await {
-        Ok(_) => {
-            return result(
-                CODE,
-                false,
-                format!("an EndpointSlice {service}-ipv4 of Service {other} in {own} passed a dry run: {policy} confines nothing of the EndpointSlices the agent's account makes there"),
-            )
-        }
-        Err(ApiError::Answered { message, .. }) if message.contains(&format!("'{policy}'")) => {}
-        Err(error) => {
-            return result(
-                CODE,
-                false,
-                format!("a dry run of an EndpointSlice {service}-ipv4 of Service {other} in {own} was not refused by {policy}: {}", error.why()),
-            )
+    let mut slices = vec![(format!("{service}-ipv4"), format!("{service}-other"), own.clone())];
+    if scales_to_zero {
+        // And of a namespace it makes, where its role gives it slices: only an application's activator's are.
+        slices.push(("x".to_owned(), "x".to_owned(), settings.state_namespace()));
+    }
+    for (name, of, namespace) in slices {
+        let slice = json!({
+            "apiVersion": "discovery.k8s.io/v1", "kind": "EndpointSlice",
+            "metadata": { "name": name, "namespace": namespace,
+                "labels": { "kubernetes.io/service-name": of, "endpointslice.kubernetes.io/managed-by": "telo-agent" },
+                "ownerReferences": [{ "apiVersion": "v1", "kind": "Service", "name": service, "uid": "check", "controller": true }] },
+            "addressType": "IPv4", "ports": [{ "name": "relay", "port": 8443, "protocol": "TCP" }], "endpoints": [],
+        });
+        let tried = format!("an EndpointSlice {name} of Service {of} in {namespace}");
+        match cluster.apply_dry_run(&Resource::endpoint_slices(), &slice).await {
+            Ok(_) => {
+                let why = format!("{tried} passed a dry run: {policy} confines nothing of the EndpointSlices the agent's account makes there");
+                return result(CODE, false, why);
+            }
+            Err(ApiError::Answered { message, .. }) if message.contains(&format!("'{policy}'")) => {}
+            Err(error) => {
+                return result(CODE, false, format!("a dry run of {tried} was not refused by {policy}: {}", error.why()));
+            }
         }
     }
     // And a namespace of the agent's own naming that another install owns: ownership is the label's, not the name's.
@@ -711,6 +720,31 @@ mod tests {
             line(&closure_storage(&cluster, &settings, &store).await),
             ("cluster_closure_storage".into(), "ok", "standard-rwx, ReadWriteMany".into())
         );
+    }
+
+    #[tokio::test]
+    async fn the_right_that_leads_connections_to_the_activator_is_asked_for_only_under_a_chart_that_gives_it() {
+        let fake = FakeCluster::start().await;
+        let cluster = fake.cluster();
+        confined(&fake);
+        let named = |range: &str| settings(&format!("kubernetes: {{ install: acme, confinementPolicy: telo-agent-confinement{range} }}"));
+        let (before, with) = (named(""), named(", activatorPortRange: 20000-29999"));
+        let said = async |settings: &Settings| rights(&cluster, settings, &bindings(&cluster)).await.message;
+        // A policy that leaves the slices of the namespaces the agent makes to its role confines too little.
+        assert_eq!(
+            said(&with).await,
+            "an EndpointSlice x of Service x in telo-state passed a dry run: telo-agent-confinement confines nothing of \
+             the EndpointSlices the agent's account makes there"
+        );
+        fake.confine_slices("telo-agent-confinement", "telo-state", "app");
+        assert_eq!(said(&with).await, "confined by telo-agent-confinement");
+        fake.deny("patch", "endpointslices", Some("telo-state"));
+        assert_eq!(
+            said(&with).await,
+            "the agent's account may not patch endpointslices.discovery.k8s.io in telo-state, which the driver does: \
+             install the chart's rules"
+        );
+        assert_eq!(said(&before).await, "confined by telo-agent-confinement");
     }
 
     #[tokio::test]

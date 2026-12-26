@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use telo_agent_protocol::{Facts, Observed, Teardown};
+use telo_agent_protocol::{Observed, Teardown};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::time::{sleep, timeout};
 
@@ -27,7 +27,7 @@ use crate::outbound::Trust;
 use crate::platform::local::{self, Detached, Listener, Stream};
 use crate::platform::try_lock_exclusive;
 use crate::random::random_hex;
-use crate::reporting::software;
+use crate::reporting::Introduction;
 use crate::state_lock::StateLock;
 use crate::status::status;
 
@@ -208,7 +208,7 @@ fn remove_unheld_lock(path: &Path) -> std::io::Result<()> {
 /// Tells the control plane the teardown it asked for is done, until it answers or knows this agent no more;
 /// a control plane that refuses the report for good is not told. A machine that never enrolled has nobody to
 /// tell.
-async fn tell(identity: &Identity, config: &Config, certificates: Option<PathBuf>, facts: Facts, teardown: Teardown) {
+async fn tell(identity: &Identity, config: &Config, certificates: Option<PathBuf>, introduction: Introduction, teardown: Teardown) {
     let Some(enrolled) = &identity.enrolled else { return };
     let trust = match &enrolled.certificates {
         Some(pem) => Trust::Pinned(pem.clone()),
@@ -228,8 +228,8 @@ async fn tell(identity: &Identity, config: &Config, certificates: Option<PathBuf
             at: this_instant(),
             revision: None,
             complete_since: None,
-            agent: software(),
-            facts: crate::reporting::without_gated_facts(&facts),
+            agent: introduction.agent.clone(),
+            facts: introduction.facts.clone(),
             update: None,
             teardown: Some(teardown.clone()),
             environments: Vec::new(),
@@ -316,14 +316,14 @@ pub async fn finish(
     // Nothing begun is nothing to do: the process ends, and whatever starts it again runs the agent.
     let Some(begun) = begun(&*kept).await.map_err(unread)? else { return Ok(Ended::Leaves) };
     tracing::info!(purge = begun.purge, "removing everything this agent put on the machine");
-    let facts = driver.facts();
+    let introduction = Introduction::of(&*driver);
     let done = carry_out(
         state,
         &*kept,
         begun,
         lock,
         async |purge| driver.teardown(purge).await,
-        async |teardown| tell(&identity, &config, certificates, facts, teardown).await,
+        async |teardown| tell(&identity, &config, certificates, introduction, teardown).await,
     )
     .await;
     let leaves = begun.ends_agent && config.control_plane.is_none();

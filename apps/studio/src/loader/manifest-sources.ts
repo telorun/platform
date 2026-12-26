@@ -15,7 +15,7 @@ export function createManifestSources(settings: AppSettings): ManifestSource[] {
   const endpoint = settings.manifestCacheUrl?.trim();
   const checkout = checkoutFiles();
   return [
-    ...(endpoint ? [new ManifestCacheSource(endpoint)] : []),
+    ...(endpoint ? [new ManifestCacheSource([endpoint])] : []),
     ...(checkout ? [new CheckoutSource(checkout)] : []),
   ];
 }

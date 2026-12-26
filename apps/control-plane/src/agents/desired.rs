@@ -6,8 +6,8 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use telo_agent_protocol::bounds::{DESIRED_BYTES, DESIRED_HOLD, DESIRED_ITEMS};
 use telo_agent_protocol::{
-    AgentRelease, Protocol, UpdatePolicy, CONTROL_PLANE_HOSTS_FEATURE, DESKTOP_HOST_FEATURE, DIAGNOSTIC_LOCATIONS_FEATURE, EDGE_INTERMEDIATE_FEATURE, GENERATION, PUBLIC_LISTENER_FEATURE, SESSIONS_FEATURE,
-    SHARES_FEATURE,
+    AgentRelease, Protocol, UpdatePolicy, CONTROL_PLANE_HOSTS_FEATURE, DESKTOP_HOST_FEATURE, DIAGNOSTIC_LOCATIONS_FEATURE, EDGE_INTERMEDIATE_FEATURE, GENERATION, PUBLIC_LISTENER_FEATURE, SCALE_TO_ZERO_FEATURE,
+    SESSIONS_FEATURE, SHARES_FEATURE,
 };
 use telorun_deploy_protocol::shapes::TargetUpdate;
 use telorun_http_transport::http::header::CONTENT_TYPE;
@@ -143,6 +143,7 @@ pub struct Spoken {
     pub public_listener: bool,
     pub diagnostic_locations: bool,
     pub control_plane_hosts: bool,
+    pub scale_to_zero: bool,
 }
 
 impl Spoken {
@@ -159,6 +160,7 @@ impl Spoken {
             public_listener: speaks(PUBLIC_LISTENER_FEATURE),
             diagnostic_locations: speaks(DIAGNOSTIC_LOCATIONS_FEATURE),
             control_plane_hosts: speaks(CONTROL_PLANE_HOSTS_FEATURE),
+            scale_to_zero: speaks(SCALE_TO_ZERO_FEATURE),
         }
     }
 
@@ -193,6 +195,9 @@ pub fn features_answered(spoken: Spoken) -> Vec<&'static str> {
     }
     if spoken.control_plane_hosts {
         features.push(CONTROL_PLANE_HOSTS_FEATURE);
+    }
+    if spoken.scale_to_zero {
+        features.push(SCALE_TO_ZERO_FEATURE);
     }
     features
 }

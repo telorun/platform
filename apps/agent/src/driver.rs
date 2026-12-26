@@ -51,6 +51,8 @@ pub struct Replaced {
     /// What it has, whatever the machine has.
     pub memory_mib: Option<u64>,
     pub healthy_for: Option<std::time::Duration>,
+    /// How long an environment that scales to zero goes unused, and how often that is looked at.
+    pub scale_to_zero: Option<crate::scale_to_zero::Timing>,
     /// What is run as the relay, for a test whose own program is another.
     pub relay: Option<PathBuf>,
     /// What runs a session's front, for a test whose own program is another.
@@ -135,6 +137,9 @@ pub struct EnvironmentView {
     pub serving: Option<Serving>,
     pub health: EnvironmentHealth,
     pub replicas: ObservedReplicas,
+    /// Whether its instances are stopped for want of connections, until one is ready again; `None` where the
+    /// driver scales nothing to zero.
+    pub scaled_to_zero: Option<bool>,
     pub scaling: Option<Outcome>,
     pub instances: Vec<Instance>,
     pub routes: Vec<ObservedRoute>,
@@ -148,6 +153,7 @@ impl Default for EnvironmentView {
             serving: None,
             health: EnvironmentHealth::Unknown,
             replicas: ObservedReplicas { wanted: 0, ready: 0 },
+            scaled_to_zero: None,
             scaling: None,
             instances: Vec::new(),
             routes: Vec::new(),
@@ -300,6 +306,12 @@ pub trait Driver {
 
     /// Removes everything it ever made on the machine; volumes only with `purge`.
     fn teardown(&self, purge: bool) -> Work<'_, Result<(), Refusal>>;
+
+    /// Whether it stops environments for want of connections and starts them by the next one. Where it does not,
+    /// the agent neither lists the feature nor runs with a limit that requires it.
+    fn scales_to_zero(&self) -> bool {
+        false
+    }
 
     /// The features the control plane's last answer holds.
     fn features(&self, features: &[String]) {

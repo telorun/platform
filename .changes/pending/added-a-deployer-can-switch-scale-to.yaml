@@ -1,0 +1,4 @@
+units:
+  apps/studio: Added
+body: A deployer can switch Scale to zero on an environment in the Deployments tab, and
+  see Scaled to zero in place of the ready count and why a start failed.

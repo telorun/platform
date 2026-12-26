@@ -12,7 +12,7 @@
 {{- if or (has .Release.Namespace (list (printf "%s-state" $prefix) (printf "%s-closures" $prefix) (printf "%s-edge" $prefix) (printf "%s-check-a" $prefix) (printf "%s-check-b" $prefix) (printf "%s-check-c" $prefix))) (hasPrefix (printf "%s-app-" $prefix) .Release.Namespace) (hasPrefix (printf "%s-session-" $prefix) .Release.Namespace) }}
 {{- fail (printf "the release namespace %q is a name the agent makes namespaces under (prefix %q): install into another namespace, or set namespacePrefix." .Release.Namespace $prefix) }}
 {{- end }}
-{{- $gatewayLayer := or (eq .Values.routing.mode "gateway") (and .Values.gateway.name (eq .Values.routing.mode "auto")) }}
+{{- $gatewayLayer := include "telo-agent.gatewayLayer" . }}
 {{- if and (eq .Values.routing.mode "gateway") (not .Values.gateway.name) }}
 {{- fail "routing.mode gateway needs gateway.name: the Gateway routes attach to." }}
 {{- end }}

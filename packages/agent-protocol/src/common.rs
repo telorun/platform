@@ -214,6 +214,7 @@ words! {
         Addresses = "addresses",
         Resume = "resume",
         Drain = "drain",
+        Claims = "claims",
         _ => Other
     }
 }

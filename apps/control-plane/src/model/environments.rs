@@ -16,6 +16,7 @@ use super::deployments::finish_unfinished;
 use super::desired_items::{drop_item, put_item, Item, ItemKind};
 use super::placements::{defaults_of, limits_of, placement_of, storage_of, DRAIN_SECONDS, START_SECONDS, STOP_SECONDS};
 use super::publication::publish_environment;
+use super::scale_to_zero::{limit_of as limit_of_scale, served, wakeable_of};
 use super::retention::{contents_of, drop_contents};
 use super::rows::{AppRow, EnvironmentRow, StageRow, TargetRow};
 use super::slugs::{label_of, label_random};
@@ -90,6 +91,10 @@ pub async fn insert_environment(
         ready_replicas: None,
         scale_status: EnvironmentScaleStatus::Applied.as_str().to_owned(),
         scale_error_code: None,
+        scale_error_message: None,
+        scale_error_detail: None,
+        scale_to_zero: false,
+        scaled_to_zero: false,
         awaiting_adoption: false,
         adoption_refusal_json: None,
         moved_named_target_id: None,
@@ -243,7 +248,7 @@ pub async fn restore_environment(tx: &Tx<'_>, keys: &DataKeys, row: &Environment
     }
     tx.run(
         "UPDATE environments SET deleted_at = NULL, deleted_with_app = 0, restorable_until = NULL, suspended = 1, \
-         suspended_reason = 'restored', version = version + 1, updated_at = ? WHERE id = ?",
+         suspended_reason = 'restored', scaled_to_zero = 0, version = version + 1, updated_at = ? WHERE id = ?",
         values![tx.now, &row.id],
     )
     .await?;
@@ -276,10 +281,12 @@ pub async fn environment_views(tx: &Tx<'_>, rows: &[EnvironmentRow]) -> Result<V
     let mut changes = configuration_changes(tx, rows).await?;
     let urls = main_urls(tx, rows).await?;
     let connected = connected_targets(tx, rows.iter().map(|row| &row.target_id)).await?;
+    let mut wakeable = wakeable_of(tx, rows).await?;
     let mut views = Vec::with_capacity(rows.len());
     for row in rows {
         let target = targets.get(&row.target_id);
         let target = target.ok_or_else(|| Failure::internal("an environment's target is not there"))?;
+        let served = served(row, &limit_of_scale(target), wakeable.remove(&row.id));
         views.push(Environment {
             id: row.id.clone(),
             project_id: row.project_id.clone(),
@@ -289,6 +296,7 @@ pub async fn environment_views(tx: &Tx<'_>, rows: &[EnvironmentRow]) -> Result<V
             placement: placement_of(target),
             limits: limits_of(target)?,
             storage: storage_of(target)?,
+            need_offerings: Vec::new(),
             label: Some(row.label.clone()),
             url: urls.get(&row.id).cloned(),
             replicas: row.replicas,
@@ -308,8 +316,12 @@ pub async fn environment_views(tx: &Tx<'_>, rows: &[EnvironmentRow]) -> Result<V
                 false => EnvironmentHealth::Unknown,
             },
             health_checked_at: instant_or_null(row.health_checked_at),
-            scale_status: EnvironmentScaleStatus::from(row.scale_status.as_str()),
-            scale_error_code: row.scale_error_code.clone(),
+            scale_to_zero: served.scale_to_zero,
+            scaled_to_zero: served.scaled_to_zero,
+            scale_status: served.status,
+            scale_error_code: served.code,
+            scale_error_message: served.message,
+            scale_error_detail: served.detail,
             current_deployment_id: row.current_deployment_id.clone(),
             latest_deployment_id: row.latest_deployment_id.clone(),
             configuration_changed: changes.remove(&row.id),

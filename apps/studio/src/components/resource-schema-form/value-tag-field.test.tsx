@@ -79,6 +79,22 @@ describe("ValueTagField", () => {
     expect(screen.getByText(/module/i)).toBeDefined();
   });
 
+  it("describes a native-path as the name of a native entry, and refuses a path outside the grammar", () => {
+    render(
+      <ValueTagField
+        options={offeredValueTags({ type: "string" }, null)}
+        evalMode={null}
+        value={makeTaggedSentinel("native-path", "/abs/lib")}
+        onValueChange={vi.fn()}
+        onBlur={() => {}}
+      >
+        <input data-testid="plain" />
+      </ValueTagField>,
+    );
+    expect(screen.getByDisplayValue("/abs/lib")).toBeDefined();
+    expect(screen.getByText(/location of its own/)).toBeDefined();
+  });
+
   it("re-selects the tag the manifest actually carries", () => {
     // An edit from Source view, the agent or an undo is authoritative; the
     // picker follows it rather than holding the selection it was left on.

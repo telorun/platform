@@ -16,10 +16,11 @@ use telo_agent_protocol::{
     seal_held_inputs, AgentSoftware, ApplicationContract, CheckRequest, Deployment, Diagnostic, Desired, DesiredEnvironment,
     DesiredKind, EnvironmentState, HeldDeployment, HeldEnvironment, HeldFor, Inputs, Observed, ObservedCheck,
     ObservedEnvironment, ObservedForward, ObservedResponse, ObservedSession, ObservedVolume, PresentEnvironment,
-    Relation, SealedFor, SealingKey, SessionState, VolumeState, CONTROL_PLANE_HOSTS_FEATURE, DIAGNOSTIC_LOCATIONS_FEATURE, EDGE_INTERMEDIATE_FEATURE, GENERATION, PUBLIC_LISTENER_FEATURE, SESSIONS_FEATURE,
-    SHARES_FEATURE, SOURCES_FEATURE,
+    MachineLimits, Relation, SealedFor, SealingKey, SessionState, VolumeState, CONTROL_PLANE_HOSTS_FEATURE, DIAGNOSTIC_LOCATIONS_FEATURE, EDGE_INTERMEDIATE_FEATURE, GENERATION, PUBLIC_LISTENER_FEATURE, SESSIONS_FEATURE,
+    SCALE_TO_ZERO_FEATURE, SHARES_FEATURE, SOURCES_FEATURE,
 };
 use telo_agent_protocol::bounds::SESSION_EVENTS;
+use tokio::sync::Notify;
 use tokio::task::spawn_local;
 use tokio::time::{sleep, timeout, Instant};
 
@@ -33,8 +34,9 @@ use crate::preparations::Preparations;
 use crate::update::Updates;
 use crate::version;
 
-pub fn software() -> AgentSoftware {
-    let features = [
+/// This program, and what it can do with `driver`: one that scales no environment to zero says nothing of it.
+pub fn software(driver: &dyn Driver) -> AgentSoftware {
+    let mut features = [
         SESSIONS_FEATURE,
         SHARES_FEATURE,
         SOURCES_FEATURE,
@@ -45,18 +47,41 @@ pub fn software() -> AgentSoftware {
     ]
         .map(str::to_owned)
         .to_vec();
+    features.extend(driver.scales_to_zero().then(|| SCALE_TO_ZERO_FEATURE.to_owned()));
     AgentSoftware { version: version().to_owned(), generation: GENERATION, features }
 }
 
 /// Facts as they are sent before an answer of the control plane said its features: without those any feature
 /// gates.
-pub fn without_gated_facts(facts: &telo_agent_protocol::Facts) -> telo_agent_protocol::Facts {
+fn without_gated_facts(facts: telo_agent_protocol::Facts) -> telo_agent_protocol::Facts {
     telo_agent_protocol::Facts {
         isolated: None,
         sessions: None,
         edge_intermediate_csr: None,
         public_listener: None,
-        ..facts.clone()
+        limits: without_scale_to_zero(facts.limits),
+        ..facts
+    }
+}
+
+/// The machine's limits but that it requires scale to zero; none where it limits nothing else.
+fn without_scale_to_zero(limits: Option<MachineLimits>) -> Option<MachineLimits> {
+    let others = MachineLimits { scale_to_zero: None, ..limits? };
+    let MachineLimits { memory_mib, instance, preparation, grants, scale_to_zero: _ } = &others;
+    let any = memory_mib.is_some() || instance.is_some() || preparation.is_some() || grants.is_some();
+    any.then_some(others)
+}
+
+/// What an agent says of itself where no answer said yet what the control plane speaks: as it enrolls, and once it
+/// tore down everything it made.
+pub struct Introduction {
+    pub agent: AgentSoftware,
+    pub facts: telo_agent_protocol::Facts,
+}
+
+impl Introduction {
+    pub fn of(driver: &dyn Driver) -> Self {
+        Self { agent: software(driver), facts: without_gated_facts(driver.facts()) }
     }
 }
 
@@ -95,12 +120,18 @@ pub struct Reporting {
     pass_since: Cell<Option<u64>>,
     complete_since: Cell<Option<u64>>,
     /// Whether the control plane's features, as its last answer of either kind says, hold `sessions`, `shares`,
-    /// `edgeIntermediate`, `publicListener` and `diagnosticLocations`.
+    /// `edgeIntermediate`, `publicListener`, `diagnosticLocations` and `scaleToZero`.
     sessions_spoken: Cell<bool>,
     shares_spoken: Cell<bool>,
     intermediate_spoken: Cell<bool>,
     listener_spoken: Cell<bool>,
     locations_spoken: Cell<bool>,
+    scale_to_zero_spoken: Cell<bool>,
+    /// Whether an answer said the features at all, and who waits for that.
+    heard: Cell<bool>,
+    hears: Notify,
+    /// What the facts say is another by an answer's features, which no item tells: a report is due.
+    facts_wait: Cell<bool>,
 }
 
 const CURSOR_BYTES: u64 = 1024;
@@ -137,6 +168,18 @@ impl Reporting {
             intermediate_spoken: Cell::new(false),
             listener_spoken: Cell::new(false),
             locations_spoken: Cell::new(false),
+            scale_to_zero_spoken: Cell::new(false),
+            heard: Cell::new(false),
+            hears: Notify::new(),
+            facts_wait: Cell::new(false),
+        }
+    }
+
+    /// Resolves once an answer said what the control plane speaks. A report from before is without all that is
+    /// said only to one that speaks it.
+    pub async fn heard(&self) {
+        while !self.heard.get() {
+            self.hears.notified().await;
         }
     }
 
@@ -196,7 +239,7 @@ impl Reporting {
             at: this_instant(),
             revision: self.revision.borrow().clone(),
             complete_since: None,
-            agent: software(),
+            agent: software(&*self.driver),
             facts: self.facts(),
             update: self.updates.observed(),
             teardown: None,
@@ -329,7 +372,7 @@ impl Reporting {
     ) -> Result<(), LedgerError> {
         let mut sent: Option<Instant> = None;
         loop {
-            let due = sent.is_none_or(|at| at.elapsed() >= REPORT_INTERVAL);
+            let due = self.facts_wait.get() || sent.is_none_or(|at| at.elapsed() >= REPORT_INTERVAL);
             // Sent again it is another report: whatever it says is as it is then.
             let Some(next) = self.next(due).await? else {
                 let left = sent.map_or(Duration::ZERO, |at| REPORT_INTERVAL.saturating_sub(at.elapsed()));
@@ -339,10 +382,15 @@ impl Reporting {
                 continue;
             };
             let waiting = next.waiting;
-            let Some(answer) = send(&next.observed).await else { continue };
+            self.facts_wait.set(false);
+            let Some(answer) = send(&next.observed).await else {
+                // Unsaid, whatever of the facts was due is due still.
+                self.facts_wait.set(true);
+                continue;
+            };
             sent = Some(Instant::now());
             self.answered(next, &answer);
-            if waiting || self.pass_since.get().is_some() {
+            if waiting || self.pass_since.get().is_some() || self.facts_wait.get() {
                 continue;
             }
             // A change is a report; nothing for a while is one, too.
@@ -376,6 +424,7 @@ impl Reporting {
             serving: view.serving,
             health: view.health,
             replicas: view.replicas,
+            scaled_to_zero: view.scaled_to_zero.filter(|_| self.scale_to_zero_spoken.get()),
             scaling: view.scaling,
             instances: view.instances,
             routes: view.routes,
@@ -391,6 +440,14 @@ impl Reporting {
         self.intermediate_spoken.set(speaks(EDGE_INTERMEDIATE_FEATURE));
         self.listener_spoken.set(speaks(PUBLIC_LISTENER_FEATURE));
         self.locations_spoken.set(speaks(DIAGNOSTIC_LOCATIONS_FEATURE));
+        let scales = speaks(SCALE_TO_ZERO_FEATURE) && self.driver.scales_to_zero();
+        if self.scale_to_zero_spoken.replace(scales) != scales {
+            // The machine's limit is served as soon as it may be said, not with whatever changes next.
+            self.facts_wait.set(true);
+            self.context.changed.notify_one();
+        }
+        self.heard.set(true);
+        self.hears.notify_waiters();
     }
 
     /// The driver's facts; those a feature gates only to a control plane that speaks it.
@@ -405,6 +462,9 @@ impl Reporting {
         }
         if !self.listener_spoken.get() {
             said.public_listener = None;
+        }
+        if !self.scale_to_zero_spoken.get() {
+            said.limits = without_scale_to_zero(said.limits);
         }
         said
     }
@@ -514,6 +574,8 @@ impl Reporting {
             deployment,
             replicas: environment.replicas,
             suspended: environment.suspended,
+            // What it was asked, false where the item named nothing: an absent word is for a control plane not spoken to.
+            scale_to_zero: self.scale_to_zero_spoken.get().then(|| environment.scale_to_zero == Some(true)),
             volume_ids: mounts.map(|mount| mount.volume_id.clone()).collect(),
         }))
     }
@@ -569,7 +631,7 @@ mod tests {
 
     #[test]
     fn the_agent_announces_that_it_builds_sources() {
-        assert!(super::software().features.iter().any(|feature| feature == "sources"));
+        assert!(super::software(&Stub::default()).features.iter().any(|feature| feature == "sources"));
     }
 
     use serde_json::json;
@@ -579,7 +641,7 @@ mod tests {
         PresentVolume, Protocol, Redactor, SealingKeyPair, TargetSettings, VolumeAccess,
     };
     use telorun_http_transport::{EgressPolicy, HttpClient};
-    use tokio::sync::{mpsc, Notify};
+    use tokio::sync::mpsc;
     use tokio::time::{sleep, timeout, Instant};
 
     use super::*;
@@ -602,6 +664,8 @@ mod tests {
         RefCell<BTreeMap<String, crate::driver::SessionView>>,
         RefCell<Vec<(String, String, u64)>>,
         RefCell<BTreeMap<String, telo_agent_protocol::ObservedShare>>,
+        /// It scales environments to zero, on a machine that requires it.
+        Cell<bool>,
     );
 
     impl Driver for Stub {
@@ -624,7 +688,13 @@ mod tests {
                 },
                 allocated: Allocated { cpu_millicores: 0, memory_mib: 0, instances: 0 },
                 disk: None,
-                limits: None,
+                limits: self.4.get().then_some(MachineLimits {
+                    memory_mib: None,
+                    instance: None,
+                    preparation: None,
+                    grants: None,
+                    scale_to_zero: Some(telo_agent_protocol::ScaleToZeroLimit::Required),
+                }),
                 routing_addresses: None,
                 edge: None,
                 ca_sha256: None,
@@ -653,6 +723,10 @@ mod tests {
 
         fn share(&self, id: &str) -> Option<telo_agent_protocol::ObservedShare> {
             self.3.borrow().get(id).cloned()
+        }
+
+        fn scales_to_zero(&self) -> bool {
+            self.4.get()
         }
 
         fn check(&self) -> Work<'_, Vec<CheckResult>> {
@@ -709,6 +783,7 @@ mod tests {
             retained: Vec::new(),
             replicas: 1,
             suspended: false,
+            scale_to_zero: None,
             routes: Vec::new(),
             hold_seconds: 30,
         };
@@ -1049,6 +1124,56 @@ mod tests {
         assert_eq!(said.observed.shares, Some(vec![observed(2)]));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn scale_to_zero_is_said_only_to_a_control_plane_that_speaks_it_and_to_that_at_once() {
+        // What it was asked is said as it is, and false where the item named nothing.
+        for (asked, held) in [(Some(true), Some(true)), (None, Some(false))] {
+            let bench = Bench::new(0).await;
+            let lists = |agent: &AgentSoftware| agent.features.iter().any(|feature| feature == SCALE_TO_ZERO_FEATURE);
+            assert!(!lists(&software(&*bench.driver)), "a driver that does not says nothing of it");
+            bench.driver.4.set(true);
+            // An environment that sleeps, of which the control plane no longer knows.
+            let mut desired = listing(0, "2", false);
+            let Some(DesiredEnvironment::Present(item)) = desired.deployments.first_mut() else { unreachable!() };
+            (item.scale_to_zero, item.generation) = (asked, 2);
+            bench.context.holdings.take(&desired).await.unwrap();
+            desired.deployments.clear();
+            bench.context.holdings.take(&desired).await.unwrap();
+            let view = EnvironmentView { scaled_to_zero: Some(true), ..EnvironmentView::default() };
+            bench.driver.0.borrow_mut().insert(ENVIRONMENT.into(), view);
+            let introduced = Introduction::of(&*bench.driver);
+            assert!(lists(&introduced.agent) && introduced.facts.limits.is_none());
+
+            let reporting = bench.start().await;
+            let (began, sent) = (Instant::now(), RefCell::new(Vec::new()));
+            let send = async |observed: &Observed| {
+                let limit = observed.facts.limits.as_ref().and_then(|limits| limits.scale_to_zero.clone());
+                let of = observed.environments.first();
+                let said = of.map(|of| (of.scaled_to_zero, of.held.as_ref().and_then(|held| held.scale_to_zero)));
+                assert!(lists(&observed.agent));
+                let features = if sent.borrow().is_empty() { Vec::new() } else { vec![SCALE_TO_ZERO_FEATURE.to_owned()] };
+                sent.borrow_mut().push((began.elapsed(), limit, said));
+                Some(ObservedResponse { features, ..answer(false) })
+            };
+            let speaking = async {
+                sleep(Duration::from_secs(5)).await;
+                desired.features = vec![SCALE_TO_ZERO_FEATURE.into()];
+                reporting.take(&desired).await;
+                // Whoever waits for what the control plane speaks waits no more.
+                reporting.heard().await;
+                std::future::pending::<()>().await
+            };
+            let run = async { reporting.run(send).await.unwrap() };
+            assert!(timeout(Duration::from_secs(6), async { tokio::join!(run, speaking) }).await.is_err());
+            let required = Some(telo_agent_protocol::ScaleToZeroLimit::Required);
+            let at = |millis: u64| Duration::from_millis(millis);
+            assert_eq!(
+                sent.into_inner(),
+                [(at(0), None, Some((None, None))), (at(5200), required, Some((Some(true), held)))]
+            );
+        }
+    }
+
     #[tokio::test]
     async fn the_edge_s_request_is_said_only_to_a_control_plane_that_signs_intermediates() {
         let bench = Bench::new(0).await;
@@ -1057,7 +1182,7 @@ mod tests {
         let reporting = bench.start().await;
         let said = |next: Option<Next>| next.unwrap().observed.facts.edge_intermediate_csr;
         assert_eq!(said(reporting.next(true).await.unwrap()), None);
-        assert_eq!(without_gated_facts(&bench.driver.facts()).edge_intermediate_csr, None);
+        assert_eq!(Introduction::of(&*bench.driver).facts.edge_intermediate_csr, None);
         desired.features = vec![EDGE_INTERMEDIATE_FEATURE.into()];
         reporting.take(&desired).await;
         assert_eq!(said(reporting.next(true).await.unwrap()).as_deref(), Some(REQUEST));
@@ -1071,7 +1196,7 @@ mod tests {
         let reporting = bench.start().await;
         let said = |next: Option<Next>| next.unwrap().observed.facts.public_listener.map(|listener| listener.port);
         assert_eq!(said(reporting.next(true).await.unwrap()), None);
-        assert_eq!(without_gated_facts(&bench.driver.facts()).public_listener, None);
+        assert_eq!(Introduction::of(&*bench.driver).facts.public_listener, None);
         desired.features = vec![PUBLIC_LISTENER_FEATURE.into()];
         reporting.take(&desired).await;
         assert_eq!(said(reporting.next(true).await.unwrap()), Some(7700));

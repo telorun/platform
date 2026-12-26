@@ -24,6 +24,7 @@ pub const ADVERTISED: &[Feature] = &[
     Feature::Restart,
     Feature::Suspend,
     Feature::Scale,
+    Feature::ScaleToZero,
     Feature::Resources,
     Feature::Restore,
     Feature::Purge,

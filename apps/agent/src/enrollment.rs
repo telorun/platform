@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use aws_lc_rs::digest::{digest, SHA256};
-use telo_agent_protocol::{EnrollRequest, Facts, SealingKeyPair};
+use telo_agent_protocol::{EnrollRequest, SealingKeyPair};
 use telorun_application_archive::to_hex;
 use telorun_deploy_protocol::{decode_token, TokenContent, TokenKind};
 use tokio::time::sleep;
@@ -16,7 +16,7 @@ use crate::error::Refusal;
 use crate::files::read_bounded;
 use crate::identity::{Enrolled, Enrolling, Identity};
 use crate::outbound::Trust;
-use crate::reporting::software;
+use crate::reporting::Introduction;
 use crate::unverified_fetch::pinned_certificate;
 
 pub const TOKEN_VARIABLE: &str = "TELO_AGENT_TOKEN";
@@ -76,7 +76,7 @@ pub async fn enrolled(
     tokens: &TokenSource,
     config: &Config,
     certificates: Option<&Path>,
-    facts: Facts,
+    introduction: Introduction,
     driver: &str,
 ) -> Result<Enrolled, Refusal> {
     let mut backoff = Backoff::default();
@@ -87,7 +87,7 @@ pub async fn enrolled(
             |token: &str| identity.enrolled.as_ref().is_some_and(|enrolled| enrolled.token == fingerprint(token));
         let failure = match token.filter(|token| !known(token)) {
             None => None,
-            Some(token) => match attempt(state, identity, &token, config, certificates, &facts, driver).await {
+            Some(token) => match attempt(state, identity, &token, config, certificates, &introduction, driver).await {
                 Ok(enrolled) => return Ok(enrolled),
                 Err(Attempt::Refusal(refusal)) => return Err(refusal),
                 Err(Attempt::NotTaken(why)) => Some((why, None)),
@@ -150,7 +150,7 @@ async fn attempt(
     token: &str,
     config: &Config,
     certificates: Option<&Path>,
-    facts: &Facts,
+    introduction: &Introduction,
     driver: &str,
 ) -> Result<Enrolled, Attempt> {
     let content = decode_token(token).map_err(|error| Attempt::NotTaken(error.to_string()))?;
@@ -177,9 +177,9 @@ async fn attempt(
     };
     let http = connector(local, &trust).map_err(failed)?;
     let request = EnrollRequest {
-        agent: software(),
+        agent: introduction.agent.clone(),
         sealing_key: keys.sealing_key(),
-        facts: crate::reporting::without_gated_facts(facts),
+        facts: introduction.facts.clone(),
         previous_agent_id: identity.enrolled.as_ref().map(|enrolled| enrolled.agent_id.clone()),
     };
     let answer = enroll(&http, &address, token, &request).await.map_err(failed)?;

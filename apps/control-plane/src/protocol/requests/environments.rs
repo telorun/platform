@@ -2,8 +2,8 @@
 
 use serde_json::{json, Value as Json};
 use telorun_deploy_protocol::shapes::{
-    CreateEnvironment, DeploymentStatus, Environment, EnvironmentPage, EnvironmentScaleStatus, Range, Scale, Trigger,
-    UpdateEnvironment,
+    CreateEnvironment, DeploymentStatus, Environment, EnvironmentPage, EnvironmentScaleStatus, LimitsScaleToZero, Range,
+    Scale, Trigger, UpdateEnvironment,
 };
 use telorun_deploy_protocol::{OutcomeCode, ProblemCode};
 
@@ -18,6 +18,7 @@ use crate::model::environments::{
 use crate::model::placements::{facts_of, limits_of, takes, target_by_id, unusable, MAX_TIMEOUT_SECONDS};
 use crate::model::publication::{publish_environment, target_of};
 use crate::model::rows::{DeploymentRow, EnvironmentRow};
+use crate::model::scale_to_zero::{current_wakeable, in_force, limit_of as limit_of_scale};
 use crate::model::values::erased_names;
 use crate::protocol::handlers::{Answer, Call};
 use super::operations::whole;
@@ -56,13 +57,15 @@ async fn change(
     let content = |row: &EnvironmentRow| {
         let EnvironmentRow { replicas, cpu_millicores, memory_mib, start_seconds, .. } = row;
         let size = (*replicas, *cpu_millicores, *memory_mib);
-        (size, (*start_seconds, row.drain_seconds, row.stop_seconds), (row.suspended, row.suspended_reason.clone()))
+        let scale = (row.scale_to_zero, row.scale_status.clone());
+        (size, (*start_seconds, row.drain_seconds, row.stop_seconds), (row.suspended, row.suspended_reason.clone()), scale)
     };
     if content(next) != content(before) {
         tx.run(
             "UPDATE environments SET replicas = ?, cpu_millicores = ?, memory_mib = ?, start_seconds = ?, \
              drain_seconds = ?, stop_seconds = ?, suspended = ?, suspended_reason = ?, scale_status = ?, \
-             scale_error_code = ?, version = version + 1, updated_at = ? WHERE id = ?",
+             scale_error_code = ?, scale_error_message = ?, scale_error_detail = ?, scale_to_zero = ?, \
+             scaled_to_zero = ?, version = version + 1, updated_at = ? WHERE id = ?",
             values![
                 next.replicas,
                 next.cpu_millicores,
@@ -74,6 +77,10 @@ async fn change(
                 &next.suspended_reason,
                 &next.scale_status,
                 &next.scale_error_code,
+                &next.scale_error_message,
+                &next.scale_error_detail,
+                next.scale_to_zero,
+                next.scaled_to_zero,
                 tx.now,
                 &next.id,
             ],
@@ -164,29 +171,58 @@ pub async fn update(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
 
 pub async fn scale(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
     let environment = call.scope.environment()?;
-    let Scale { replicas } = call.body()?;
-    let target = target_of(tx, environment).await?;
-    within(&limits_of(&target)?.instances, "/body/replicas", Some(replicas))?;
-    let single =
-        "SELECT 1 AS found FROM volumes WHERE environment_id = ? AND need IS NOT NULL AND access = 'single-writer'";
-    if replicas > 1 && tx.exists(single, values![&environment.id]).await? {
-        let refusal = Refusal::outcome(OutcomeCode::StorageSingleWriter);
-        return Err(refusal.detail("A durable directory of the app may be used by one instance at a time.").into());
+    let Scale { replicas, scale_to_zero } = call.body()?;
+    if replicas.is_none() && scale_to_zero.is_none() {
+        return Err(Refusal::malformed("/body", "names neither replicas nor scaleToZero").into());
     }
-    if let Some(facts) = facts_of(&target)? {
-        if environment.memory_mib.saturating_mul(replicas) > facts.capacity.memory_mib {
-            let refusal = Refusal::outcome(OutcomeCode::CapacityExceeded);
-            return Err(refusal.detail("The instances asked for would not fit where the environment runs.").into());
+    let target = target_of(tx, environment).await?;
+    let limit = limit_of_scale(&target);
+    if let Some(asked) = scale_to_zero {
+        let why = match (&asked, &limit) {
+            (false, LimitsScaleToZero::Required) => Some("this placement scales every environment to zero"),
+            (true, LimitsScaleToZero::Unavailable) => Some("this placement cannot scale an environment to zero"),
+            _ => None,
+        };
+        if let Some(why) = why {
+            return Err(Refusal::unprocessable("/body/scaleToZero", why).into());
+        }
+        // Turning it on over a version nothing can start is refused; where it is in force already the value is stored.
+        if asked && !in_force(&limit, environment.scale_to_zero) && current_wakeable(tx, environment).await? == Some(false) {
+            let detail = "The current version declares no TCP port open to the network.";
+            return Err(Refusal::outcome(OutcomeCode::VersionNotWakeable).detail(detail).into());
+        }
+    }
+    if let Some(replicas) = replicas {
+        within(&limits_of(&target)?.instances, "/body/replicas", Some(replicas))?;
+        let single = "SELECT 1 AS found FROM volumes WHERE environment_id = ? AND need IS NOT NULL AND access = \
+                      'single-writer'";
+        if replicas > 1 && tx.exists(single, values![&environment.id]).await? {
+            let refusal = Refusal::outcome(OutcomeCode::StorageSingleWriter);
+            return Err(refusal.detail("A durable directory of the app may be used by one instance at a time.").into());
+        }
+        if let Some(facts) = facts_of(&target)? {
+            if environment.memory_mib.saturating_mul(replicas) > facts.capacity.memory_mib {
+                let refusal = Refusal::outcome(OutcomeCode::CapacityExceeded);
+                return Err(refusal.detail("The instances asked for would not fit where the environment runs.").into());
+            }
         }
     }
     let mut next = environment.clone();
-    next.replicas = replicas;
-    if environment.current_deployment_id.is_some() && !environment.suspended && replicas != environment.replicas {
-        // What runs has another count until its agent reports this one.
+    next.replicas = replicas.unwrap_or(environment.replicas);
+    next.scale_to_zero = scale_to_zero.unwrap_or(environment.scale_to_zero);
+    let running = environment.current_deployment_id.is_some() && !environment.suspended;
+    let asleep = running && environment.scaled_to_zero && in_force(&limit, environment.scale_to_zero);
+    let asleep_after = asleep && in_force(&limit, next.scale_to_zero);
+    // A count changed while asleep wakes nothing; what runs has another count until its agent reports this one.
+    let recounted = running && next.replicas != environment.replicas && !asleep_after;
+    if recounted || (asleep && !asleep_after) {
         next.scale_status = EnvironmentScaleStatus::Pending.as_str().to_owned();
         next.scale_error_code = None;
+        next.scale_error_message = None;
+        next.scale_error_detail = None;
     }
-    change(tx, call, &next, "environment.scaled", json!({ "replicas": replicas })).await
+    let metadata = json!({ "replicas": replicas, "scaleToZero": scale_to_zero });
+    change(tx, call, &next, "environment.scaled", metadata).await
 }
 
 pub async fn suspend(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
@@ -194,6 +230,8 @@ pub async fn suspend(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
     finish_queued(tx, &environment.id, DeploymentStatus::Canceled, "The environment was suspended.").await?;
     let mut next = environment.clone();
     next.suspended = true;
+    // Nothing runs, asleep or not.
+    next.scaled_to_zero = false;
     // One a user closed becomes a suspension of its own asking; one suspended by a restore stays so.
     if !environment.suspended || closed_by_user(environment) {
         next.suspended_reason = Some(SUSPENDED_REQUESTED.to_owned());

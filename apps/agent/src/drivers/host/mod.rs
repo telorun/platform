@@ -203,6 +203,7 @@ pub async fn open(surroundings: Surroundings, seams: HostSeams) -> Result<Opened
         filter: Rc::new(Unfiltered),
         memory_mib: replaced.memory_mib,
         healthy_for: replaced.healthy_for.unwrap_or(crate::bounds::HEALTHY_FOR),
+        scale_to_zero: replaced.scale_to_zero.unwrap_or_default(),
         copy_limits: Default::default(),
         supervisor: replaced.supervisor.clone(),
         router: Some(crate::machine::RouterParts {

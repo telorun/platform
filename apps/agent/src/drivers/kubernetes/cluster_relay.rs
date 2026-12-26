@@ -290,9 +290,10 @@ pub fn relay_endpoint_name(service: &str, address: IpAddr) -> String {
     format!("{service}-{}", if address.is_ipv4() { "ipv4" } else { "ipv6" })
 }
 
-const SERVICE_NAME_LABEL: &str = "kubernetes.io/service-name";
-const MANAGED_BY_LABEL: &str = "endpointslice.kubernetes.io/managed-by";
-const MANAGER: &str = "telo-agent";
+/// What an EndpointSlice leads for, and who writes it: Kubernetes' own controller leaves another's alone.
+pub const SERVICE_NAME_LABEL: &str = "kubernetes.io/service-name";
+pub const MANAGED_BY_LABEL: &str = "endpointslice.kubernetes.io/managed-by";
+pub const MANAGER: &str = "telo-agent";
 
 /// That EndpointSlice leading the relay to this agent's pod `pod` at `address`, on `port`, owned by the Service
 /// `service` of uid `service_uid` alone: what is applied of it.

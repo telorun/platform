@@ -15,7 +15,7 @@ use telo_agent_protocol::{
 };
 use telorun_deploy_protocol::OutcomeCode;
 use tokio::sync::Notify;
-use tokio::time::{sleep, timeout};
+use tokio::time::{sleep, timeout, Instant};
 
 use super::admission::Claim;
 use super::closures::MaterialError;
@@ -36,6 +36,8 @@ use crate::files::{blocking, private_directory, remove_tree};
 use crate::instants::{instant, left, now};
 use crate::ledger::{contract_id, read_document, write_document, Kind, LedgerError};
 use crate::random::random_hex;
+use crate::scale_to_zero::sleep::{Sleep, Standing, Turn};
+use crate::scale_to_zero::{start_failure, Asleep, Waking};
 
 /// Where a closure is read, whatever runs it.
 pub const CLOSURE_ROOT: &str = "/telo";
@@ -119,12 +121,28 @@ pub struct Environment {
     /// The instances that ran and answered for their health when it was last led: where its routes lead to the
     /// instances themselves, those they lead to.
     up: RefCell<BTreeSet<String>>,
+    /// Whether it goes to sleep, sleeps or is started for connections.
+    sleep: Sleep,
+    /// Where the activator listens for it, by its ports' names, from when its connections are held until an
+    /// instance takes them as its item asks.
+    held_at: RefCell<Option<BTreeMap<String, SocketAddr>>>,
+    /// The instances that take what was held meanwhile: ready, and not for long enough to be healthy.
+    taking: RefCell<BTreeSet<String>>,
+    /// The instances that leave because it goes to sleep.
+    stopping: RefCell<BTreeSet<String>>,
+    /// When this agent took it up.
+    began: i64,
 }
 
 impl Environment {
     pub fn new(id: &str, machine: Rc<Machine>) -> Rc<Self> {
         Rc::new(Self {
             id: id.to_owned(),
+            sleep: Sleep::new(machine.scale_to_zero),
+            held_at: RefCell::default(),
+            taking: RefCell::default(),
+            stopping: RefCell::default(),
+            began: now(),
             machine,
             wake: Rc::default(),
             other: Notify::new(),
@@ -145,6 +163,10 @@ impl Environment {
 
     pub fn woken(&self) {
         self.wake.notify_one();
+    }
+
+    pub fn sleep(&self) -> &Sleep {
+        &self.sleep
     }
 
     pub fn view(&self) -> EnvironmentView {
@@ -228,8 +250,12 @@ impl Environment {
         let reached = self.reached(&run);
         let named = matches!(item, DesiredEnvironment::Present(_)) && self.machine.final_round_named(&run).await;
         let received = self.reached_any(&run);
-        let noted = run.note_unanswered(ended.unwrap_or(at), at, reached, window, hold)
-            | run.note_receiving(named, at, received, window);
+        // While the activator holds its connections none waits at the edge.
+        let unanswered = match run.asleep.is_some() || self.held_at.borrow().is_some() {
+            true => run.unanswered_since.take().is_some(),
+            false => run.note_unanswered(ended.unwrap_or(at), at, reached, window, hold),
+        };
+        let noted = unanswered | run.note_receiving(named, at, received, window);
         if noted | ended.is_some() {
             self.keep(&run).await?;
         }
@@ -355,6 +381,8 @@ impl Environment {
         self.faults("absent.unrouted").await;
         self.machine.filtering.lead(&self.id, None).await.map_err(Stopped)?;
         self.faults("absent.unserved").await;
+        self.machine.activator.shut(&self.id);
+        self.machine.activator_ports.borrow_mut().release(&self.id);
         let ids: Vec<_> = run.instances.iter().map(|instance| instance.id.clone()).collect();
         for id in ids {
             self.end_recorded(run, &id).await?;
@@ -409,17 +437,22 @@ impl Environment {
         if !self.machine.filtering.knows_closed() {
             self.machine.close_addresses().await?;
         }
+        let turn = self.turn(environment, run, seen).await?;
         // What is told of an address is in force before the address is.
         if let Err(why) = self.lead(environment, run, seen).await {
             if rolling {
                 return self.unrouted(environment, run, EdgeError::Unreachable(why)).await;
             }
             tracing::warn!(environment = self.id, why, "where its address leads is as it was");
-            return Ok(match self.tend(environment, run, seen, false).await? {
+            return Ok(match self.tend(environment, run, seen, false, turn).await? {
                 Next::Idle => Next::After(ROUTE_PAUSE),
                 Next::After(pause) => Next::After(pause.min(ROUTE_PAUSE)),
                 next => next,
             });
+        }
+        if self.held_at.borrow().is_none() && !self.machine.scales(environment) {
+            // Its address leads to its instances, and will not lead to the activator again.
+            self.machine.activator.shut(&self.id);
         }
         if let Err(error) = self.routes(environment, run).await {
             return match (rolling, error) {
@@ -428,7 +461,7 @@ impl Environment {
                 (false, error) => {
                     tracing::warn!(environment = self.id, why = error.why(), "its routes are not in force");
                     // Where its routes lead to the instances, one that leaves is still led to.
-                    self.tend(environment, run, seen, !self.machine.host).await
+                    self.tend(environment, run, seen, !self.machine.host, turn).await
                 }
             };
         }
@@ -439,24 +472,279 @@ impl Environment {
         if let (true, Some(why)) = (rolling, self.machine.refused(&self.routes_of(environment, run))) {
             return self.unrouted(environment, run, EdgeError::Refused(why)).await;
         }
-        self.tend(environment, run, seen, true).await
+        self.tend(environment, run, seen, true, turn).await
     }
 
-    /// Has its address lead to the instances that take requests now, and begins the drain of those that take
-    /// none any more.
+    // ---- scale to zero
+
+    /// Whether an instance runs and answers for its health, as far as it was asked.
+    fn runs(&self, seen: &BTreeMap<String, Seen>, id: &str) -> bool {
+        seen.get(id).is_some_and(|seen| seen.state == SeenState::Running)
+            && self.machine.health.answered(id).is_none_or(|answered| answered.well())
+    }
+
+    /// The instances of a version that are ready: they answer for their health now, however short.
+    fn ready(&self, run: &Run, seen: &BTreeMap<String, Seen>, version: Option<&Version>) -> BTreeSet<String> {
+        let of = run.instances.iter().filter(|instance| {
+            !instance.leaves && version.is_some_and(|version| version.deployment.id == instance.deployment_id)
+        });
+        let answers = |id: &String| self.machine.health.answered(id).is_some() && self.runs(seen, id);
+        of.map(|instance| instance.id.clone()).filter(answers).collect()
+    }
+
+    /// What its turn is, with the record and the activator as that asks: what changes whether it sleeps is in the
+    /// record first.
+    async fn turn(
+        &self,
+        environment: &PresentEnvironment,
+        run: &mut Run,
+        seen: &BTreeMap<String, Seen>,
+    ) -> Result<Turn, Stopped> {
+        let wakeable = match &run.serving {
+            Some(serving) => self.machine.wakeable_ports(&serving.deployment.closure.digest).await?,
+            None => None,
+        };
+        let standing = Standing {
+            in_force: self.machine.scales(environment),
+            wakeable: wakeable.is_some_and(|ports| !ports.is_empty()),
+            suspended: false,
+            asleep: run.asleep.is_some(),
+            rolling: run.rolling.is_some(),
+            remains: !run.instances.is_empty(),
+            asked: self.machine.activator.asked(&self.id),
+        };
+        let mut turn = self.sleep.turn(standing, Instant::now());
+        if turn == Turn::Starts {
+            let ready = self.ready(run, seen, run.serving.as_ref());
+            if !ready.is_empty() {
+                // Whoever waits is let in at once: a start for connections asks for no more than being ready.
+                for instance in run.instances.iter_mut().filter(|instance| ready.contains(&instance.id)) {
+                    instance.ready_at = Some(now());
+                }
+                self.sleep.started();
+                turn = Turn::Runs;
+            }
+        }
+        if turn == Turn::Runs && run.asleep.take().is_some() {
+            // Not started for a connection, so nothing says when it is ready but what the instances do.
+            if self.ready(run, seen, run.serving.as_ref()).is_empty() {
+                run.waking = Some(Waking { since: now(), failure: None });
+            }
+            self.keep(run).await?;
+            self.faults("sleep.over").await;
+            // From here on it may be quiet, and nothing else need ask for another step.
+            self.sleep.turn(Standing { asleep: false, asked: false, ..standing }, Instant::now());
+        }
+        if turn == Turn::Stops && self.stopping.borrow().is_empty() {
+            // Nothing is told to stop before its connections can be held.
+            match self.machine.activate(&self.id, run).await {
+                Ok(_) => {
+                    run.instances.iter_mut().for_each(|instance| instance.leaves = true);
+                    *self.stopping.borrow_mut() = run.instances.iter().map(|instance| instance.id.clone()).collect();
+                    self.keep(run).await?;
+                    self.faults("sleep.begun").await;
+                }
+                Err(why) => {
+                    tracing::warn!(environment = self.id, why, "it is not used, and goes on running");
+                    self.sleep.looked(true, Instant::now());
+                    turn = Turn::Runs;
+                }
+            }
+        }
+        if turn == Turn::Runs && run.rolling.is_none() {
+            self.cancel_cut_stop(run, seen).await?;
+        }
+        // The start is over once an instance is healthy, not at its first answer: one that answers and ends is a start
+        // that failed.
+        let ready = self.ready(run, seen, run.serving.as_ref());
+        if (turn != Turn::Runs || run.answered_by(|id| self.runs(seen, id))) && run.waking.take().is_some() {
+            self.keep(run).await?;
+        }
+        if turn != Turn::Stops {
+            self.stay(run).await?;
+        }
+        let held = match turn {
+            Turn::Runs => {
+                // They wait for a start that goes on, which an agent that comes again finds in the record alone, or for
+                // an instance that is ready to be so for long enough.
+                let waits = run.waking.as_ref().map_or(!ready.is_empty(), |waking| waking.failure.is_none());
+                let holds = self.held_at.borrow().is_some() || run.waking.is_some();
+                holds && waits && !run.answered_by(|id| self.runs(seen, id))
+            }
+            _ => true,
+        };
+        let at = match held {
+            true => Some(self.machine.activate(&self.id, run).await.map_err(Stopped)?),
+            false => None,
+        };
+        *self.held_at.borrow_mut() = at;
+        *self.taking.borrow_mut() = match turn {
+            Turn::Runs | Turn::Deploys if held => self.ready(run, seen, run.rolling.as_ref().or(run.serving.as_ref())),
+            _ => BTreeSet::new(),
+        };
+        Ok(turn)
+    }
+
+    /// Takes back what serves where every instance of it was marked to leave and nothing replaces it: an agent ended
+    /// while it drained an idle environment, or the rollout the instances handed their volumes to was given up.
+    async fn cancel_cut_stop(&self, run: &mut Run, seen: &BTreeMap<String, Seen>) -> Result<(), Stopped> {
+        let Some(serving) = run.serving.as_ref().map(|serving| serving.deployment.id.clone()) else { return Ok(()) };
+        if run.instances.iter().any(|instance| instance.deployment_id == serving && !instance.leaves) {
+            return Ok(());
+        }
+        let mut back = false;
+        for instance in run.instances.iter_mut().filter(|instance| instance.deployment_id == serving) {
+            if seen.get(&instance.id).is_some_and(|seen| seen.state == SeenState::Running) {
+                (instance.leaves, instance.draining) = (false, None);
+                back = true;
+            }
+        }
+        if back {
+            self.keep(run).await?;
+        }
+        Ok(())
+    }
+
+    /// Takes back the instances that were to leave because it was to sleep, and does not.
+    async fn stay(&self, run: &mut Run) -> Result<(), Stopped> {
+        let stopping = self.stopping.take();
+        let mut back = false;
+        for instance in run.instances.iter_mut().filter(|instance| stopping.contains(&instance.id)) {
+            (instance.leaves, instance.draining) = (false, None);
+            back = true;
+        }
+        if back {
+            self.keep(run).await?;
+        }
+        Ok(())
+    }
+
+    /// Nobody uses it: once its connections are held and its instances stopped, it is asleep.
+    async fn fall_asleep(&self, run: &mut Run) -> Result<Next, Stopped> {
+        if !run.instances.is_empty() {
+            // The next is ended once it is drained.
+            return Ok(Next::Idle);
+        }
+        run.asleep = Some(Asleep::default());
+        self.keep(run).await?;
+        tracing::info!(environment = self.id, "nobody used it, and it sleeps until somebody connects");
+        self.faults("sleep.recorded").await;
+        Ok(Next::Now)
+    }
+
+    /// Ends one of the instances that are there while it sleeps, or while another version is started in place of
+    /// what was: what a start left. Whether there was one.
+    async fn end_left(&self, run: &mut Run, but: Option<&str>) -> Result<bool, Stopped> {
+        let left = run.instances.iter().find(|instance| Some(instance.deployment_id.as_str()) != but);
+        let Some(id) = left.map(|instance| instance.id.clone()) else { return Ok(false) };
+        self.faults("wake.leaving").await;
+        self.end_recorded(run, &id).await?;
+        Ok(true)
+    }
+
+    /// Starts what serves for the connections that are held.
+    async fn start_for_connections(
+        &self,
+        environment: &PresentEnvironment,
+        run: &mut Run,
+        seen: &BTreeMap<String, Seen>,
+        version: &Version,
+    ) -> Result<Next, Stopped> {
+        let within = Duration::from_secs(version.deployment.timeouts.start_seconds);
+        let failure = match self.starting(environment, run, seen, version).await {
+            Ok(next) => return Ok(next),
+            Err(Failure::Interrupted) => return Ok(Next::Now),
+            Err(Failure::Final(failure)) => failure,
+            // What cannot be done now is tried again, for as long as a start may take.
+            Err(Failure::Stopped(Stopped(why))) => match self.sleep.starting_for(Instant::now()) {
+                Some(taken) if taken >= within => outcome(OutcomeCode::RolloutTimeout, not_within(within), Some(why)),
+                _ => return Err(Stopped(why)),
+            },
+        };
+        let failure = start_failure(failure);
+        tracing::warn!(
+            environment = self.id,
+            code = failure.code,
+            detail = failure.detail.as_deref().unwrap_or_default(),
+            "it could not be started for a connection"
+        );
+        self.faults("wake.failing").await;
+        run.asleep = Some(Asleep { failure: Some(failure) });
+        self.keep(run).await?;
+        self.sleep.failed(Instant::now());
+        // Whoever finds its connection closed finds why told.
+        self.machine.activator.close(&self.id);
+        self.faults("wake.failed").await;
+        Ok(Next::Now)
+    }
+
+    /// One step of a start for connections: as many instances as are asked for at once, until the first is ready.
+    async fn starting(
+        &self,
+        environment: &PresentEnvironment,
+        run: &mut Run,
+        seen: &BTreeMap<String, Seen>,
+        version: &Version,
+    ) -> Result<Next, Failure> {
+        let deployment = &version.deployment;
+        let admitted = self.keep_claim(environment, run, version).await?;
+        if admitted == 0 {
+            return Err(Failure::Final(no_room(&self.claim(run, version, run.replicas(version, environment)))));
+        }
+        let mine: Vec<InstanceRun> =
+            run.instances.iter().filter(|of| of.deployment_id == deployment.id).cloned().collect();
+        if u32::try_from(mine.len()).unwrap_or(u32::MAX) < admitted {
+            self.add(run, version).await?;
+            return Ok(Next::Now);
+        }
+        let mut soonest: Option<Duration> = None;
+        for instance in &mine {
+            let state = seen.get(&instance.id).map(|seen| &seen.state);
+            if let Some(SeenState::Ended(end)) = state {
+                let said = self.last_said(&instance.id, &deployment.id).await;
+                return Err(Failure::Final(ended_early(end, said)));
+            }
+            if state.is_none() {
+                let taken = self.sleep.starting_for(Instant::now()).unwrap_or_default();
+                let since = now().saturating_sub(i64::try_from(taken.as_millis()).unwrap_or(0));
+                self.materials(environment, run, deployment, since).await?;
+                // Gone with the range it had, it is made anew with the next step.
+                if run.instance(&instance.id).is_none() {
+                    return Ok(Next::Now);
+                }
+            }
+            match self.become_healthy(run, deployment, instance, state, seen).await? {
+                Next::After(left) => soonest = Some(soonest.map_or(left, |soonest| soonest.min(left))),
+                next => return Ok(next),
+            }
+        }
+        Ok(soonest.map_or(Next::Idle, Next::After))
+    }
+
+    /// Has its address lead to the instances that take requests now, or to the activator while it holds them, and
+    /// begins the drain of those that take none any more.
     async fn lead(
         &self,
         environment: &PresentEnvironment,
         run: &mut Run,
         seen: &BTreeMap<String, Seen>,
     ) -> Result<(), String> {
-        let up = |id: &str| {
-            seen.get(id).is_some_and(|seen| seen.state == SeenState::Running)
-                && self.machine.health.answered(id).is_none_or(|answered| answered.well())
-        };
+        let up = |id: &str| self.runs(seen, id);
         let ids = run.instances.iter().map(|instance| instance.id.clone()).filter(|id| up(id)).collect();
         *self.up.borrow_mut() = ids;
-        let service = run.service(environment, up);
+        let (held, taking) = (self.held_at.borrow().clone(), self.taking.borrow().clone());
+        let service = match &held {
+            Some(at) if taking.is_empty() => {
+                self.machine.activator.hold(&self.id);
+                run.service_held(at)
+            }
+            held => {
+                let service = if held.is_some() { run.service_by(&taking) } else { run.service(environment, up) };
+                // What was held goes where every other will, and so does what still comes before the switch.
+                self.machine.activator.lead(&self.id, run.leads_of(service.as_ref()));
+                service
+            }
+        };
         if !self.machine.filtering.leads(&self.id, service.as_ref()) {
             self.faults("service.switching").await;
             self.machine.filtering.lead(&self.id, service).await?;
@@ -489,11 +777,40 @@ impl Environment {
         run: &mut Run,
         seen: &BTreeMap<String, Seen>,
         led: bool,
+        turn: Turn,
     ) -> Result<Next, Stopped> {
         if led {
+            if turn == Turn::Stops && !run.instances.is_empty() {
+                // One opened since it was last looked at, before its address led to the activator, is not cut.
+                let of = std::slice::from_ref(&self.id);
+                if self.machine.used(of).await.contains(&self.id) {
+                    self.sleep.looked(true, Instant::now());
+                    return Ok(Next::Now);
+                }
+            }
             if let Some(next) = self.leave(run).await? {
                 return Ok(next);
             }
+        }
+        match (turn, run.serving.clone()) {
+            (Turn::Stops, _) => return self.fall_asleep(run).await,
+            (Turn::Sleeps(again), serving) => {
+                if led && self.end_left(run, None).await? {
+                    return Ok(Next::Now);
+                }
+                if let Some(serving) = serving {
+                    self.keep_claim(environment, run, &serving).await?;
+                }
+                return Ok(again.map_or(Next::Idle, Next::After));
+            }
+            (Turn::Starts, Some(serving)) => return self.start_for_connections(environment, run, seen, &serving).await,
+            (Turn::Deploys, _) if led => {
+                let deployed = run.rolling.as_ref().map(|rolling| rolling.deployment.id.clone());
+                if self.end_left(run, deployed.as_deref()).await? {
+                    return Ok(Next::Now);
+                }
+            }
+            _ => {}
         }
         if run.rolling.is_some() {
             return match self.roll(environment, run, seen).await {
@@ -555,6 +872,22 @@ impl Environment {
     }
 
     async fn suspend(&self, environment: &PresentEnvironment, run: &mut Run) -> Result<Next, Stopped> {
+        let standing = Standing {
+            in_force: self.machine.scales(environment),
+            wakeable: false,
+            suspended: true,
+            asleep: run.asleep.is_some(),
+            rolling: run.rolling.is_some(),
+            remains: !run.instances.is_empty(),
+            asked: false,
+        };
+        self.sleep.turn(standing, Instant::now());
+        self.stopping.borrow_mut().clear();
+        self.taking.borrow_mut().clear();
+        self.held_at.borrow_mut().take();
+        if run.asleep.take().is_some() | run.waking.take().is_some() {
+            self.keep(run).await?;
+        }
         self.routes(environment, run).await.map_err(|error| Stopped(error.why().to_owned()))?;
         if run.rolling.is_some() {
             run.give_up();
@@ -562,6 +895,7 @@ impl Environment {
             self.keep(run).await?;
         }
         self.lead(environment, run, &BTreeMap::new()).await.map_err(Stopped)?;
+        self.machine.activator.shut(&self.id);
         let ids: Vec<_> = run.instances.iter().map(|instance| instance.id.clone()).collect();
         for id in ids {
             self.end_recorded(run, &id).await?;
@@ -652,6 +986,10 @@ impl Environment {
             last.outcome = Some(outcome);
         }
         self.keep(run).await?;
+        if run.asleep.is_some() {
+            // They waited for this version. It sleeps on, and the next connection starts what serves.
+            self.machine.activator.close(&self.id);
+        }
         Ok(Next::Now)
     }
 
@@ -710,6 +1048,9 @@ impl Environment {
                 last.finished_at = Some(instant(now()));
             }
             self.machine.admission.borrow_mut().settle(&self.id);
+            run.asleep = None;
+            run.waking = None;
+            self.sleep.started();
             self.faults("deployment.switching").await;
             self.keep(run).await?;
             self.faults("deployment.switched").await;
@@ -817,8 +1158,7 @@ impl Environment {
                 Some(answered) if !answered.ready => "GET /readyz did not answer 200",
                 Some(_) => "its main port accepts no connections; a server that listens on loopback alone is one",
             };
-            let message = format!("The app was not healthy within {} seconds.", start.as_secs());
-            return Err(failed(OutcomeCode::RolloutTimeout, &message, detail));
+            return Err(failed(OutcomeCode::RolloutTimeout, &not_within(start), detail));
         };
         Ok(Next::After(left))
     }
@@ -962,6 +1302,7 @@ impl Environment {
             cpu_millicores: version.deployment.resources.cpu_millicores,
             instances,
             surges: !run.alone(version),
+            ..Claim::default()
         }
     }
 
@@ -1361,14 +1702,14 @@ impl Environment {
 
     // ---- what serves
 
-    async fn serve(
+    /// Claims room for as many instances of what serves as are asked for and there is room for, whether they run
+    /// or it sleeps; how many that is.
+    async fn keep_claim(
         &self,
         environment: &PresentEnvironment,
         run: &mut Run,
-        seen: &BTreeMap<String, Seen>,
         version: &Version,
-    ) -> Result<Next, Stopped> {
-        let deployment = &version.deployment;
+    ) -> Result<u32, Stopped> {
         let wanted = run.replicas(version, environment);
         let claim = self.claim(run, version, wanted);
         let fitting = self.machine.admission.borrow().fitting(&self.id, claim, self.machine.room());
@@ -1380,6 +1721,19 @@ impl Environment {
         }
         self.machine.admission.borrow_mut().claim(&self.id, Claim { instances: admitted, ..claim });
         self.machine.admission.borrow_mut().settle(&self.id);
+        Ok(admitted)
+    }
+
+    async fn serve(
+        &self,
+        environment: &PresentEnvironment,
+        run: &mut Run,
+        seen: &BTreeMap<String, Seen>,
+        version: &Version,
+    ) -> Result<Next, Stopped> {
+        let deployment = &version.deployment;
+        let timing_out = self.note_waking(run, seen, version).await?;
+        let admitted = self.keep_claim(environment, run, version).await?;
         let live = |run: &Run| -> Vec<InstanceRun> {
             let of = run.instances.iter().filter(|of| of.deployment_id == deployment.id && !of.leaves);
             of.cloned().collect()
@@ -1419,6 +1773,8 @@ impl Environment {
                         if let Some(instance) = run.instance(&instance.id) {
                             instance.ready_at = Some(now());
                         }
+                        // Healthy, the start is over: its failure is not told beside what serves.
+                        run.waking = None;
                         self.keep(run).await?;
                         self.watch(run, deployment, &instance, false);
                         return Ok(Next::Now);
@@ -1457,11 +1813,59 @@ impl Environment {
                 Err(Failure::Interrupted) => return Ok(Next::Now),
                 Err(Failure::Stopped(stopped)) => return Err(stopped),
                 Err(Failure::Final(outcome)) => {
+                    self.fail_waking(run, outcome.clone()).await?;
                     return Err(Stopped(outcome.detail.unwrap_or(outcome.message)));
                 }
             }
         }
+        let soonest = [soonest, timing_out].into_iter().flatten().min();
         Ok(soonest.map_or(Next::Idle, Next::After))
+    }
+
+    /// Tells why the instances started at once do not come up: how one ended, or that `startSeconds` passed.
+    /// The start goes on, as any restart does. How long until it is late, where it is not yet and nothing failed.
+    async fn note_waking(
+        &self,
+        run: &mut Run,
+        seen: &BTreeMap<String, Seen>,
+        version: &Version,
+    ) -> Result<Option<Duration>, Stopped> {
+        let Some(waking) = run.waking.clone() else { return Ok(None) };
+        let deployment = &version.deployment;
+        let ended = run.instances.iter().find_map(|instance| match seen.get(&instance.id).map(|seen| &seen.state) {
+            Some(SeenState::Ended(end)) if instance.deployment_id == deployment.id => Some((instance.id.clone(), end)),
+            _ => None,
+        });
+        let within = Duration::from_secs(deployment.timeouts.start_seconds);
+        let (failure, remaining) = match ended {
+            Some((id, end)) => (Some(ended_early(end, self.last_said(&id, &deployment.id).await)), None),
+            None if waking.failure.is_some() => (None, None),
+            None => match left(waking.since.max(self.began), within) {
+                Some(remaining) => (None, Some(remaining)),
+                None => (Some(outcome(OutcomeCode::RolloutTimeout, not_within(within), None)), None),
+            },
+        };
+        if let Some(failure) = failure {
+            self.fail_waking(run, failure).await?;
+        }
+        Ok(remaining)
+    }
+
+    /// Records the failure of the start under way, if there is one and it is another.
+    async fn fail_waking(&self, run: &mut Run, failure: Outcome) -> Result<(), Stopped> {
+        let failure = start_failure(failure);
+        match &mut run.waking {
+            Some(waking) if waking.failure.as_ref() != Some(&failure) => {
+                tracing::warn!(environment = self.id, code = failure.code, "its instances could not be started");
+                // Only the first failure wakes the task: another, and the restart pause stays what it is.
+                if waking.failure.replace(failure).is_none() {
+                    // What is held for it is closed by the next step.
+                    self.wake.notify_one();
+                }
+                self.keep(run).await
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Whether an instance of a desktop app ended by itself with status 0 (its user closed its last window), where
@@ -1474,12 +1878,15 @@ impl Environment {
 
     fn show(&self, environment: &PresentEnvironment, run: &Run, seen: &BTreeMap<String, Seen>) {
         let health = &self.machine.health;
+        let (stopping, taking) = (self.stopping.borrow(), self.taking.borrow());
         let instances: Vec<Instance> = run
             .instances
             .iter()
             .map(|instance| {
                 let answered = health.answered(&instance.id);
-                let state = match (seen.get(&instance.id).map(|seen| &seen.state), instance.leaves) {
+                // One that is to stop because nobody uses it answers as before until it does.
+                let leaves = instance.leaves && !stopping.contains(&instance.id);
+                let state = match (seen.get(&instance.id).map(|seen| &seen.state), leaves) {
                     (None | Some(SeenState::Made), _) => InstanceState::Creating,
                     (Some(SeenState::Ended(_)), _) => InstanceState::Exited,
                     (Some(SeenState::Running), true) => InstanceState::Draining,
@@ -1518,7 +1925,11 @@ impl Environment {
             instance.state == InstanceState::Ready
                 && serving.is_some_and(|version| version.deployment.id == instance.deployment_id)
         };
-        let ready = instances.iter().filter(of_serving).count() as u64;
+        // What takes the connections of a deployment into its sleep serves already, before it is healthy.
+        let asleep = run.asleep.as_ref();
+        let ready = instances.iter().filter(of_serving).count() + asleep.map_or(0, |_| taking.len());
+        let ready = ready as u64;
+        let sleeps = asleep.is_some() && taking.is_empty();
         let wanted = match serving {
             Some(version) if !environment.suspended && !finished => u64::from(run.replicas(version, environment)),
             _ => 0,
@@ -1535,6 +1946,10 @@ impl Environment {
             let claim = self.claim(run, version, run.replicas(version, environment));
             (u64::from(run.admitted) < wanted).then(|| no_room(&claim))
         });
+        // Asleep, it lacks nothing it is asked for but what its last start could not do.
+        let scaling = asleep.map_or(scaling, |asleep| asleep.failure.clone().filter(|_| sleeps));
+        // Started at once for want of the setting, it lacks what its start could not do, and nothing else.
+        let scaling = run.waking.as_ref().filter(|_| run.rolling.is_none()).map_or(scaling, |waking| waking.failure.clone());
         let routes = environment.routes.iter().map(|route| {
             let window = run.window_port(&route.port);
             ObservedRoute {
@@ -1564,6 +1979,7 @@ impl Environment {
             }),
             health: match (serving, wanted, ready) {
                 (None, ..) | (_, 0, _) => EnvironmentHealth::Unknown,
+                _ if sleeps || !stopping.is_empty() => EnvironmentHealth::Healthy,
                 (Some(_), wanted, ready) if ready >= wanted => EnvironmentHealth::Healthy,
                 (Some(_), ..) if instances.iter().any(|one| one.state != InstanceState::Exited) => {
                     EnvironmentHealth::Degraded
@@ -1571,6 +1987,7 @@ impl Environment {
                 _ => EnvironmentHealth::Missing,
             },
             replicas: ObservedReplicas { wanted, ready },
+            scaled_to_zero: self.machine.instances.scales_to_zero().then_some(sleeps),
             scaling,
             instances,
             routes: routes.collect(),
@@ -1611,6 +2028,10 @@ fn names(environment: &PresentEnvironment) -> Names {
         app: environment.names.app.clone(),
         label: environment.names.label.clone(),
     }
+}
+
+fn not_within(start: Duration) -> String {
+    format!("The app was not healthy within {} seconds.", start.as_secs())
 }
 
 fn no_room(claim: &Claim) -> Outcome {

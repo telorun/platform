@@ -12,6 +12,7 @@ pub mod checks;
 pub mod closure_objects;
 pub mod closure_store;
 pub mod cluster_relay;
+pub mod connection_counter;
 pub mod control_plane_routes;
 pub mod copy_steps;
 #[cfg(test)]
@@ -39,6 +40,9 @@ pub mod router;
 #[cfg(test)]
 mod router_tests;
 pub mod routing;
+pub mod scale_to_zero;
+#[cfg(test)]
+mod scale_to_zero_tests;
 pub mod secret_store;
 pub mod session_containers;
 pub mod session_objects;
@@ -80,8 +84,8 @@ pub const RELEASE_ANNOTATION: &str = "deploy.telo.run/release";
 
 /// The hidden commands of the program the driver's own pods run, each answering its exit status: `closure-store
 /// serve`, `closure fetch` (an instance's init container), a preparation's `stage`, `run-prepare` and `pack`,
-/// `directories` (an instance's init container `volumes`, a session front's `directories`), a volume copy's `copy`
-/// and `place-supervisor` (a session slot's init container `supervisor`).
+/// `connection-counter` (an instance's sidecar), `directories` (an instance's init container `volumes`, a session
+/// front's `directories`), a volume copy's `copy` and `place-supervisor` (a session slot's init container `supervisor`).
 pub async fn step(arguments: &[&str]) -> Result<u8, crate::error::Refusal> {
     use std::path::Path;
 
@@ -93,7 +97,8 @@ pub async fn step(arguments: &[&str]) -> Result<u8, crate::error::Refusal> {
              <digest> --path <path> [--source <entry>]] --token-file <path> | run-prepare --out <path> -- <program> \
              <arguments…> | pack --work <path> --relay <address:port> --token-file <path> [--build] | directories \
              <path>… | copy --volume <path> (--relay <address:port> --token-file <path> --step <json> | --forget) | \
-             place-supervisor --into <path> | enrollment-secret --file <path> --secret <name>",
+             place-supervisor --into <path> | connection-counter [--port <port>]… --health-port <port> --listen \
+             :<port> | enrollment-secret --file <path> --secret <name>",
         )
     };
     let port = |text: &str| text.parse::<u16>().map_err(|_| Refusal::other(format!("{text} is no port")));
@@ -107,6 +112,11 @@ pub async fn step(arguments: &[&str]) -> Result<u8, crate::error::Refusal> {
             closure_store::serve(directory.into(), key.into(), port(read)?, port(write)?)
                 .await
                 .map_err(Refusal::other)?;
+            Ok(0)
+        }
+        ["connection-counter", ref flags @ ..] => {
+            let counting = connection_counter::Counting::parse(flags).ok_or_else(usage)?;
+            connection_counter::run(counting).await.map_err(Refusal::other)?;
             Ok(0)
         }
         ["enrollment-secret", "--file", file, "--secret", secret] => {

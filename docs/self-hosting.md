@@ -566,6 +566,7 @@ limits:
   instance: { cpuMillicores: 2000 }
   preparation: { timeoutSeconds: 900, memoryMiB: 1536, cpuMillicores: 2000 }
   grants: []                     # which grants are honoured here; left out, all of them
+  scaleToZero: required          # every environment here scales to zero; left out, who deploys chooses
 network: { pool: 10.214.0.0/16 } # the addresses applications are given
 proxy:
   memoryMiB: 256                 # the most the proxy may use
@@ -576,6 +577,16 @@ proxy:
     - hosts: ["*.apps.example.com"]
       dns: { provider: cloudflare, environment: { CF_DNS_API_TOKEN_FILE: /etc/telo-agent/cloudflare } }
 update: automatic                # or manual
+```
+
+`limits.scaleToZero` is the one limit that caps an environment's own setting rather than a
+setting of the target, so the control plane's admin cannot lift it, and its one value is
+`required`. [Scale to zero](scale-to-zero.md#requiring-it-on-an-agent) says what it does. An agent
+of a release before it refuses to start with the line, naming `/limits/scaleToZero`:
+
+```console
+$ sudo docker logs --tail 1 telo-agent
+/etc/telo-agent/config.yaml: /limits/scaleToZero is not a member
 ```
 
 **The agent moves itself** to the control plane's release, after verifying Telo's
@@ -1026,7 +1037,9 @@ The proxy is touched as little as possible:
   before its next version starts; requests wait for it, up to 30 seconds.
 
 An application runs at least one instance. Running none is `telo deploy suspend`, and
-a suspended application answers 503 at once until `telo deploy resume`.
+a suspended application answers 503 at once until `telo deploy resume`. An application that
+[scales to zero](scale-to-zero.md) runs none while nobody is connected, and its first
+connection waits for the start.
 
 ## Memory
 

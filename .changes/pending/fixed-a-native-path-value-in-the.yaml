@@ -1,0 +1,4 @@
+units:
+  apps/studio: Fixed
+body: A !native-path value in the form is described as a native entry's name, checked as
+  one, and no longer offered on a module document's own fields, where it is never read.

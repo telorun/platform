@@ -3,20 +3,29 @@
 //! instance — so that sessions, overlapping versions and the user's own programs never meet on one. What it gave
 //! is kept in the record of whoever holds it (an environment's run record, per version and slot) for as long as
 //! that is there; this is the machine-wide view of it, rebuilt from those records at each start. A port is
-//! looked at before every start, and one another program holds is given up for another. No Node twin.
+//! looked at before every start, and one another program holds is given up for another. What the activator listens
+//! at on a machine is given the same way, of a range of its own. No Node twin.
 
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, TcpListener};
+use std::ops::RangeInclusive;
 
 use crate::bounds::LOOPBACK_PORTS;
 
 /// Where every workload on loopback listens.
 pub const LOOPBACK: Ipv4Addr = Ipv4Addr::LOCALHOST;
 
-/// Which holder has which port.
-#[derive(Debug, Default)]
+/// Which holder has which port of a range: the loopback's, where it is not said.
+#[derive(Debug)]
 pub struct Ports {
+    range: RangeInclusive<u16>,
     held: BTreeMap<u16, String>,
+}
+
+impl Default for Ports {
+    fn default() -> Self {
+        Self::within(LOOPBACK_PORTS)
+    }
 }
 
 /// Whether nothing listens on `port` of loopback now.
@@ -25,6 +34,10 @@ pub fn free(port: u16) -> bool {
 }
 
 impl Ports {
+    pub fn within(range: RangeInclusive<u16>) -> Self {
+        Self { range, held: BTreeMap::new() }
+    }
+
     /// What a record says `holder` has.
     pub fn hold(&mut self, holder: &str, port: u16) {
         self.held.insert(port, holder.to_owned());
@@ -45,7 +58,7 @@ impl Ports {
     /// A port no holder has and `free` says nothing else listens on, beginning at `start` (random, so that two
     /// machines on one computer seldom meet); `None` where there is none.
     pub fn give(&mut self, holder: &str, start: u16, free: impl Fn(u16) -> bool) -> Option<u16> {
-        let (first, last) = (*LOOPBACK_PORTS.start(), *LOOPBACK_PORTS.end());
+        let (first, last) = (*self.range.start(), *self.range.end());
         let start = start.clamp(first, last);
         let port = (start..=last).chain(first..start).find(|port| !self.held.contains_key(port) && free(*port))?;
         self.hold(holder, port);
@@ -86,11 +99,16 @@ impl Ports {
     }
 }
 
-/// A place to begin looking, spread over the range.
+/// A place to begin looking on loopback.
 pub fn start() -> u16 {
-    let spread = u32::from(LOOPBACK_PORTS.end() - LOOPBACK_PORTS.start()) + 1;
+    start_within(&LOOPBACK_PORTS)
+}
+
+/// A place to begin looking, spread over a range.
+pub fn start_within(range: &RangeInclusive<u16>) -> u16 {
+    let spread = u32::from(range.end() - range.start()) + 1;
     let random = crate::random::random_hex::<2>().ok().and_then(|hex| u32::from_str_radix(&hex, 16).ok()).unwrap_or(0);
-    LOOPBACK_PORTS.start() + u16::try_from(random % spread).unwrap_or(0)
+    range.start() + u16::try_from(random % spread).unwrap_or(0)
 }
 
 #[cfg(test)]

@@ -2,8 +2,9 @@
 //! from what the watches show, writes what it decided to the environment's record, then applies the objects of
 //! the version that is to run, so a kill anywhere is the same step again. The cluster does the rollout itself (a
 //! Deployment that surges one pod and never has fewer ready than asked); a step reads how it went from the
-//! workload's status and its pods. A version's `closure` init container runs the agent image pinned in the record
-//! when the version first rolled out. No Node twin.
+//! workload's status and its pods. A version's `closure` init container, and the sidecar that counts its connections
+//! where one can start it, run the agent image pinned in the record when the version first rolled out. Whether it
+//! sleeps, and what is done for connections, is `scale_to_zero.rs`'s. No Node twin.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -27,6 +28,7 @@ use tokio::time::{sleep, Instant};
 use super::api::Resource;
 use super::driver::VolumeStanding;
 use super::closure_store::{closure_init_container, token_secret};
+use super::connection_counter::{counter_container, status_port};
 use super::driver::{Gate, Kubernetes};
 use super::objects::{
     claim_name, copies, copy_policies, environment_objects, namespace as namespace_object, scope_of_label, values_secret, volume_claims,
@@ -34,8 +36,9 @@ use super::objects::{
 };
 use super::pods::{container, deployment_of, instance_of, unschedulable, Pods};
 use super::routing::{health, object_routing, verdict, CertificateSource, Protocol, RoutedPort};
+use super::scale_to_zero::Sleeping;
 use super::stored_closures::Supply;
-use crate::bounds::{FETCH_WITHIN, HEALTHY_FOR, ROUTE_PROGRAMMED_WITHIN};
+use crate::bounds::{COUNTER_CPU_MILLICORES, COUNTER_MEMORY_MIB, FETCH_WITHIN, HEALTHY_FOR, ROUTE_PROGRAMMED_WITHIN};
 use crate::control_plane::Backoff;
 use crate::driver::{outcome, EnvironmentView};
 use crate::instants::{instant, now, this_instant};
@@ -43,6 +46,8 @@ use crate::ledger::{read_document, write_document, Kind};
 use crate::machine::admission::Claim;
 use crate::machine::environment::CLOSURE_ROOT;
 use crate::machine::run::{health_port, pod_health_listen, port_of, Version};
+use crate::scale_to_zero::sleep::Turn;
+use crate::scale_to_zero::{Asleep, Waking};
 
 const PUT_IN_PLACE: &str = "The version could not be put in place.";
 /// What a container's waiting says where it will never start as it is.
@@ -63,8 +68,32 @@ pub struct ClusterRun {
     /// The image of each version's `closure` init container, by deployment id: the agent's own when the version
     /// first rolled out, so an agent of another release changes no pod.
     pub closure_images: BTreeMap<String, String>,
+    /// The sidecar of each version a connection can start, by deployment id, pinned as its closure's image is: a
+    /// version of an agent from before it has none until scale to zero is in force here.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub counters: BTreeMap<String, Counted>,
+    /// That it is asleep: written once its last instance stopped for want of connections, cleared once one is
+    /// ready, or a deployment is healthy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asleep: Option<Asleep>,
+    /// That its instances are being started with nothing ready, since it stopped sleeping without a connection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waking: Option<Waking>,
+    /// Where the activator listens for each port a connection starts it by, in the agent's pod, for the life of the
+    /// port's name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub activator_ports: BTreeMap<String, u16>,
     /// The label its namespace and objects are named after, for life.
     pub label: Option<String>,
+}
+
+/// The sidecar that counts the connections of a version's instances.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Counted {
+    pub image: String,
+    /// The version's ports a connection starts it by, by name.
+    pub ports: BTreeMap<String, u16>,
 }
 
 impl ClusterRun {
@@ -74,7 +103,12 @@ impl ClusterRun {
     }
 
     fn give_up(&mut self) {
-        self.leaving.extend(self.rolling.take());
+        let Some(rolling) = self.rolling.take() else { return };
+        self.leaving.push(rolling);
+        if let Some(waking) = &mut self.waking {
+            // What serves is started from here on.
+            *waking = Waking { since: now(), failure: None };
+        }
     }
 
     fn switch(&mut self, at: i64) {
@@ -93,11 +127,11 @@ pub fn volume_refusal(volume: &PresentVolume) -> Option<Outcome> {
 }
 
 /// Whether a deployment's instances write alone: one at a time, a replacement included.
-fn alone(deployment: &Deployment) -> bool {
+pub(super) fn alone(deployment: &Deployment) -> bool {
     deployment.mounts.iter().any(|mount| mount.access == VolumeAccess::SingleWriter)
 }
 
-enum Next {
+pub(super) enum Next {
     /// Again at once.
     Now,
     /// Once woken: by the ledger, the watches, the network check or a reconcile.
@@ -106,7 +140,18 @@ enum Next {
     Gone,
 }
 
-enum Failure {
+impl Next {
+    /// The sooner of this and again after `left`.
+    pub(super) fn or_after(self, left: Duration) -> Self {
+        match self {
+            Self::Idle => Self::After(left),
+            Self::After(pause) => Self::After(pause.min(left)),
+            next => next,
+        }
+    }
+}
+
+pub(super) enum Failure {
     /// Tried again.
     Stopped(String),
     /// The rollout ends with it.
@@ -121,6 +166,24 @@ impl From<String> for Failure {
 
 fn failed(code: OutcomeCode, message: &str, detail: impl Into<String>) -> Failure {
     Failure::Final(outcome(code, message, Some(detail.into())))
+}
+
+/// That a network enforces nothing, which nothing is scheduled on.
+pub(super) fn unenforced(why: String) -> Outcome {
+    let message = "Nothing is scheduled on this cluster while its network does not enforce NetworkPolicy.";
+    outcome(OutcomeCode::ApplyFailed, message, Some(why))
+}
+
+pub(super) fn no_room(claim: &Claim) -> Outcome {
+    let beside = match claim.beside_memory_mib {
+        0 => String::new(),
+        memory => format!(", {memory} MiB and {} millicores of a connection counter beside each", claim.beside_cpu_millicores),
+    };
+    let detail = format!(
+        "{} instances of {} MiB and {} millicores{beside}, with room for one more while a version is replaced",
+        claim.instances, claim.memory_mib, claim.cpu_millicores
+    );
+    outcome(OutcomeCode::CapacityExceeded, "There is no room for this where the environment runs.", Some(detail))
 }
 
 /// How a route is made: the object its host is routed by, the cluster's proxy where a forward holds the host, or why
@@ -141,8 +204,8 @@ enum Progress {
 }
 
 pub struct ClusterEnvironment {
-    id: String,
-    driver: Rc<Kubernetes>,
+    pub(super) id: String,
+    pub(super) driver: Rc<Kubernetes>,
     wake: Rc<Notify>,
     asked: Cell<u64>,
     view: RefCell<Option<EnvironmentView>>,
@@ -151,12 +214,14 @@ pub struct ClusterEnvironment {
     routes: RefCell<Vec<(String, RouteSlot)>>,
     /// When each host's route was first wanted, which its layer has `ROUTE_PROGRAMMED_WITHIN` to take.
     routed_since: RefCell<BTreeMap<String, Instant>>,
+    pub(super) sleeping: Sleeping,
 }
 
 impl ClusterEnvironment {
     pub fn new(id: &str, driver: Rc<Kubernetes>) -> Rc<Self> {
         Rc::new(Self {
             id: id.to_owned(),
+            sleeping: Sleeping::new(driver.scale_to_zero),
             driver,
             wake: Rc::default(),
             asked: Cell::new(0),
@@ -200,6 +265,11 @@ impl ClusterEnvironment {
     /// Its pods, once they are watched.
     pub fn pods(&self) -> Vec<Value> {
         self.pods.borrow().as_ref().map(|pods| pods.all()).unwrap_or_default()
+    }
+
+    /// Whether what its pods are is known.
+    pub(super) fn knows_pods(&self) -> bool {
+        self.pods.borrow().as_ref().is_some_and(|pods| pods.synced())
     }
 
     /// Makes it true, for as long as there is something of it.
@@ -259,7 +329,7 @@ impl ClusterEnvironment {
         next
     }
 
-    async fn keep(&self, run: &ClusterRun) -> Result<(), String> {
+    pub(super) async fn keep(&self, run: &ClusterRun) -> Result<(), String> {
         let holdings = self.driver.holdings()?;
         write_document(holdings.ledger(), Kind::Run, &self.id, run).await.map_err(|error| error.to_string())
     }
@@ -281,6 +351,8 @@ impl ClusterEnvironment {
             None => false,
         };
         self.driver.admission.borrow_mut().release(&self.id);
+        self.hold_no_more();
+        self.driver.activator_ports.borrow_mut().release(&self.id);
         self.pods.borrow_mut().take();
         *self.view.borrow_mut() = None;
         if kept {
@@ -364,14 +436,19 @@ impl ClusterEnvironment {
         let label = run.label.get_or_insert_with(|| environment.names.label.clone()).clone();
         self.choose(environment, run);
         self.leave(run);
-        if environment.suspended {
-            return self.suspend(run, &label).await;
+        let turn = self.turn(environment, run).await?;
+        match (turn, run.serving.clone()) {
+            (Turn::Suspended, _) => return self.suspend(run, &label).await,
+            (Turn::Stops, Some(serving)) => return self.stop(environment, run, &serving).await,
+            (Turn::Sleeps(again), Some(serving)) => return self.sleep_on(environment, run, &serving, again).await,
+            (Turn::Starts, Some(serving)) => return self.start_for_connections(environment, run, &serving).await,
+            _ => {}
         }
         if run.rolling.is_some() {
-            return match self.roll(environment, run).await {
+            return match self.roll(environment, run, turn == Turn::Deploys).await {
                 Ok(next) => Ok(next),
                 Err(Failure::Stopped(why)) => Err(why),
-                Err(Failure::Final(outcome)) => Ok(self.fail(run, outcome)),
+                Err(Failure::Final(outcome)) => self.fail(environment, run, outcome).await,
             };
         }
         self.serve(environment, run, &label).await
@@ -426,7 +503,7 @@ impl ClusterEnvironment {
         });
     }
 
-    /// Versions none of whose pods is there any more are done with, and so is the image pinned for them.
+    /// Versions none of whose pods is there any more are done with, and so are the images pinned for them.
     fn leave(&self, run: &mut ClusterRun) {
         let Some(pods) = self.pods.borrow().clone().filter(|pods| pods.synced()) else { return };
         let all = pods.all();
@@ -434,9 +511,15 @@ impl ClusterEnvironment {
         let running = [&run.serving, &run.rolling].into_iter().flatten().chain(&run.leaving);
         let ids: Vec<String> = running.map(|version| version.deployment.id.clone()).collect();
         run.closure_images.retain(|id, _| ids.contains(id));
+        run.counters.retain(|id, _| ids.contains(id));
     }
 
-    fn fail(&self, run: &mut ClusterRun, outcome: Outcome) -> Next {
+    async fn fail(&self, environment: &PresentEnvironment, run: &mut ClusterRun, outcome: Outcome) -> Result<Next, String> {
+        let asleep = run.asleep.is_some();
+        if let Some(rolling) = run.rolling.clone().filter(|_| asleep) {
+            // Its connections are led to the activator before what they went to is stopped.
+            self.hold(environment, run, &rolling).await?;
+        }
         tracing::warn!(
             environment = self.id,
             code = outcome.code,
@@ -450,7 +533,12 @@ impl ClusterEnvironment {
             last.finished_at = Some(this_instant());
             last.outcome = Some(outcome);
         }
-        Next::Now
+        if asleep {
+            // They waited for this version. It sleeps on, and the next connection starts what serves.
+            self.keep(run).await?;
+            self.driver.activator.close(&self.id);
+        }
+        Ok(Next::Now)
     }
 
     async fn suspend(&self, run: &mut ClusterRun, label: &str) -> Result<Next, String> {
@@ -460,6 +548,9 @@ impl ClusterEnvironment {
         }
         run.admitted = 0;
         self.driver.admission.borrow_mut().release(&self.id);
+        run.asleep = None;
+        run.waking = None;
+        self.sleeping.lead_nowhere();
         // Nothing runs, and everything is kept.
         match run.serving.clone() {
             Some(serving) => self.want(run, &serving, 0, None).await.map_err(|failure| match failure {
@@ -468,6 +559,7 @@ impl ClusterEnvironment {
             })?,
             None => drop(self.rest(label).await?),
         }
+        self.hold_no_more();
         Ok(Next::Idle)
     }
 
@@ -477,8 +569,32 @@ impl ClusterEnvironment {
             self.rest(label).await?;
             return Ok(Next::Idle);
         };
+        if self.driver.scales(environment) {
+            // Rolled out by an agent from before the sidecar, its pods are replaced once for it.
+            self.pin_counter(run, &serving).await?;
+        }
+        let admitted = self.keep_claim(environment, run, &serving);
+        let next = self.lead_back(environment, run, &serving).await?;
+        let next = match self.note_waking(run, &serving).await? {
+            Some(left) => next.or_after(left),
+            None => next,
+        };
+        match self.want(run, &serving, admitted, None).await {
+            Ok(()) => Ok(next),
+            Err(Failure::Stopped(why)) => Err(why),
+            Err(Failure::Final(outcome)) => {
+                self.fail_waking(run, outcome.clone()).await?;
+                tracing::error!(environment = self.id, code = outcome.code, detail = outcome.detail, "what serves cannot be applied as it is");
+                Ok(Next::Idle)
+            }
+        }
+    }
+
+    /// Claims room for as many instances of what serves as are asked for and there is room for, whether they run or
+    /// it sleeps; how many that is.
+    pub(super) fn keep_claim(&self, environment: &PresentEnvironment, run: &mut ClusterRun, serving: &Version) -> u32 {
         let wanted = self.replicas(environment, &serving.deployment);
-        let claim = self.claim(&serving.deployment, None, wanted);
+        let claim = self.claim(run, &serving.deployment, None, wanted);
         // Nobody who runs is ended for there being less room than there was.
         let admitted = match self.driver.room() {
             _ if wanted <= run.admitted => wanted,
@@ -487,22 +603,16 @@ impl ClusterEnvironment {
         };
         run.admitted = admitted;
         self.driver.admission.borrow_mut().claim(&self.id, Claim { instances: admitted, ..claim });
-        match self.want(run, &serving, admitted, None).await {
-            Ok(()) => Ok(Next::Idle),
-            Err(Failure::Stopped(why)) => Err(why),
-            Err(Failure::Final(outcome)) => {
-                tracing::error!(environment = self.id, code = outcome.code, detail = outcome.detail, "what serves cannot be applied as it is");
-                Ok(Next::Idle)
-            }
-        }
+        admitted
     }
 
-    fn replicas(&self, environment: &PresentEnvironment, deployment: &Deployment) -> u32 {
+    pub(super) fn replicas(&self, environment: &PresentEnvironment, deployment: &Deployment) -> u32 {
         if alone(deployment) { 1 } else { environment.replicas }
     }
 
-    fn claim(&self, deployment: &Deployment, beside: Option<&Deployment>, instances: u32) -> Claim {
+    pub(super) fn claim(&self, run: &ClusterRun, deployment: &Deployment, beside: Option<&Deployment>, instances: u32) -> Claim {
         let surges = !alone(deployment);
+        let counted = run.counters.contains_key(&deployment.id);
         let beside = beside.filter(|_| surges).map_or(0, |beside| beside.resources.memory_mib);
         Claim {
             overhead_mib: 0,
@@ -510,21 +620,28 @@ impl ClusterEnvironment {
             cpu_millicores: deployment.resources.cpu_millicores,
             instances,
             surges,
+            beside_memory_mib: if counted { COUNTER_MEMORY_MIB } else { 0 },
+            beside_cpu_millicores: if counted { COUNTER_CPU_MILLICORES } else { 0 },
         }
     }
 
     // ---- a rollout
 
-    async fn roll(&self, environment: &PresentEnvironment, run: &mut ClusterRun) -> Result<Next, Failure> {
+    /// One step of the rollout, of a version that connections held while the environment sleeps wait for where
+    /// `asleep`.
+    async fn roll(&self, environment: &PresentEnvironment, run: &mut ClusterRun, asleep: bool) -> Result<Next, Failure> {
         let Some(rolling) = run.rolling.clone() else { return Ok(Next::Now) };
         let wanted = self.replicas(environment, &rolling.deployment);
         if run.last.as_ref().is_some_and(|last| last.status == DeploymentProgress::Applying) {
+            // Of what serves, nothing is started beside it, and what was being started is stopped first.
+            let resting = match run.serving.clone().filter(|_| asleep) {
+                Some(serving) => self.rests(environment, run, &serving).await?,
+                None => true,
+            };
             match self.driver.gate() {
                 Gate::Unknown => return Ok(Next::Idle),
-                Gate::Failed(why) => {
-                    let message = "Nothing is scheduled on this cluster while its network does not enforce NetworkPolicy.";
-                    return Err(failed(OutcomeCode::ApplyFailed, message, why));
-                }
+                Gate::Failed(why) => return Err(Failure::Final(unenforced(why))),
+                Gate::Passed(_) if !resting => return Ok(Next::Idle),
                 Gate::Passed(_) => {}
             }
             let volumes = self.volumes().await?;
@@ -533,12 +650,14 @@ impl ClusterEnvironment {
                 // Its volume is still being received: what runs goes on, and the copy wakes it once it verified.
                 let label = run.label.clone().unwrap_or_default();
                 match run.serving.clone() {
-                    Some(serving) => self.want(run, &serving, run.admitted, None).await?,
+                    Some(serving) => self.want(run, &serving, if asleep { 0 } else { run.admitted }, None).await?,
                     None => drop(self.rest(&label).await?),
                 }
                 return Ok(Next::Idle);
             }
             self.materials(run, &rolling).await?;
+            // Now that what runs beside its instances is known.
+            self.admit(run, &rolling, wanted)?;
             if let Some(last) = &mut run.last {
                 last.status = DeploymentProgress::Progressing;
             }
@@ -546,10 +665,18 @@ impl ClusterEnvironment {
             self.keep(run).await?;
         }
         let serving = run.serving.clone();
+        let next = match asleep {
+            true => self.let_in(environment, run, &rolling).await?,
+            false => self.lead_back(environment, run, &rolling).await?,
+        };
         self.want(run, &rolling, wanted, serving.as_ref()).await?;
         match self.progress(run, &rolling, wanted) {
             Progress::Healthy => {
                 run.switch(now());
+                run.waking = None;
+                if run.asleep.take().is_some() {
+                    self.sleeping.sleep.started();
+                }
                 if let Some(last) = &mut run.last {
                     last.status = DeploymentProgress::Healthy;
                     last.finished_at = Some(this_instant());
@@ -563,11 +690,11 @@ impl ClusterEnvironment {
                 let within = Duration::from_secs(rolling.deployment.timeouts.start_seconds) + HEALTHY_FOR;
                 let since = Duration::from_millis(u64::try_from(now().saturating_sub(rolling.since)).unwrap_or(0));
                 match within.checked_sub(since) {
-                    Some(left) => Ok(Next::After(left)),
+                    Some(left) => Ok(next.or_after(left)),
                     None => Err(failed(OutcomeCode::RolloutTimeout, "No instance became healthy in time.", self.telling(&rolling))),
                 }
             }
-            Progress::Pending => Ok(Next::Idle),
+            Progress::Pending => Ok(next),
         }
     }
 
@@ -607,22 +734,23 @@ impl ClusterEnvironment {
             let message = "The addresses of this environment could not be routed.";
             return Err(failed(OutcomeCode::RoutingUnavailable, message, why.clone()));
         }
+        self.admit(run, rolling, wanted)
+    }
+
+    /// Claims room for a version that rolls out, or refuses it.
+    fn admit(&self, run: &mut ClusterRun, rolling: &Version, wanted: u32) -> Result<(), Failure> {
         let room = self.driver.room().ok_or_else(|| Failure::Stopped("the cluster's nodes are not known yet".to_owned()))?;
         let serving = run.serving.as_ref().map(|serving| &serving.deployment);
-        let claim = self.claim(deployment, serving, wanted);
+        let claim = self.claim(run, &rolling.deployment, serving, wanted);
         if self.driver.admission.borrow().fitting(&self.id, claim, room) < wanted {
-            let detail = format!(
-                "{} instances of {} MiB and {} millicores, with room for one more while a version is replaced",
-                claim.instances, claim.memory_mib, claim.cpu_millicores
-            );
-            return Err(failed(OutcomeCode::CapacityExceeded, "There is no room for this where the environment runs.", detail));
+            return Err(Failure::Final(no_room(&claim)));
         }
         run.admitted = wanted;
         self.driver.admission.borrow_mut().claim(&self.id, claim);
         Ok(())
     }
 
-    /// Has the version's closure in the store, and its `closure` image pinned.
+    /// Has the version's closure in the store, and its `closure` image and its sidecar pinned.
     async fn materials(&self, run: &mut ClusterRun, rolling: &Version) -> Result<(), Failure> {
         let driver = &self.driver;
         let (session, holdings) = (driver.session()?, driver.holdings()?);
@@ -635,12 +763,13 @@ impl ClusterEnvironment {
             Err(error) => return Err(failed(OutcomeCode::ApplyFailed, PUT_IN_PLACE, error.why())),
         }
         run.closure_images.entry(rolling.deployment.id.clone()).or_insert_with(|| driver.agent_image().to_owned());
+        self.pin_counter(run, rolling).await?;
         Ok(())
     }
 
     /// Applies the objects of `version` with `replicas` instances, and the values of `beside`, which still runs
     /// while it is replaced. Nothing is applied while the network check has not passed.
-    async fn want(&self, run: &ClusterRun, version: &Version, replicas: u32, beside: Option<&Version>) -> Result<(), Failure> {
+    pub(super) async fn want(&self, run: &ClusterRun, version: &Version, replicas: u32, beside: Option<&Version>) -> Result<(), Failure> {
         if !matches!(self.driver.gate(), Gate::Passed(_)) {
             return Ok(());
         }
@@ -695,6 +824,16 @@ impl ClusterEnvironment {
         let kept: Vec<VolumeClaim> = volumes.iter().filter(|volume| claimable(volume)).map(claim_of).collect();
         let mut init = vec![closure_init_container(&closure_image, driver.closures.store.read_base(), digest, &token_name)];
         init.extend(volumes_init_container(&closure_image, &claims));
+        let (health, status) = (health_port(&deployment.ports), status_port(&deployment.ports));
+        let counted = run.counters.get(&deployment.id);
+        let mut agent_ports = Vec::new();
+        if let Some(counted) = counted {
+            agent_ports.extend(counted.ports.values().copied());
+            // Last, so that it adds nothing to what fetching the closure asks of a node.
+            init.push(counter_container(&counted.image, &agent_ports, health, status));
+            agent_ports.push(status);
+        }
+        let activator = self.activator_slice(run, version);
         let entry = match deployment.entry.starts_with("oci://") {
             true => deployment.entry.clone(),
             false => format!("{CLOSURE_ROOT}/{}", deployment.entry),
@@ -716,7 +855,8 @@ impl ClusterEnvironment {
                 arguments: &arguments,
                 values: &values,
                 ports: &deployment.ports,
-                health_port: health_port(&deployment.ports),
+                probe_port: if counted.is_some() { status } else { health },
+                agent_ports: &agent_ports,
                 resources: &deployment.resources,
                 timeouts: &deployment.timeouts,
                 replicas,
@@ -729,6 +869,7 @@ impl ClusterEnvironment {
                 pull_secrets: &pull,
                 agent: &driver.agent_place(),
                 withheld: &withheld,
+                activator: activator.as_ref(),
             },
         );
         let Rendered { namespace, scope, mut objects, refused: unrouted } = rendered;
@@ -843,7 +984,7 @@ impl ClusterEnvironment {
     }
 
     /// What its pods say of why a version is not healthy, for an outcome's detail.
-    fn telling(&self, version: &Version) -> String {
+    pub(super) fn telling(&self, version: &Version) -> String {
         let pods = self.pods();
         let mine = pods.iter().filter(|pod| deployment_of(pod) == Some(version.deployment.id.as_str()));
         let said = mine.clone().find_map(unschedulable).or_else(|| {
@@ -864,28 +1005,38 @@ impl ClusterEnvironment {
         instances.sort_by(|a, b| a.label.cmp(&b.label));
         instances.truncate(INSTANCES);
         let serving = run.serving.as_ref();
+        let stopping = self.sleeping.stopping();
+        for instance in instances.iter_mut().filter(|instance| stopping && instance.state == InstanceState::Draining) {
+            // One that is to stop because nobody uses it answers as before until it does.
+            if serving.is_some_and(|version| version.deployment.id == instance.deployment_id) {
+                instance.state = InstanceState::Ready;
+            }
+        }
         let of_serving = |instance: &&Instance| {
             instance.state == InstanceState::Ready && serving.is_some_and(|version| version.deployment.id == instance.deployment_id)
         };
-        let ready = instances.iter().filter(of_serving).count() as u64;
+        // What takes the connections of a deployment into its sleep serves already, before it is healthy.
+        let asleep = run.asleep.as_ref();
+        let taking = asleep.map_or(0, |_| self.sleeping.taking());
+        let ready = (instances.iter().filter(of_serving).count() + taking) as u64;
+        let sleeps = asleep.is_some() && taking == 0;
         let wanted = match serving {
             Some(version) if !environment.suspended => u64::from(self.replicas(environment, &version.deployment)),
             _ => 0,
         };
         let scaling = serving.filter(|_| !environment.suspended && run.rolling.is_none()).and_then(|version| {
             if u64::from(run.admitted) < wanted {
-                let claim = self.claim(&version.deployment, None, self.replicas(environment, &version.deployment));
-                let detail = format!(
-                    "{} instances of {} MiB and {} millicores, with room for one more while a version is replaced",
-                    claim.instances, claim.memory_mib, claim.cpu_millicores
-                );
-                return Some(outcome(OutcomeCode::CapacityExceeded, "There is no room for this where the environment runs.", Some(detail)));
+                return Some(no_room(&self.claim(run, &version.deployment, None, self.replicas(environment, &version.deployment))));
             }
             let stuck = pods.iter().filter(|pod| deployment_of(pod) == Some(version.deployment.id.as_str()));
             stuck.into_iter().find_map(unschedulable).map(|why| {
                 outcome(OutcomeCode::CapacityExceeded, "There is no room for this where the environment runs.", Some(why))
             })
         });
+        // Asleep, it lacks nothing it is asked for but what its last start could not do.
+        let scaling = asleep.map_or(scaling, |asleep| asleep.failure.clone().filter(|_| sleeps));
+        // Started at once for want of the setting, it lacks what its start could not do, and nothing else.
+        let scaling = run.waking.as_ref().filter(|_| run.rolling.is_none()).map_or(scaling, |waking| waking.failure.clone());
         let view = EnvironmentView {
             state: if environment.suspended { EnvironmentState::Suspended } else { EnvironmentState::Running },
             deployment: run.last.clone(),
@@ -896,11 +1047,13 @@ impl ClusterEnvironment {
             }),
             health: match (serving, wanted, ready) {
                 (None, ..) | (_, 0, _) => EnvironmentHealth::Unknown,
+                _ if sleeps || stopping => EnvironmentHealth::Healthy,
                 (Some(_), wanted, ready) if ready >= wanted => EnvironmentHealth::Healthy,
                 (Some(_), ..) if instances.iter().any(|one| one.state != InstanceState::Exited) => EnvironmentHealth::Degraded,
                 _ => EnvironmentHealth::Missing,
             },
             replicas: ObservedReplicas { wanted, ready },
+            scaled_to_zero: self.driver.activates().then_some(sleeps),
             scaling,
             instances,
             routes: self.observed_routes(environment, run),
@@ -1012,7 +1165,7 @@ fn routed_ports(environment: &PresentEnvironment, deployment: &Deployment) -> (V
 }
 
 /// Why a pod of a version that rolls out ends the rollout, where it does.
-fn pod_failure(pod: &Value) -> Option<Outcome> {
+pub(super) fn pod_failure(pod: &Value) -> Option<Outcome> {
     if let Some(closure) = container(pod, "closure", true) {
         let ended = [&closure["state"]["terminated"], &closure["lastState"]["terminated"]];
         if let Some(ended) = ended.into_iter().find(|ended| ended["exitCode"].as_i64().is_some_and(|code| code != 0)) {

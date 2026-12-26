@@ -14,10 +14,10 @@ use telo_agent_protocol::{
 };
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
-use tokio::time::{interval, sleep, MissedTickBehavior};
+use tokio::time::{interval, sleep, timeout, MissedTickBehavior};
 
 use crate::agent_state::{AgentState, SETTINGS};
-use crate::bounds::RECONCILE;
+use crate::bounds::{RECONCILE, REPORT_INTERVAL};
 use crate::config::{Config, Update};
 use crate::control_plane::{connector, Backoff, CallError, ControlPlane};
 use crate::driver::{Context, Driver, Opened, Replaced, Session, Surroundings};
@@ -33,7 +33,7 @@ use crate::log_tails::Tails;
 use crate::outbound::Trust;
 use crate::preparations::Preparations;
 use crate::random::random_hex;
-use crate::reporting::Reporting;
+use crate::reporting::{Introduction, Reporting};
 use crate::state_lock::StateLock;
 use crate::teardown::{self, Begun};
 use crate::update::Updates;
@@ -124,9 +124,16 @@ impl Agent {
         if teardown::begun(&*kept).await.map_err(ledger)?.is_some() {
             return Ok(Opening::TearingDown(lock));
         }
+        if options.config.requires_scale_to_zero() && !driver.scales_to_zero() {
+            // Going on would leave the limit unenforced in silence.
+            return Err(Refusal::other(format!(
+                "limits.scaleToZero is `required`, and driver {named} scales no environment to zero here"
+            )));
+        }
         let certificates = options.certificates.as_deref();
+        let introduction = Introduction::of(&*driver);
         let enrolled =
-            enrolled(&state, &mut identity, &options.tokens, &options.config, certificates, driver.facts(), &named).await?;
+            enrolled(&state, &mut identity, &options.tokens, &options.config, certificates, introduction, &named).await?;
         let trust = match &enrolled.certificates {
             Some(pem) => Trust::Pinned(pem.clone()),
             None => Trust::Public(options.certificates.clone()),
@@ -439,6 +446,10 @@ impl Agent {
     }
 
     async fn report(&self) -> Result<(), Refusal> {
+        // The first report says all it may: one from before any answer would be without the machine's limit and
+        // without what sleeps, which the control plane would then serve otherwise until the next. Where no answer
+        // comes for so long, it is told what runs all the same.
+        drop(timeout(REPORT_INTERVAL, self.reporting.heard()).await);
         let mut backoff = Backoff::default();
         let send = async |observed: &Observed| match self.context.session.control_plane.observed(observed).await {
             Ok(answer) => {

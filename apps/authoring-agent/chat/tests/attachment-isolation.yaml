@@ -11,14 +11,14 @@ metadata:
     sends it, so the refusal is not a resolver that reads nothing. Offline and
     key-free.
 imports:
-  App: oci://ghcr.io/telorun/app@0.11.0#sha256-UIux3T0eJ86NW4koY8-et5XoaDle6GigL9bYq-9E1s8
+  App: oci://ghcr.io/telorun/app@0.12.0#sha256-Vg8TwO8NGY42wwSD-B5QnftY_9s37gUmQft5jb7bNTs
   Fs: oci://ghcr.io/telorun/fs@0.17.0#sha256-RB78JO0o48oqKKhuaE4LLgWJOLVfivVxbEIJVPCSrMU
-  HttpClient: oci://ghcr.io/telorun/http-client@0.28.0#sha256-zS7hTOtG_xEGqWgLX4W-RjHUEgHYT1sV-ATSODsCRfQ
+  HttpClient: oci://ghcr.io/telorun/http-client@0.29.0#sha256-sb2TXGAbciSvNlwjBPPacuj6FQcK8EgKdiu56n7agjA
   Stream: oci://ghcr.io/telorun/stream@0.16.0#sha256-7nwvqN51GKvGZOer-IfutkG7FJubN-PnaWgIDvVdFgM
-  SQLite: oci://ghcr.io/telorun/sqlite@0.20.0#sha256-Q9dVB__m2M1VNyNLDCxIboFpcz2FSRyZJ7SQfdub6uI
-  RecordStreamSql: oci://ghcr.io/telorun/record-stream-sql@0.15.0#sha256-Ct2q_Tu3FHju5qTZxPnWCuzIShy3mre_e7z4ERSKAlg
+  SQLite: oci://ghcr.io/telorun/sqlite@0.20.1#sha256-Np5Gksw6BG0GZcmi_ngx7G-AikdPPMsLu_zuaj66tRI
+  RecordStreamSql: oci://ghcr.io/telorun/record-stream-sql@0.16.0#sha256-G5ikZjcBaYf6sOdQr7e0ZDIaCxDgtSotY9HRbeWwYe0
   BlobFs: oci://ghcr.io/telorun/blob-fs@0.5.0#sha256-oMvF9uvncfloqM6tNrwmzNVYS5DFEiM1kJ7LOSKhkxQ
-  Assert: oci://ghcr.io/telorun/assert@0.26.0#sha256-LtdRwmYtdBeB_CJgESdbEficZMjMFmDbcxcIjefG5bU
+  Assert: oci://ghcr.io/telorun/assert@0.26.1#sha256-Poxm6ATRL3N5fQ3MWcYxJYRpwdvnTL8RyiYcX-QGOOo
 variables:
   scratch:
     env: CHAT_TEST_ATTACHMENT_ISOLATION_SCRATCH

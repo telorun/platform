@@ -186,6 +186,8 @@ fn need_view(row: &NeedRow) -> Result<NeedValues, Failure> {
     Ok(NeedValues {
         need: row.need.clone(),
         fields: serde_json::from_str(&row.fields_json)?,
+        // No offerings here: the feature `needOfferings` is not advertised.
+        offering: None,
         updated_at: instant(row.updated_at),
         updated_by: serde_json::from_str(&row.updated_by_json)?,
     })
@@ -223,7 +225,11 @@ pub async fn set_need(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
         return Err(Refusal::malformed("/path/need", "is not the path of a need").into());
     }
     call.expect_version(environment.values_revision)?;
-    let SetNeedValues { values } = call.body()?;
+    let SetNeedValues { values, offering } = call.body()?;
+    // The member `offering` is not advertised, so the request is refused before it gets here; exactly one is named.
+    let (Some(values), None) = (values, offering) else {
+        return Err(Refusal::unprocessable("/body", "names exactly one of values and offering").into());
+    };
     if declared_contract(tx, environment).await?.host_supplied.contains(need) {
         return Err(Refusal::unprocessable("/path/need", "is a need the host supplies itself").into());
     }

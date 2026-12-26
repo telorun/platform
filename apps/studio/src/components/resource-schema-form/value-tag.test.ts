@@ -22,7 +22,7 @@ describe("offeredValueTags", () => {
   });
 
   it("offers an embed where its produced type satisfies the slot", () => {
-    expect(ids({ type: "string" }, null)).toEqual(["include-text"]);
+    expect(ids({ type: "string" }, null)).toEqual(["include-text", "native-path"]);
     expect(ids({ "x-telo-type": "Telo.Bytes" }, null)).toEqual(["include-bytes"]);
     expect(ids({ type: "string", "x-telo-type": "Telo.HostPath" }, null)).toContain("module-path");
   });
@@ -35,7 +35,7 @@ describe("offeredValueTags", () => {
   });
 
   it("offers the file embeds at a slot that declares no type, and a location only on a host path", () => {
-    expect(ids({}, null).sort()).toEqual(["include-bytes", "include-text"]);
+    expect(ids({}, null).sort()).toEqual(["include-bytes", "include-text", "native-path"]);
   });
 
   it("offers no module-file tag where the document is never instantiated", () => {

@@ -46,8 +46,16 @@ async fn conforms(program: &Program, address: &str) {
     let issued = client.exchange("sign-in", json!({ "code": code })).await.ok();
     let token = issued["token"].as_str().unwrap();
     released(&store, TELO).await;
-    let agent = enrolled_agent(&client.with_token(token), "machine", FakeAgentOptions::default()).await;
-    agent.script().lock().unwrap().contract.application.name = "Hello".into();
+    // An agent that lists scale to zero, running an app that listens: the placement is `optional` and the app can sleep.
+    let options = FakeAgentOptions { features: vec!["scaleToZero".into()], ..FakeAgentOptions::default() };
+    let agent = enrolled_agent(&client.with_token(token), "machine", options).await;
+    let script = agent.script();
+    {
+        let mut script = script.lock().unwrap();
+        script.contract.application.name = "Hello".into();
+        let port = json!({ "name": "http", "env": "PORT", "default": 8080, "protocol": "http", "transport": "tcp", "exposure": "network" });
+        script.contract.inputs = json!({ "variables": [], "secrets": [], "ports": [port] }).as_object().cloned().unwrap();
+    }
     let _agent = Working::start(agent);
     let file = program.state.path().join("archive");
     let hello = archive("Hello", b"kind: Telo.Application\n");

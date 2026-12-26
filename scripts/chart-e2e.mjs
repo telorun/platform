@@ -209,9 +209,9 @@ function configurations() {
         gateway: { name: "public", create: true, className: ENVOY_GATEWAY.class, dataPlaneNamespaces: [ENVOY_GATEWAY.namespace] },
         storage: { storageClass: "standard" },
         closures: { storageClass: "standard", size: "2Gi", accessMode: "ReadWriteOnce" },
-        limits: { preparation },
+        limits: { preparation, scaleToZero: "required" },
       }),
-      expect: { checks: "pass", route: "gateway", deploy: true },
+      expect: { checks: "pass", route: "gateway", deploy: true, sleeps: true },
     },
     {
       // A second release beside the first, under another prefix, on the layer the first did not take.
@@ -270,10 +270,10 @@ function configurations() {
         runtimeImage: { repository: repositoryOf(runtimeImage), pullSecrets: [PULL_SECRET] },
         storage: { storageClass: "nfs" },
         closures: { storageClass: "nfs", size: "2Gi", accessMode: "ReadWriteMany" },
-        limits: { preparation },
+        limits: { preparation, scaleToZero: "required" },
       }),
       prepare: () => kubectl(["-n", "telo-agent", "create", "secret", "docker-registry", PULL_SECRET, "--docker-server=kind-registry:5000", "--docker-username=e2e", "--docker-password=e2e"]),
-      expect: { checks: "pass", route: "ingress", deploy: true, rwx: true },
+      expect: { checks: "pass", route: "ingress", deploy: true, rwx: true, sleeps: true },
     },
     {
       // An image by digest and the other architecture, which no kind node on CI has: rendered, never installed.
@@ -380,6 +380,7 @@ function configurations() {
           certificates: { internalIssuer: "telo-internal-ca" },
           storage: { storageClass: "standard" },
           closures: { storageClass: "standard", size: "2Gi", accessMode: "ReadWriteOnce" },
+          limits: { memoryMiB: 4096, scaleToZero: "required" },
         },
       }),
       prepare: () => {
@@ -433,6 +434,8 @@ const REFUSALS = [
   { name: "an issuer beside external certificates", set: ["certificates.external=true", "certificates.dns01Issuer=i"], says: "certificates.external means certificates are held outside Telo" },
   { name: "a Gateway to make with no class", set: ["gateway.create=true", "gateway.name=g"], says: "gateway.create needs gateway.name and gateway.className" },
   { name: "a limit the agent does not know", set: ["limits.cpuMillicores=1"], says: "cpuMillicores" },
+  { name: "a scale to zero that is no limit", set: ["limits.scaleToZero=optional"], says: "limits.scaleToZero" },
+  { name: "a range of activator ports", set: ["kubernetes.activatorPortRange=1-2"], says: "kubernetes" },
   { name: "an unknown mode", set: ["routing.mode=sometimes"], says: "routing.mode" },
   { name: "the old agent.resources", set: ["agent.resources.limits.cpu=1"], says: "top-level values now" },
   { name: "an upstream that is no Service address", set: ["controlPlane.upstream=https://cp.example.com:443"], says: "controlPlane.upstream" },
@@ -450,6 +453,7 @@ const CONTROL_PLANE_REFUSALS = [
   { name: "replicas on file blobs", set: ["replicas=2", "database.existingSecret=d", "encryptionKey.existingSecret=k", "backups.url=s3://b"], says: "replicas above 1 need" },
   { name: "a database without a key", set: ["database.existingSecret=d"], says: "encryptionKey.existingSecret is unset" },
   { name: "an agent that updates itself", set: ["agent.update=automatic"], says: "`helm upgrade` moves the agent with its control plane" },
+  { name: "a limit of its agent's that is none", set: ["agent.limits.scaleToZero=optional"], says: "limits.scaleToZero" },
   { name: "an enrollment token beside the chart's Secret", set: ["agent.enrollment.token=tet_x"], says: "enrollment.token" },
   { name: "the agent's own refusal: a release namespace it makes", set: [], namespace: "telo-state", says: "is a name the agent makes namespaces under" },
   { name: "a session agent file key nobody reads", set: ["sessionAgent.definition.portEnvv=PORT"], says: "portEnvv" },
@@ -532,12 +536,20 @@ function assertRights(configuration, objects) {
   const install = "deploy.telo.run/install";
   if (deployment?.spec.template.metadata.labels[install] !== release) problems.push("the pod does not carry the install label");
   if (relay?.spec.podSelector.matchLabels[install] !== release) problems.push("the relay's policy does not select this install's pod alone");
-  const sources = (relay?.spec.ingress ?? []).flatMap((rule) => rule.from);
+  const [relayRule, activatorRule, ...otherRules] = relay?.spec.ingress ?? [];
+  if (otherRules.length > 0) problems.push("the agent's pod is reached by more than the relay's and the activator's sources");
+  if (relayRule?.ports.map((port) => port.port).join() !== "8443") problems.push(`the relay's sources reach ports ${JSON.stringify(relayRule?.ports)}`);
+  const sources = relayRule?.from ?? [];
   if (sources.some((peer) => peer.namespaceSelector.matchLabels[install] !== release)) problems.push("the relay admits a namespace of another install");
   const peers = sources.map((peer) => `${Object.values(peer.namespaceSelector.matchLabels).filter((value) => value !== release).join()}/${peer.podSelector.matchLabels["deploy.telo.run/role"]}`);
   const admitted = peers.length === 3 && /-closures\/preparation$/.test(peers[0]) && peers[1] === "environment/copy" && peers[2] === "session/session-slot";
   if (!admitted) problems.push(`the relay admits ${peers.join(", ")}: only preparation, copy and session slot pods`);
+  problems.push(...activatorProblems(configuration, objects, activatorRule));
+  const slices = role?.rules.find((rule) => rule.resources.includes("endpointslices"));
+  if (JSON.stringify(slices) !== JSON.stringify({ apiGroups: ["discovery.k8s.io"], resources: ["endpointslices"], verbs: ["get", "list", "watch", "create", "patch", "delete"] })) problems.push(`${release}-namespace holds ${slices?.verbs ?? "nothing"} on endpointslices`);
   const policy = objects.find((object) => object.kind === "ValidatingAdmissionPolicy");
+  const sliceRule = policy?.spec.validations.find((validation) => validation.expression.includes("EndpointSlice"))?.expression ?? "";
+  if (!sliceRule.includes("object.metadata.name == 'app-activator'") || !sliceRule.includes("size(object.endpoints) <= 1") || !sliceRule.includes(`endpoint.targetRef.namespace == '${release}'`)) problems.push("the confinement does not hold an application's slices to app-activator and one pod of the release namespace");
   if (policy?.spec.failurePolicy !== "Fail" || objects.find((object) => object.kind === "ValidatingAdmissionPolicyBinding")?.spec.validationActions?.join() !== "Deny") problems.push("the confinement does not deny and fail closed");
   const namespacesRule = policy?.spec.matchConstraints.resourceRules.find((rule) => rule.resources.includes("namespaces"));
   if (!namespacesRule?.operations.includes("DELETE")) problems.push("the confinement does not judge the deletion of a namespace");
@@ -555,6 +567,26 @@ function assertRights(configuration, objects) {
   if (relayService?.spec.selector) problems.push(`Service ${release}-relay selects pods: a waiting agent would be sent the relay`);
   if (objects.some((object) => object.kind === "EndpointSlice")) problems.push("the chart renders an EndpointSlice: the agent makes and owns the relay's, and Helm would conflict with it");
   if (problems.length > 0) throw new Error(`${configuration.name}: ${problems.join("; ")}`);
+}
+
+/** What is wrong with who reaches the activator: the sources of an application's own routed ports, at the ports the agent is told, and the limit it is told. */
+function activatorProblems(configuration, objects, rule) {
+  const problems = [];
+  const given = configuration.values(renderEnv);
+  const values = configuration.chart === "control-plane" ? given.agent ?? {} : given;
+  const rendered = objects.filter((object) => object.kind === "ConfigMap").map((object) => object.data?.["config.yaml"]).find(Boolean);
+  const config = rendered ? parse(rendered) : {};
+  const [first, last] = (config.kubernetes?.activatorPortRange ?? "").split("-").map(Number);
+  if (JSON.stringify(rule?.ports) !== JSON.stringify([{ port: first, endPort: last, protocol: "TCP" }]) || !(first < last)) problems.push(`the activator listens at ${config.kubernetes?.activatorPortRange}, and the NetworkPolicy admits ${JSON.stringify(rule?.ports)}`);
+  const gateway = values.routing?.mode === "gateway" || (values.gateway?.name && (values.routing?.mode ?? "auto") === "auto");
+  const planes = gateway ? values.gateway.dataPlaneNamespaces ?? [] : [];
+  const layer = planes.length > 0
+    ? planes.map((name) => ({ namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": name } } }))
+    : [{ namespaceSelector: { matchExpressions: [{ key: "deploy.telo.run/role", operator: "NotIn", values: ["environment", "session", "check", "state", "closures", "edge"] }] } }];
+  const edge = { namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": `${values.namespacePrefix ?? "telo"}-edge`, "deploy.telo.run/install": configuration.release } } };
+  if (JSON.stringify(rule?.from) !== JSON.stringify([...layer, edge])) problems.push(`the activator is reached from ${JSON.stringify(rule?.from)}: only the routing layer and the agent's edge`);
+  if (config.limits?.scaleToZero !== values.limits?.scaleToZero) problems.push(`the agent is told limits.scaleToZero ${config.limits?.scaleToZero}, not ${values.limits?.scaleToZero}`);
+  return problems;
 }
 
 /** What telo-control-plane promises of its rights and its reach, read off the render. */
@@ -1183,6 +1215,7 @@ async function verify(configuration, { target, env, ...images }) {
     await checkRelayUnreachable(prefix, release);
     await checkRelaySlices(release);
     await checkAnswers(host, expect.route);
+    if (expect.sleeps) await checkSleepsAndWakes(host, expect.route, prefix, release);
     if (expect.sessionHosts) await checkSessionHosts(prefix);
     if (expect.sessions) await checkSessions({ name: configuration.name, plane: currentPlane, target, prefix, route: expect.route });
     await checkUninstallKeepsApps(configuration, target, prefix, env);
@@ -1237,6 +1270,9 @@ function checkRights(release, prefix) {
   refused("an Ingress x in the release namespace", ingress("x", "x"), policy);
   refused("a route of the release namespace to another Service", ingress("control-plane-x", "x"), policy);
   refused("an Ingress that configures the controller", ingress("control-plane-x", "x", state, { "nginx.ingress.kubernetes.io/server-snippet": "location /x { return 200; }" }), policy);
+  const slice = (name, namespace, service) => ({ apiVersion: "discovery.k8s.io/v1", kind: "EndpointSlice", metadata: { name, namespace, labels: { "kubernetes.io/service-name": service, "endpointslice.kubernetes.io/managed-by": "telo-agent" } }, addressType: "IPv4", ports: [{ name: "p80", port: 20000, protocol: "TCP" }], endpoints: [] });
+  refused("an EndpointSlice of another Service in the release namespace", slice("x", release, "x"), policy);
+  refused("an EndpointSlice where no application runs", slice("app-activator", state, "app"), policy);
   refused("a Service with an external address", { apiVersion: "v1", kind: "Service", metadata: { name: "s", namespace: state }, spec: { ports: [{ port: 80 }], externalIPs: ["192.0.2.1"] } }, policy);
   // A namespace the agent did not make, which its rights alone let it delete: the release's own. (`default` would prove
   // nothing: the API server keeps it from deletion itself, before the policy is asked.)
@@ -1314,6 +1350,33 @@ async function checkAnswers({ host }, route) {
   } finally {
     forwarding.kill();
   }
+}
+
+/**
+ * An environment nobody connects to is stopped and its connections led to the agent, beside Kubernetes' own slices of
+ * its Service; no application reaches the activator; and the next request starts it and is answered. The agent stops it
+ * 600 seconds after the last connection, a time nothing shortens.
+ */
+async function checkSleepsAndWakes({ namespace, host }, route, prefix, release) {
+  const slicesOf = () => JSON.parse(kubectl(["-n", namespace, "get", "endpointslices", "-l", "kubernetes.io/service-name=app", "-o", "json"])).items;
+  const managedBy = (manager) => slicesOf().filter((slice) => slice.metadata.labels["endpointslice.kubernetes.io/managed-by"] === manager).map((slice) => slice.metadata.name);
+  const instances = () => kubectl(["-n", namespace, "get", "pods", "-l", "deploy.telo.run/workload=app", "-o", "name"]).split("\n").filter(Boolean).length;
+  const own = managedBy("endpointslice-controller.k8s.io");
+  await until(`the application of ${namespace} is stopped once nobody uses it`, 900, () => ({ ok: instances() === 0 && managedBy("telo-agent").join() === "app-activator", detail: `${instances()} instances, slices of the agent's: ${managedBy("telo-agent").join() || "none"}` }));
+  const kept = managedBy("endpointslice-controller.k8s.io");
+  if (own.length === 0 || own.some((name) => !kept.includes(name))) throw new Error(`Kubernetes' own slices of ${namespace} were ${own.join()} and are ${kept.join()}`);
+  const activator = slicesOf().find((slice) => slice.metadata.name === "app-activator");
+  const [endpoint] = activator.endpoints;
+  if (endpoint.targetRef?.kind !== "Pod" || endpoint.targetRef.namespace !== release) throw new Error(`app-activator leads to ${JSON.stringify(endpoint)}, not to the agent's pod`);
+  await checkUnreachable(prefix, "the activator", [`${endpoint.addresses[0]}:${activator.ports[0].port}`]);
+  if (instances() !== 0) throw new Error(`an application pod woke ${namespace}`);
+  await checkAnswers({ host }, route);
+  await until(`${namespace} runs and nothing of it leads to the agent`, 60, () => ({ ok: instances() === 1 && managedBy("telo-agent").length === 0, detail: `${instances()} instances, slices of the agent's: ${managedBy("telo-agent").join() || "none"}` }));
+  // The sidecar's request equals its limit, so the pod it joins stays Guaranteed.
+  for (const pod of JSON.parse(kubectl(["-n", namespace, "get", "pods", "-l", "deploy.telo.run/workload=app", "-o", "json"])).items) {
+    if (pod.status.qosClass !== "Guaranteed") throw new Error(`the pod ${pod.metadata.name} of ${namespace} is ${pod.status.qosClass}, not Guaranteed`);
+  }
+  console.log(`${namespace} slept while nobody used it and its next request started it`);
 }
 
 /**

@@ -76,7 +76,8 @@
             "timeoutSeconds": 900,
             "memoryMiB": 1536
           },
-          "grants": []
+          "grants": [],
+          "scaleToZero": "required"
         },
         "routingAddresses": [
           "203.0.113.7"
@@ -349,6 +350,7 @@
           ],
           "replicas": 1,
           "suspended": false,
+          "scaleToZero": true,
           "routes": [
             {
               "need": "site",
@@ -906,6 +908,7 @@
             "wanted": 1,
             "ready": 1
           },
+          "scaledToZero": false,
           "scaling": null,
           "instances": [
             {
@@ -982,6 +985,7 @@
             "wanted": 1,
             "ready": 0
           },
+          "scaledToZero": false,
           "scaling": {
             "code": "capacity_exceeded",
             "message": "There is no room for this where the environment runs.",
@@ -1126,6 +1130,7 @@
             },
             "replicas": 1,
             "suspended": false,
+            "scaleToZero": true,
             "volumeIds": [
               "vol_0000000001"
             ]
@@ -1747,6 +1752,12 @@
       "document": "observed",
       "pointer": "/shares/0/routes/0/host",
       "value": "*.apps.example.com"
+    },
+    {
+      "name": "a word of the limit it does not have",
+      "document": "enrollRequest",
+      "pointer": "/facts/limits/scaleToZero",
+      "value": "optional"
     }
   ],
   "carried": [
@@ -2385,6 +2396,65 @@
         {
           "pointer": "/shares/0/upstream",
           "value": "[fd00::7]:8443"
+        }
+      ]
+    },
+    {
+      "name": "a report of an agent without the feature scaleToZero",
+      "document": "observed",
+      "changes": [
+        {
+          "pointer": "/environments/0/scaledToZero"
+        },
+        {
+          "pointer": "/environments/1/scaledToZero"
+        },
+        {
+          "pointer": "/environments/1/held/scaleToZero"
+        }
+      ]
+    },
+    {
+      "name": "an enrollment of an agent without the feature scaleToZero",
+      "document": "enrollRequest",
+      "changes": [
+        {
+          "pointer": "/facts/limits/scaleToZero"
+        }
+      ]
+    },
+    {
+      "name": "an answer to an agent without the feature scaleToZero",
+      "document": "desired",
+      "changes": [
+        {
+          "pointer": "/deployments/0/scaleToZero"
+        }
+      ]
+    },
+    {
+      "name": "an environment asleep whose last start failed",
+      "document": "observed",
+      "changes": [
+        {
+          "pointer": "/environments/0/replicas/ready",
+          "value": 0
+        },
+        {
+          "pointer": "/environments/0/scaledToZero",
+          "value": true
+        },
+        {
+          "pointer": "/environments/0/instances",
+          "value": []
+        },
+        {
+          "pointer": "/environments/0/scaling",
+          "value": {
+            "code": "rollout_failed",
+            "message": "The app's instances keep exiting (exit code 1).",
+            "detail": "Error: connect ECONNREFUSED 10.0.3.7:5432"
+          }
         }
       ]
     }

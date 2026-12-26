@@ -21,6 +21,7 @@ pub mod projects;
 pub mod publication;
 pub mod retention;
 pub mod rows;
+pub mod scale_to_zero;
 pub mod sessions;
 pub mod shares;
 pub mod slugs;

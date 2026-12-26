@@ -1,0 +1,4 @@
+units:
+  apps/authoring-agent: Added
+body: The authoring agent runs on telo 0.150.0 and its modules, and its guidance about
+  Telo is the one published with that release.

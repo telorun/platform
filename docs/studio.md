@@ -338,7 +338,8 @@ Quit with Ctrl-C.
   15 minutes. The first code redeemed makes the computer's owner account.
 - Its target is `local`: base domain `localhost`, up to 8 sessions, desktop apps
   when it runs in your graphical session, and nothing isolated — everything runs
-  with your access.
+  with your access. Nothing there [scales to zero](scale-to-zero.md#this-computer):
+  its placement is `unavailable`.
 - An app, a session or a build runs the telo release its workspace or deployment
   names: the one it bundles needs no network, and any other is downloaded once
   through its control plane, checked against the signed release, and kept in its
@@ -436,3 +437,13 @@ never shown; a change takes effect with the next deployment. Targets, tokens and
 removing an app stay in the CLI and on the host. Where an environment runs on a
 target that is not isolated (the host target), Studio says that sessions and
 deployments there run with your own access on that machine.
+
+Each environment has a **Scale to zero** switch, which stops its instances while nobody is
+connected and starts them at the next connection (see [Scale to zero](scale-to-zero.md)). It moves
+only where the control plane takes the setting and its placement leaves the choice. Where the
+placement requires it, the switch is on and disabled, with "This placement scales every
+environment to zero"; where it cannot, the switch is off and disabled, with "This placement cannot
+scale an environment to zero". A control plane that serves nothing of the setting shows no switch.
+A refusal, such as `version_not_wakeable` for an app that declares no TCP port open to the network,
+appears at the switch. A sleeping environment reads **Scaled to zero** where the ready count would
+be, and one whose last start failed shows its message with what failed beneath it.

@@ -74,6 +74,12 @@
               "prepare"
             ]
           }
+        },
+        "scaleToZero": {
+          "description": "Whether every environment here scales to zero: stopped after 600 seconds without a connection, and started by the next one. It caps the environment's setting of that name, where every other limit caps the target's: `required` puts it on for all of them, and left out whoever deploys chooses. Read as the agent starts.",
+          "enum": [
+            "required"
+          ]
         }
       }
     },
@@ -356,6 +362,11 @@
           "type": "string",
           "pattern": "^[a-z]([a-z0-9-]*[a-z0-9])?$",
           "maxLength": 63
+        },
+        "activatorPortRange": {
+          "description": "The ports of the agent's pod its activator holds a sleeping environment's connections at, <first>-<last>, which the chart's NetworkPolicy admits. Without it nothing scales to zero.",
+          "type": "string",
+          "pattern": "^[0-9]{1,5}-[0-9]{1,5}$"
         },
         "namespaceRole": {
           "description": "The ClusterRole holding what the agent does inside each namespace it makes, which it binds to its own ServiceAccount there by the RoleBinding agent: <helm release>-namespace.",

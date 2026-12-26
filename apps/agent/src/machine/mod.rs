@@ -41,7 +41,7 @@ use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 use telo_agent_protocol::{
-    PublicListener,
+    wakeable_ports, ApplicationContract, PresentEnvironment, PublicListener,
     Allocated, Capability, CapabilityStatus, CheckResult, CheckStatus, ClosureReference, DesiredEnvironment,
     DesiredSession, DesiredVolume, Disk, DriverFacts, Facts, InstanceCapacity, PresentPreparation, Redactor, RouteUse, RoutingState,
     Runtime, SealedFor, StorageGuarantee, StorageOffering, StoragePerformance, VolumeAccess, VolumeState,
@@ -62,7 +62,7 @@ use self::router::{RouterHost, RouterProgram, SessionRouting};
 use self::run::{Leads, Run};
 use self::subnets::{routed, Allocator, Subnet};
 use self::volumes::Volumes;
-use crate::bounds::{FILTER_PAUSE, PREPARATION_CPU_MILLICORES, PREPARATION_MEMORY_MIB, PREPARATION_WITHIN, RECONCILE};
+use crate::bounds::{ACTIVATOR_PORTS, FILTER_PAUSE, PREPARATION_CPU_MILLICORES, PREPARATION_MEMORY_MIB, PREPARATION_WITHIN, RECONCILE};
 use crate::config::Config;
 use crate::driver::{
     outcome, Context, Driver, EnvironmentView, Faults, ForwardView, Output, OutputRequest, PreparationFailure,
@@ -72,6 +72,8 @@ use crate::error::Refusal;
 use crate::files::{blocking, remove_tree};
 use crate::holdings::{Changed, Holdings};
 use crate::instants::now;
+use crate::scale_to_zero::activator::Activator;
+use crate::scale_to_zero::{in_force, Timing};
 use crate::sessions::routes::Unrouted;
 use crate::sessions::Sessions;
 use crate::ledger::{contract_id, read_document, write_document, Kind};
@@ -89,6 +91,8 @@ pub struct MachineParts {
     pub memory_mib: Option<u64>,
     /// What both parts of being healthy hold for.
     pub healthy_for: Duration,
+    /// When an environment that scales to zero is stopped, where the driver does that.
+    pub scale_to_zero: Timing,
     /// What a volume copy's work on files is bounded by.
     pub copy_limits: copy_send::CopyLimits,
     /// What runs a session's front: this program, where it is not given.
@@ -168,6 +172,12 @@ pub struct Machine {
     ports: RefCell<ports::Ports>,
     /// The loopback ports each session's front listened on last, by name: a front made again asks for them first.
     front_ports: RefCell<BTreeMap<String, BTreeMap<String, u16>>>,
+    /// What holds the connections of environments that sleep, and which of its loopback ports is whose.
+    activator: Activator,
+    activator_ports: RefCell<ports::Ports>,
+    scale_to_zero: Timing,
+    /// The ports whose connections start a version, by its closure's digest, of every closure asked about.
+    wakeable: RefCell<BTreeMap<String, Rc<Vec<String>>>>,
     /// Where routes lead to instances themselves: since when each environment's endpoint was in a table in force.
     edge_led: RefCell<BTreeMap<(String, SocketAddr), i64>>,
     /// The control plane's last answer holds `desktopHost`, so it reads an environment's `finished`.
@@ -207,6 +217,18 @@ impl Machine {
                 host: parts.instances.host(),
                 ports: RefCell::default(),
                 front_ports: RefCell::default(),
+                activator: Activator::new({
+                    let me = Weak::clone(me);
+                    move |id| {
+                        let environment = me.upgrade().and_then(|me: Rc<Self>| me.environments.borrow().get(id).cloned());
+                        if let Some(environment) = environment {
+                            environment.woken();
+                        }
+                    }
+                }),
+                activator_ports: RefCell::new(ports::Ports::within(ACTIVATOR_PORTS)),
+                scale_to_zero: parts.scale_to_zero,
+                wakeable: RefCell::default(),
                 edge_led: RefCell::default(),
                 desktop_spoken: Cell::new(false),
                 quitting: Cell::new(false),
@@ -282,16 +304,16 @@ impl Machine {
         let capacity = self.found.borrow().capacity.clone();
         let limits = self.config.limits.as_ref();
         let instance = limits.and_then(|limits| limits.instance.as_ref());
-        Room {
-            memory_mib: least(
+        Room::of(
+            least(
                 self.memory_mib.unwrap_or(capacity.memory_mib),
                 [limits.and_then(|limits| limits.memory_mib), self.setting(&["memoryMiB"])],
             ),
-            cpu_millicores: least(
+            least(
                 capacity.cpu_millicores,
                 [instance.and_then(|of| of.cpu_millicores), self.setting(&["instance", "cpuMillicores"])],
             ),
-        }
+        )
     }
 
     /// The hosts this machine's own control plane is answered at, as the desired state read last says. Until an
@@ -684,6 +706,87 @@ impl Machine {
         holding
     }
 
+    // ---- scale to zero
+
+    /// Whether an environment scales to zero here.
+    fn scales(&self, environment: &PresentEnvironment) -> bool {
+        self.instances.scales_to_zero() && in_force(&self.config, environment)
+    }
+
+    /// The ports whose connections start what is made of a closure, by its contract; `None` where that is not kept.
+    async fn wakeable_ports(&self, digest: &str) -> Result<Option<Rc<Vec<String>>>, crate::ledger::LedgerError> {
+        if let Some(ports) = self.wakeable.borrow().get(digest) {
+            return Ok(Some(Rc::clone(ports)));
+        }
+        let (Ok(holdings), Some(id)) = (self.holdings(), contract_id(digest)) else { return Ok(None) };
+        let contract: Option<ApplicationContract> = read_document(holdings.ledger(), Kind::Contract, &id).await?;
+        let Some(contract) = contract else { return Ok(None) };
+        let ports = Rc::new(wakeable_ports(&contract.inputs));
+        self.wakeable.borrow_mut().insert(digest.to_owned(), Rc::clone(&ports));
+        Ok(Some(ports))
+    }
+
+    /// Has the activator listen for the ports of an environment that a connection starts it by and that have an
+    /// address, each where the record says it is, for the life of its name; one that something else of the machine
+    /// listens at is given up for another, in the record before it is used. Where it listens, by name.
+    async fn activate(&self, id: &str, run: &mut Run) -> Result<BTreeMap<String, SocketAddr>, String> {
+        let mut names = BTreeSet::new();
+        for version in [&run.serving, &run.rolling].into_iter().flatten() {
+            let ports = self.wakeable_ports(&version.deployment.closure.digest).await.map_err(|error| error.to_string())?;
+            names.extend(ports.iter().flat_map(|ports| ports.iter()).filter(|name| run.service_ports.contains_key(*name)).cloned());
+        }
+        let mut at = self.activator.listens(id);
+        at.retain(|name, _| names.contains(name));
+        let missing: Vec<String> = names.into_iter().filter(|name| !at.contains_key(name)).collect();
+        if !missing.is_empty() {
+            let had = missing.iter().filter_map(|name| Some((name.clone(), *run.activator_ports.get(name)?))).collect();
+            let start = ports::start_within(&ACTIVATOR_PORTS);
+            let given = self.activator_ports.borrow_mut().keep(id, &had, &missing, start, ports::free);
+            let given = given.ok_or("no loopback port is left for the activator to listen at")?;
+            if given != had {
+                run.activator_ports.extend(given.clone());
+                let holdings = self.holdings().map_err(|error| error.why().to_owned())?;
+                let kept = write_document(holdings.ledger(), Kind::Run, id, run).await;
+                kept.map_err(|error| error.to_string())?;
+                self.faults.reached("activator.recorded").await;
+            }
+            at.extend(given.into_iter().map(|(name, port)| (name, SocketAddr::from((ports::LOOPBACK, port)))));
+        }
+        let listening = self.activator.listen(id, &at);
+        listening.map_err(|error| format!("the activator cannot listen for it: {error}"))?;
+        Ok(at)
+    }
+
+    /// Whether each of these environments was used since it was asked last: a connection to its address is open, or
+    /// was opened meanwhile, or the activator carries one. One of which that cannot be told is used.
+    async fn used(&self, ids: &[String]) -> BTreeSet<String> {
+        let mut used = self.filtering.used(ids).await.unwrap_or_else(|why| {
+            tracing::warn!(why, "whether applications are used cannot be told: they are taken to be");
+            ids.iter().cloned().collect()
+        });
+        used.extend(ids.iter().filter(|id| self.activator.carries(id)).cloned());
+        used
+    }
+
+    /// Looks, for as long as the agent runs, at which environments nobody uses any more.
+    async fn look_for_quiet(self: Rc<Self>) {
+        loop {
+            tokio::time::sleep(self.scale_to_zero.look_every).await;
+            let of = self.environments.borrow();
+            let watched: Vec<(String, Rc<Environment>)> =
+                of.iter().filter(|(_, one)| one.sleep().watched()).map(|(id, one)| (id.clone(), Rc::clone(one))).collect();
+            drop(of);
+            let ids: Vec<String> = watched.iter().map(|(id, _)| id.clone()).collect();
+            let used = self.used(&ids).await;
+            let at = tokio::time::Instant::now();
+            for (id, environment) in watched {
+                if environment.sleep().looked(used.contains(&id), at) {
+                    environment.woken();
+                }
+            }
+        }
+    }
+
     // ---- environments
 
     fn spawn(&self, id: &str) {
@@ -713,16 +816,19 @@ impl Machine {
             self.instances.seen(None).await.ok().map(|seen| {
                 seen.into_iter().filter(|seen| seen.state == SeenState::Running).map(|seen| seen.id).collect()
             });
-        let mut ids = Vec::new();
+        let (mut ids, mut asleep) = (Vec::new(), Vec::new());
         for (id, head) in holdings.environments.all() {
             let run: Option<Run> = read_document(holdings.ledger(), Kind::Run, &id).await.map_err(failed)?;
             if run.is_none() && !head.present {
                 // It is gone, with everything of it.
                 continue;
             }
-            let run = run.unwrap_or_default();
+            let mut run = run.unwrap_or_default();
             if let Some(subnet) = run.subnet {
                 self.allocator.borrow_mut().hold(&id, subnet);
+            }
+            for port in run.activator_ports.values() {
+                self.activator_ports.borrow_mut().hold(&id, *port);
             }
             for (key, given) in &run.ports {
                 let holder = format!("environment:{id}:{key}");
@@ -731,7 +837,16 @@ impl Machine {
             }
             if let Some(DesiredEnvironment::Present(present)) = holdings.environment(&id).await.map_err(failed)? {
                 let up = |id: &str| running.as_ref().is_none_or(|of| of.contains(id));
-                if let Some(service) = run.service(&present, up) {
+                let sleeps = run.asleep.is_some() && self.scales(&present) && !present.suspended;
+                let service = match sleeps {
+                    // Listened at before its address is led there again.
+                    true => {
+                        asleep.push(id.clone());
+                        None
+                    }
+                    false => run.service(&present, up),
+                };
+                if let Some(service) = service {
                     self.filtering.resume(&id, service);
                 }
                 let leads = if self.host { Leads::Instances(&up) } else { Leads::Service };
@@ -747,11 +862,25 @@ impl Machine {
                         cpu_millicores: resources.cpu_millicores,
                         instances: run.admitted,
                         surges: !run.alone(version),
+                        ..Claim::default()
                     };
                     self.admission.borrow_mut().claim(&id, claim);
                 }
             }
             ids.push(id);
+        }
+        // With every record read, no port another environment holds is given to one of these.
+        for id in asleep {
+            let run: Option<Run> = read_document(holdings.ledger(), Kind::Run, &id).await.map_err(failed)?;
+            let mut run = run.unwrap_or_default();
+            let at = self.activate(&id, &mut run).await.unwrap_or_else(|why| {
+                // It leads nowhere until its own step has it listened for.
+                tracing::warn!(environment = id, why, "connections to what sleeps are not held yet");
+                BTreeMap::new()
+            });
+            if let Some(service) = run.service_held(&at) {
+                self.filtering.resume(&id, service);
+            }
         }
         Ok(ids)
     }
@@ -805,6 +934,7 @@ impl Machine {
         if self.fetching.get() > 0 {
             return Ok(());
         }
+        self.wakeable.borrow_mut().retain(|digest, _| closures.contains(digest));
         self.closures.retain(&closures).await.map_err(|error| EngineError::Unavailable(error.to_string()))?;
         let failed = |error: crate::ledger::LedgerError| EngineError::Unavailable(error.to_string());
         let holdings = self.holdings()?;
@@ -1339,6 +1469,9 @@ impl Driver for Machine {
             }
             self.route_shares();
             spawn_local(Rc::clone(&me).keep_filtered());
+            if self.instances.scales_to_zero() {
+                spawn_local(Rc::clone(&me).look_for_quiet());
+            }
             spawn_local(Rc::clone(&me).tend());
             spawn_local(me.tend_versions());
             Ok(())
@@ -1447,6 +1580,10 @@ impl Driver for Machine {
 
     fn prepare<'a>(&'a self, item: &'a PresentPreparation) -> Work<'a, Result<Prepared, PreparationFailure>> {
         Box::pin(preparing::prepare(self, item))
+    }
+
+    fn scales_to_zero(&self) -> bool {
+        self.instances.scales_to_zero()
     }
 
     fn features(&self, features: &[String]) {

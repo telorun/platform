@@ -1,0 +1,5 @@
+units:
+  packages/agent-protocol: Added
+body: "The agent protocol carries scale to zero: the feature scaleToZero, an
+  environment's scaleToZero and scaledToZero, facts.limits.scaleToZero, and
+  is_wakeable."

@@ -1,0 +1,5 @@
+units:
+  apps/control-plane: Added
+body: A deployer can scale an environment to zero with the deploy protocol's
+  scale.toZero; the chart's agent.limits.scaleToZero requires it; a failed start is told
+  with its message and detail.

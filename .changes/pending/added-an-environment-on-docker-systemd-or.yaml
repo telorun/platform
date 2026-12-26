@@ -1,0 +1,5 @@
+units:
+  apps/agent: Added
+body: "An environment on Docker, systemd or Kubernetes scales to zero: it stops after
+  600 seconds without a connection and the next one starts it; limits.scaleToZero:
+  required makes every one do so."

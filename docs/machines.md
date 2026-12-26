@@ -225,10 +225,32 @@ goes on. Instances and the edge are separate units and run through all of it.
 ## This computer
 
 The **This computer** driver of [`telo-studio-server`](studio.md#this-computer) is not a machine
-driver, and differs in one thing you may meet here: a quit is capped. The program that owns the
+driver, and differs in two things you may meet here: it does not [scale to zero](scale-to-zero.md#this-computer),
+and a quit is capped. The program that owns the
 agent asks it to quit within 10 seconds, so every instance is stopped within the smaller of its
 `stopSeconds` and the time left, and what still lives at the end is killed. A rollout, a stop and
 a redeploy there still wait for `stopSeconds` in full, as on every driver.
+
+## Scale to zero
+
+An environment set to [scale to zero](scale-to-zero.md), or every one where the agent's
+`limits.scaleToZero` is `required`, is stopped once nobody has been connected to it for 600
+seconds, and started by the next connection, which waits for the start. Its address leads to the
+agent while it sleeps and to the instances while it runs, by the same change of the packet filter
+that moves an address between versions, so a connection to a running environment never passes
+through the agent.
+
+- **Idle is read twice:** the kernel's connection tracking must hold no connection to the address
+  (`TIME_WAIT` and `CLOSE` aside), and a counter of connections opened must not have moved since the
+  last look, every 30 seconds. Reading the tracking needs `nf_conntrack_netlink`, which the kernel
+  loads when asked; where it cannot be read every application is taken to be in use, and the
+  agent's output says so. Application and session networks coming and going start nothing over.
+- **While the agent restarts, nothing listens for a sleeping environment.** The edge dials again for
+  30 seconds, or the environment's `holdSeconds`, and the agent that comes back answers it.
+- **A sleeping environment keeps its claim** on the machine's memory and CPU, so a wake finds room; its
+  memory and processes are freed. What sleeps stays asleep over a restart of the machine.
+- **Every held connection is two open files,** so the agent raises its open-file limit to the hard
+  limit as it starts, and says in its output where it cannot. At most 256 are held per environment.
 
 ## Removing it
 

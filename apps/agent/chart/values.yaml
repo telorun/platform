@@ -65,7 +65,8 @@ closures:
 network:
   egressExcept: []
 
-# The agent's `limits`: memoryMiB, instance.cpuMillicores, preparation.{timeoutSeconds,memoryMiB,cpuMillicores}, grants.
+# The agent's `limits`: memoryMiB, instance.cpuMillicores, preparation.{timeoutSeconds,memoryMiB,cpuMillicores}, grants,
+# and scaleToZero, whose one value `required` stops every environment while nobody is connected, whatever its deployer asks.
 limits: {}
 
 # The agent's `sessions`: user.{uid,gid}, resources.{memoryMiB,cpuMillicores}, containers.max, and each

@@ -16,6 +16,7 @@ use support::*;
 use telo_agent::driver::Faults;
 use telo_agent::machine::nf_table::NfTable;
 use telo_agent::machine::packet_filter::PacketFilter;
+use telo_agent::scale_to_zero::Timing;
 use telorun_http_transport::http::Method;
 
 /// Run by the others, in a container that has the right to the machine's network.
@@ -1551,6 +1552,81 @@ fn a_load_across_the_first_ready_of_an_app_whose_every_instance_was_killed_ends_
         let answered = tokio::task::spawn_blocking(move || held.wait_with_output().unwrap()).await.unwrap();
         assert_eq!(String::from_utf8(answered.stdout).unwrap(), "many\n 200");
         eventually("the suspension is loaded", || async { loaded(&state) != before }).await;
+    });
+}
+
+/// Two applications that scale to zero behind a real proxy and packet filter: one sleeps once nobody asks for it,
+/// and its next request starts it, an agent that comes again meanwhile included; the other is kept by a WebSocket.
+#[test]
+fn an_app_nobody_uses_sleeps_and_the_next_request_starts_it() {
+    if !docker_tests() {
+        return;
+    }
+    const TEST: &str = "an_app_nobody_uses_sleeps_and_the_next_request_starts_it";
+    let Some(table) = with_own_table(TEST, "the_table_is_removed") else { return };
+    on_thread(|| async {
+        let control_plane = ControlPlane::start().await;
+        let mut of = Deploying::ready(&control_plane, 49).await;
+        of.machine.table = Some(table);
+        of.machine.edge_options = Some(edge_options(&telo_agent::random::random_hex::<6>().unwrap()));
+        of.machine.scale_to_zero =
+            Some(Timing { idle_after: Duration::from_secs(3), look_every: Duration::from_millis(200) });
+        of.machine.start(Faults::default()).await;
+        let of = of.app().await;
+        let state = of.machine.state.path().to_owned();
+        assert_eq!(of.settled(&of.deploy(&serving("Shop", "shop")).await).await["status"], "healthy");
+        let sockets = of.another_app("Sockets").await;
+        assert_eq!(of.settled(&of.deploy_to(&sockets, &echoing("Sockets")).await).await["status"], "healthy");
+        let Asked { url, protocols, .. } = answering(&of, &of.environment, "shop", None).await;
+        let asked = format!("curl -s {} -m 60 -w ' %{{http_code}}' '{url}'", protocols[0]);
+        let mut socket = websocket(&of, &sockets, None).await;
+        let kept = instances_of(&sockets);
+        let routed = loaded(&state);
+
+        let to_zero = serde_json::json!({ "scaleToZero": true });
+        for environment in [&sockets, &of.environment] {
+            of.operate(environment, "scale", to_zero.clone()).await;
+        }
+        let path = format!("environments/{}", of.environment);
+        let told = || async {
+            let now = of.admin.get(&path).await;
+            (now["scaledToZero"] == true, now["readyReplicas"].as_u64(), now["scaleStatus"].as_str().map(str::to_owned))
+        };
+        let applied = Some("applied".to_owned());
+        let sleeps = async || {
+            // The control plane is told a moment later, and may know of an earlier sleep.
+            let runs = || !instances_of(&of.environment).is_empty();
+            eventually("it sleeps", || async { !runs() && told().await == (true, Some(0), applied.clone()) }).await;
+        };
+        sleeps().await;
+        // What it wrote is gone with its instances, and reading that starts nothing.
+        let logs = of.admin.read(&format!("{path}/logs?follow=false")).await;
+        assert!(logs.contains(r#""type":"end","code":"complete""#), "{logs}");
+        assert_eq!(said(&asked).await, "shop\n 200");
+        eventually("it is told", || async { told().await == (false, Some(1), applied.clone()) }).await;
+        sleeps().await;
+
+        // Nobody listens for it while there is no agent: the request waits at the edge, which outlives it.
+        of.machine.kill().await;
+        let held = Command::new("sh").arg("-c").arg(&asked).stdout(Stdio::piped()).spawn().unwrap();
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert_eq!(instances_of(&of.environment), Vec::<String>::new());
+        of.machine.start(Faults::default()).await;
+        let answered = tokio::task::spawn_blocking(move || held.wait_with_output().unwrap()).await.unwrap();
+        assert_eq!(String::from_utf8(answered.stdout).unwrap(), "shop\n 200");
+        sleeps().await;
+
+        // The one connection of the other kept it all along, and what serves it is what did.
+        assert_eq!((instances_of(&sockets), socket.try_wait().unwrap()), (kept, None));
+        socket.kill().unwrap();
+        socket.wait().unwrap();
+        eventually("the other sleeps", || async { instances_of(&sockets).is_empty() }).await;
+        // No request opened at zero loaded anything.
+        assert_eq!(loaded(&state), routed);
+        // One that is opened at zero completes.
+        let mut socket = websocket(&of, &sockets, None).await;
+        socket.kill().unwrap();
+        socket.wait().unwrap();
     });
 }
 

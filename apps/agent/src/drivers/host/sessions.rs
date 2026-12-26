@@ -58,7 +58,8 @@ impl HostInstances {
         if self.host.fronts.runs(id) {
             return Some(SeenState::Running);
         }
-        if !directory.join("front.json").is_file() {
+        // One this program did not start ended with the program before, which is no failure: it is made again.
+        if !self.host.fronts.known().iter().any(|known| known == id) {
             return None;
         }
         Some(SeenState::Ended(end_of(&directory).unwrap_or(End {

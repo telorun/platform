@@ -30,6 +30,8 @@ where
             Line::TooLong => too_long(),
             Line::Whole => conversation.answer(&line),
         };
+        // `applied` is a host that answers: the first table is what has the router listen.
+        routes.served().await;
         said(&mut writer, &answer).await?;
     }
 }

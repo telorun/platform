@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 pub mod edge;
+pub mod namespaces;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -312,6 +313,17 @@ fn directory_layer(directory: &Path) -> Vec<u8> {
     tar.stdout
 }
 
+/// A saved layer as the tar its configuration names: an engine whose images are containerd's saves it compressed.
+fn unpacked(layer: &Path) -> Vec<u8> {
+    let bytes = std::fs::read(layer).unwrap();
+    if !bytes.starts_with(&[0x1f, 0x8b]) {
+        return bytes;
+    }
+    let output = Command::new("gzip").arg("-dc").stdin(std::fs::File::open(layer).unwrap()).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    output.stdout
+}
+
 /// The runtime image, made of what the engine holds of a small one.
 pub fn image() -> &'static Image {
     static IMAGE: OnceLock<Image> = OnceLock::new();
@@ -330,7 +342,7 @@ pub fn image() -> &'static Image {
             .as_array()
             .unwrap()
             .iter()
-            .map(|layer| Blob::new(std::fs::read(directory.path().join(layer.as_str().unwrap())).unwrap()))
+            .map(|layer| Blob::new(unpacked(&directory.path().join(layer.as_str().unwrap()))))
             .collect();
         let mut added = program();
         let script = match release() {

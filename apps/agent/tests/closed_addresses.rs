@@ -3,8 +3,10 @@
 
 #![cfg(target_os = "linux")]
 
-use std::process::Command;
+#[path = "support/namespaces.rs"]
+mod namespaces;
 
+use namespaces::in_namespaces;
 use telo_agent::machine::instances::{Closed, Forwarding};
 use telo_agent::machine::nf_table::{ForwardSwitch, NfTable, IP_FORWARD, TABLE};
 use telo_agent::machine::packet_filter::{Filtered, PacketFilter};
@@ -125,8 +127,7 @@ fn link_local_addresses_and_the_control_planes_are_closed_to_instances_alone() {
         eprintln!("skipped: {REQUIRED}=1 runs the tests that make network namespaces");
         return;
     }
-    let output = Command::new("unshare")
-        .args(["--user", "--map-root-user", "--net", "--mount", "sh", "-c", SCRIPT])
+    let output = in_namespaces(SCRIPT)
         .env("TEST", std::env::current_exe().unwrap())
         .output()
         .unwrap();
@@ -239,8 +240,7 @@ fn traffic_within_one_applications_network_passes_and_between_two_is_dropped() {
         eprintln!("skipped: {REQUIRED}=1 runs the tests that make network namespaces");
         return;
     }
-    let output = Command::new("unshare")
-        .args(["--user", "--map-root-user", "--net", "--mount", "sh", "-c", BRIDGES])
+    let output = in_namespaces(BRIDGES)
         .env("TEST", std::env::current_exe().unwrap())
         .output()
         .unwrap();

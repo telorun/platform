@@ -13,6 +13,7 @@ use std::process::Command;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use support::namespaces::in_namespaces;
 use support::{as_network_admin, docker_tests, on_thread, AsNetworkAdmin};
 use telo_agent::machine::instances::{Closed, Forwarding};
 use telo_agent::machine::netfilter::{Attributes, Batch, Connection, DELETE_RULE, DELETE_TABLE};
@@ -288,8 +289,7 @@ fn run_within(test: &str) {
     if !docker_tests() {
         return;
     }
-    let output = Command::new("unshare")
-        .args(["--user", "--map-root-user", "--net", "--mount", "sh", "-c", SCRIPT])
+    let output = in_namespaces(SCRIPT)
         .env("TEST", std::env::current_exe().unwrap())
         .env("WITHIN", test)
         .output()

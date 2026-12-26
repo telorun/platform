@@ -74,7 +74,7 @@ fn another_table_cuts_nothing_that_is_open() {
             let to = if at % 2 == 0 { &c } else { &b };
             edge.apply(&table(&[&first, &second(to)])).await.unwrap();
             let name = if at % 2 == 0 { "c GET " } else { "b GET " };
-            assert_eq!(plain(of.behind, &get("b.example.com", "/")).await.unwrap().body, name);
+            assert_eq!(plain_after_load(of.behind, &get("b.example.com", "/")).await.unwrap().body, name);
         }
         sleep(Duration::from_secs(4)).await;
         assert!(echoes(&mut websocket).await && goes_on(&mut endless).await);
@@ -165,7 +165,7 @@ fn requests_wait_for_the_instance_that_is_replaced() {
         let suspended = route("env_a", "a.example.com", CertificatePolicy::External, Upstreams::Suspended);
         edge.apply(&table(&[&suspended])).await.unwrap();
         let asked = std::time::Instant::now();
-        assert_eq!(plain(of.behind, &get("a.example.com", "/")).await.unwrap().status, 503);
+        assert_eq!(plain_after_load(of.behind, &get("a.example.com", "/")).await.unwrap().status, 503);
         assert!(asked.elapsed() < Duration::from_secs(1), "{:?}", asked.elapsed());
         assert_eq!(plain(of.behind, &get("unknown.example.com", "/")).await.unwrap().status, 404);
     });
@@ -242,7 +242,7 @@ fn it_goes_on_by_itself_and_is_configured_by_its_socket_alone() {
         edge.apply(&table(&[])).await.unwrap();
         assert_eq!(of.proxies().len(), 1);
         let asked = get("127.0.0.1", telo_agent::machine::edge::PEER_ADDRESS_PATH);
-        assert_eq!(plain(of.behind, &asked).await.unwrap().body, "127.0.0.1");
+        assert_eq!(plain_after_load(of.behind, &asked).await.unwrap().body, "127.0.0.1");
         edge.apply(&table(&[&routed])).await.unwrap();
         edge.teardown().await.unwrap();
         assert!(of.proxies().is_empty() && !of.state.path().join("proxy").exists());
@@ -334,10 +334,10 @@ fn the_machines_own_authority_vouches_for_applications_and_the_control_plane() {
         let app = route("env_a", "shop.internal", CertificatePolicy::Internal, service(server.address));
         let family = route("env_b", "*.many.internal", CertificatePolicy::Internal, service(server.address));
         edge.apply(&table_answering(&[&app, &family], &answered)).await.unwrap();
-        eventually("both ready", || async {
-            [&app, &family].iter().all(|route| status(&edge, route).is_some_and(|of| of.tls == TlsState::Ready))
-        })
-        .await;
+        eventually("the application ready", || async { status(&edge, &app).is_some_and(|of| of.tls == TlsState::Ready) }).await;
+        // Each host of a family gets its certificate at its first handshake: there is none to tell of ahead.
+        let told = status(&edge, &family).unwrap();
+        assert_eq!((told.routing, told.tls), (RoutingState::Routed, TlsState::Unknown));
         let told = status(&edge, &app).unwrap();
         assert!(told.certificate.unwrap().issuer.contains("Telo") && told.checked_at.is_some());
         let facts = edge.facts();
@@ -461,7 +461,7 @@ fn another_proxy_takes_over_and_a_kill_at_any_step_leaves_one() {
             let edge = of.open(Faults::default()).await;
             edge.apply(&wanted).await.unwrap();
             eventually(&format!("one after {point}"), || async { of.proxies().len() == 1 }).await;
-            assert_eq!(plain(of.behind, &get("a.example.com", "/")).await.unwrap().body, "a GET ", "{point}");
+            assert_eq!(plain_after_load(of.behind, &get("a.example.com", "/")).await.unwrap().body, "a GET ", "{point}");
             let memory = docker(&["inspect", "-f", "{{.HostConfig.Memory}}", &of.proxies()[0]]);
             assert_eq!(memory, ((400 + at as u64) << 20).to_string(), "{point}");
         }

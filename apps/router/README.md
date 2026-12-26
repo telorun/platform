@@ -21,7 +21,7 @@ Every socket it binds is mode 0600, so only its own user connects: the edge runs
 
 It logs to stderr, one line each. SIGTERM or Ctrl-C stops it: it accepts nothing more, connections have the grace to end, the rest are cut off, and it exits 0. A failure to start exits 1, a usage error 2.
 
-**It listens only once it holds a table.** A router started without `--take-over` binds `--listen` when its first `table` is applied, on every driver, so a connection to it is never answered `404` for want of a table: where nothing listens, nothing is sent, and a TCP probe of `--listen` is a readiness probe. A router told to stop before that ends having listened nowhere. One taking over a listener holds its predecessor's table and serves at once, and the table applied last stays in force whatever becomes of the client, as ever.
+**It listens only once it holds a table.** A router started without `--take-over` binds `--listen` when its first `table` is applied, on every driver, and answers that table `applied` only then, so a connection to it is never answered `404` for want of a table: where nothing listens, nothing is sent, and a TCP probe of `--listen` is a readiness probe. A router told to stop before that ends having listened nowhere. One taking over a listener holds its predecessor's table and serves at once, and the table applied last stays in force whatever becomes of the client, as ever.
 
 It runs one worker thread per available core, each with a runtime of its own, all accepting from the one listening socket.
 

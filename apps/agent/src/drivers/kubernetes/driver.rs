@@ -53,7 +53,7 @@ use super::volume_copies::{CopyShown, CopyTask};
 use super::watches::WatchConnections;
 use super::MACHINE_LABEL;
 use crate::bounds::{
-    COUNTER_CPU_MILLICORES, COUNTER_MEMORY_MIB, IDLE_LOOKS,
+    IDLE_LOOKS,
     NETWORK_CHECK_AGAIN, PREPARATION_CPU_MILLICORES, PREPARATION_MEMORY_MIB, PREPARATION_WITHIN, RECONCILE,
 };
 use crate::config::{Config, SessionSettings};
@@ -667,17 +667,7 @@ impl Kubernetes {
                 self.activator_ports.borrow_mut().hold(id, *port);
             }
             if let Some(version) = run.rolling.as_ref().or(run.serving.as_ref()) {
-                let resources = &version.deployment.resources;
-                let counted = run.counters.contains_key(&version.deployment.id);
-                let claim = admission::Claim {
-                    beside_memory_mib: if counted { COUNTER_MEMORY_MIB } else { 0 },
-                    beside_cpu_millicores: if counted { COUNTER_CPU_MILLICORES } else { 0 },
-                    overhead_mib: 0,
-                    memory_mib: resources.memory_mib,
-                    cpu_millicores: resources.cpu_millicores,
-                    instances: run.admitted,
-                    surges: true,
-                };
+                let claim = run.claim(&version.deployment, None, run.admitted);
                 self.admission.borrow_mut().claim(id, claim);
             }
         }

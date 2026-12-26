@@ -326,9 +326,15 @@ impl Bench {
             }
             let index: Value =
                 serde_json::from_slice(&std::fs::read(directory.path().join("index.json")).unwrap()).unwrap();
-            let digest = text(&index["manifests"][0], "digest");
+            let mut digest = text(&index["manifests"][0], "digest");
+            let mut manifest: Value = serde_json::from_slice(&served.content[&digest]).unwrap();
+            // An engine whose images are containerd's saves an index, of the platform's manifest and what attests it.
+            if let Some(platforms) = manifest["manifests"].as_array() {
+                let own = platforms.iter().find(|of| of["platform"]["architecture"] == architecture()).unwrap();
+                digest = text(own, "digest");
+                manifest = serde_json::from_slice(&served.content[&digest]).unwrap();
+            }
             // What the download route sends for it: the platform's manifest, its configuration and its layers.
-            let manifest: Value = serde_json::from_slice(&served.content[&digest]).unwrap();
             let mut entries = vec![("oci-manifest.json".to_owned(), served.content[&digest].clone())];
             entries.push(("config.json".to_owned(), served.content[&text(&manifest["config"], "digest")].clone()));
             for (at, layer) in manifest["layers"].as_array().unwrap().iter().enumerate() {

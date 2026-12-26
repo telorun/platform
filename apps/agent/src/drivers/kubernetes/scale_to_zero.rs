@@ -22,7 +22,7 @@ use super::driver::Gate;
 use super::environments::{alone, no_room, pod_failure, unenforced, ClusterEnvironment, ClusterRun, Counted, Failure, Next};
 use super::objects::{activator_slice, scope_of_label, ACTIVATOR_SLICE, APP};
 use super::pods::{deployment_of, name_of, ready};
-use crate::bounds::{ACTIVATOR_DIAL_WITHIN, ACTIVATOR_LINGERS, IDLE_SHORT_OF, WAKE_PAUSE};
+use crate::bounds::{ACTIVATOR_DIAL_WITHIN, ACTIVATOR_LINGERS, HEALTHY_FOR, IDLE_SHORT_OF, WAKE_PAUSE};
 use crate::driver::outcome;
 use crate::machine::run::Version;
 use crate::scale_to_zero::activator::Leads;
@@ -151,7 +151,8 @@ impl ClusterEnvironment {
                 self.take_over(environment, run, serving).await?;
             }
         }
-        let over = turn != Turn::Runs || self.serving_ready(&serving);
+        // The start is over once an instance is healthy, not once it is ready: one that is and ends is a start that failed.
+        let over = turn != Turn::Runs || self.serving_healthy(run, &serving);
         if over && run.waking.take().is_some() {
             self.keep(run).await?;
         }
@@ -164,6 +165,17 @@ impl ClusterEnvironment {
         self.pods().iter().any(|pod| lives(pod) && runs(pod, &serving.deployment) && ready(pod).is_some())
     }
 
+    /// Whether a pod of what serves is ready and its workload says one has been for long enough.
+    fn serving_healthy(&self, run: &ClusterRun, serving: &Option<Version>) -> bool {
+        let Some(version) = serving.as_ref().filter(|_| self.serving_ready(serving)) else { return false };
+        let resource = if alone(&version.deployment) { Resource::stateful_sets() } else { Resource::deployments() };
+        let shown = self.driver.applier.shown(&resource, Some(&self.namespace(run)), APP);
+        shown.is_some_and(|shown| {
+            let count = |name: &str| shown.status[name].as_u64().unwrap_or(0);
+            shown.generation.is_some_and(|generation| count("observedGeneration") >= generation) && count("availableReplicas") > 0
+        })
+    }
+
     /// Tells why the pods started at once do not come up: how one failed, or that `startSeconds` passed. The start
     /// goes on. How long until it is late, where it is not yet and nothing failed.
     pub(super) async fn note_waking(&self, run: &mut ClusterRun, serving: &Version) -> Result<Option<Duration>, String> {
@@ -171,7 +183,9 @@ impl ClusterEnvironment {
         let Some(waking) = run.waking.clone().filter(|_| self.knows_pods()) else { return Ok(None) };
         let mine = |pod: &&Value| lives(pod) && runs(pod, &serving.deployment);
         let failed = self.pods().iter().filter(mine).find_map(pod_failure);
-        let within = Duration::from_secs(serving.deployment.timeouts.start_seconds);
+        // One that is ready in time has as long to be healthy.
+        let settling = if self.serving_ready(&Some(serving.clone())) { HEALTHY_FOR } else { Duration::ZERO };
+        let within = Duration::from_secs(serving.deployment.timeouts.start_seconds) + settling;
         let (failure, remaining) = match failed {
             Some(failure) => (Some(failure), None),
             None if waking.failure.is_some() => (None, None),
@@ -524,7 +538,7 @@ impl ClusterEnvironment {
         let admitted = self.keep_claim(environment, run, serving);
         if admitted == 0 {
             let wanted = self.replicas(environment, &serving.deployment);
-            return Err(Failure::Final(no_room(&self.claim(run, &serving.deployment, None, wanted))));
+            return Err(Failure::Final(no_room(&run.claim(&serving.deployment, None, wanted))));
         }
         let next = self.let_in(environment, run, serving).await?;
         if self.sleeping.taking() > 0 {

@@ -44,7 +44,7 @@ pub struct Asleep {
 }
 
 /// That its instances are being started at once, as the setting went out of force at zero and nothing is ready
-/// yet, as its run record keeps it: cleared once an instance is ready, a version is rolled out, or it is
+/// yet, as its run record keeps it: cleared once an instance is healthy, a version is rolled out, or it is
 /// suspended or sleeps again.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]

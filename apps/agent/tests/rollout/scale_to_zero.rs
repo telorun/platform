@@ -627,6 +627,28 @@ fn an_instance_that_answers_and_ends_before_it_is_healthy_is_a_failed_start_that
 }
 
 #[test]
+fn an_instance_that_is_ready_in_time_is_not_late_for_not_being_healthy_yet() {
+    on_thread(|| async {
+        let mut bench = quick(173);
+        let running = bench.start(Faults::default()).await;
+        let mut first = deployment("1", false);
+        first.timeouts.start_seconds = 2;
+        sleeping(&mut bench, &running, &first).await;
+        drop(running);
+        bench.healthy_for = Duration::from_secs(5);
+        let running = bench.start(Faults::default()).await;
+        bench.until(&running, "asleep", |view| asleep(view) && held(&bench)).await;
+        bench.ask(&running, |wanted| wanted.scale_to_zero = false).await;
+        bench.until(&running, "it starts", starting(&first)).await;
+        running.tasks.run_until(tokio::time::sleep(Duration::from_secs(3))).await;
+        let view = bench.until(&running, "it is seen", |_| true).await;
+        assert_eq!((view.scaled_to_zero, code_of(&view)), (Some(false), None));
+        let view = bench.until(&running, "healthy", serves(&first, 1)).await;
+        assert_eq!(code_of(&view), None);
+    });
+}
+
+#[test]
 fn an_agent_that_comes_again_while_a_start_goes_on_holds_who_visits_until_it_answers() {
     on_thread(|| async {
         let mut bench = quick(172);

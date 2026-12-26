@@ -1844,14 +1844,17 @@ fn looping(name: &str, version: &str) -> Archive {
     archive_of(name, &[("run.sh", &script), ("inputs.json", PORT_INPUT), ("needs.json", &needs)])
 }
 
-/// What an instance has said, as long as it is there.
+/// What an instance has said, as long as it is there. Its output only grows, so a shorter reading is one its
+/// removal cut off, and takes nothing back.
 async fn said_by(container: String, heard: Rc<RefCell<String>>, stop: Rc<Cell<bool>>) {
     while !stop.get() {
         let output = said(&format!("docker logs {container}")).await;
         if output.is_empty() && docker_lines(&["ps", "-aq", "--filter", &format!("id={container}")]).is_empty() {
             return;
         }
-        *heard.borrow_mut() = output;
+        if output.len() > heard.borrow().len() {
+            *heard.borrow_mut() = output;
+        }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }

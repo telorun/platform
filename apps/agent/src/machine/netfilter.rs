@@ -1,6 +1,7 @@
 //! The kernel's packet filter, nf_tables, over its own netlink interface: messages it takes all of or none
 //! of, what it holds, and word of whoever changed it. No Node twin.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::net::Ipv4Addr;
 use std::time::Duration;
@@ -18,6 +19,16 @@ use crate::bounds::{FILTER_ANSWER_BYTES, FILTER_TRIES, FILTER_WITHIN};
 
 // Of linux/netfilter/nf_tables.h; all of its numbers are big-endian.
 const SUBSYSTEM: u16 = 10;
+// Of linux/netfilter/nfnetlink_conntrack.h: the connections the machine tracks, and what each is made of.
+const TRACKED: u16 = 1;
+const GET_TRACKED: u16 = 1;
+const TRACKED_ORIGINAL: u16 = 1;
+const TRACKED_STATUS: u16 = 3;
+const TRACKED_PROTOCOL_STATE: u16 = 4;
+const TUPLE_ADDRESSES: u16 = 1;
+const TUPLE_PROTOCOL: u16 = 2;
+/// Of a TCP connection that ended (`TIME_WAIT`), or was reset (`CLOSE`).
+const TRACKED_ENDED: [u8; 2] = [7, 8];
 const BATCH_BEGIN: u16 = 16;
 const BATCH_END: u16 = 17;
 pub const NEW_TABLE: u16 = 0;
@@ -95,14 +106,18 @@ const META_SOCKET_USER: u32 = 10;
 const META_IN_NAME: u32 = 6;
 const META_OUT_NAME: u32 = 7;
 const CT_STATE: u32 = 0;
+const CT_STATUS: u32 = 2;
 /// A connection's packets after its first, and those of a connection it opened.
 const ESTABLISHED_OR_RELATED: u32 = 1 << 1 | 1 << 2;
+/// A connection whose destination was translated.
+const DESTINATION_TRANSLATED: u32 = 1 << 5;
 /// `reject`'s kinds, and ICMP's "communication administratively prohibited".
 const REJECT_TCP_RESET: u32 = 1;
 const REJECT_ICMP: u32 = 0;
 const ICMP_PROHIBITED: u8 = 13;
 /// What an address, and an address with a port, are called where a person lists them.
 const TYPE_ADDRESS: u32 = 7;
+const TYPE_PORT: u32 = 13;
 const TYPE_ADDRESS_AND_PORT: u32 = 7 << 6 | 13;
 /// An interface's name, twice; each is 16 bytes, as a register holds them.
 const TYPE_INTERFACE_PAIR: u32 = 41 << 6 | 41;
@@ -206,6 +221,11 @@ impl Attributes {
         Self::default().number(4, TYPE_ADDRESS).number(5, 4)
     }
 
+    /// Ports.
+    pub fn ports() -> Self {
+        Self::default().number(4, TYPE_PORT).number(5, 2)
+    }
+
     /// Where to go on, by an address and a port.
     pub fn verdicts() -> Self {
         Self::default().number(3, SET_IS_MAP).number(4, TYPE_ADDRESS_AND_PORT).number(5, 8).number(6, VERDICTS)
@@ -292,14 +312,29 @@ impl Attributes {
 
     /// It is of a connection already open, or one such a connection opened.
     pub fn established(self) -> Self {
-        let state = self.expression("ct", &Self::default().number(1, FIRST).number(2, CT_STATE));
+        self.tracked(CT_STATE, ESTABLISHED_OR_RELATED)
+    }
+
+    /// It is of a connection that was to another address, and led where it is to now.
+    pub fn translated(self) -> Self {
+        self.tracked(CT_STATUS, DESTINATION_TRANSLATED)
+    }
+
+    /// Any of `bits` is set in what is tracked of its connection at `key`.
+    fn tracked(self, key: u32, bits: u32) -> Self {
+        let state = self.expression("ct", &Self::default().number(1, FIRST).number(2, key));
         let masked = Self::default()
             .number(1, FIRST)
             .number(2, FIRST)
             .number(3, 4)
-            .nested(4, &Self::value(&ESTABLISHED_OR_RELATED.to_ne_bytes()))
+            .nested(4, &Self::value(&bits.to_ne_bytes()))
             .nested(5, &Self::value(&[0; 4]));
         state.expression("bitwise", &masked).compares(UNEQUAL, &[0; 4])
+    }
+
+    /// Counts what comes by. It is said without a count, so what the kernel holds says it whatever it counted.
+    pub fn counted(self) -> Self {
+        self.expression("counter", &Self::default())
     }
 
     /// It came in, and goes out, by interfaces whose names begin with `prefix`, and not by one and the same:
@@ -352,6 +387,12 @@ impl Attributes {
     /// It is to one of the set.
     pub fn is_to(self, set: &str) -> Self {
         let loaded = self.payload(FIRST, NETWORK_HEADER, DESTINATION, 4);
+        loaded.expression("lookup", &Self::default().text(1, set).number(2, FIRST))
+    }
+
+    /// It is to a port of the set; of a protocol whose ports are where TCP's are.
+    pub fn at_port_in(self, set: &str) -> Self {
+        let loaded = self.payload(FIRST, TRANSPORT_HEADER, 2, 2);
         loaded.expression("lookup", &Self::default().text(1, set).number(2, FIRST))
     }
 
@@ -549,9 +590,27 @@ impl Connection {
     }
 
     fn dump_once(&mut self, operation: u16, of: &Attributes) -> io::Result<Vec<Vec<u8>>> {
+        let mut found = Vec::new();
+        self.each(SUBSYSTEM << 8 | operation, of, |content| found.push(content.to_vec()))?;
+        Ok(found)
+    }
+
+    /// The destinations, as they were asked for, of the TCP connections over IPv4 the machine tracks that have not
+    /// ended, of those `wanted`. One that was not led on is none: whoever asks at an address that is not theirs to
+    /// reach is connected to nothing.
+    pub fn connected(&mut self, wanted: impl Fn(Ipv4Addr) -> bool) -> io::Result<BTreeSet<Ipv4Addr>> {
+        let mut found = BTreeSet::new();
+        self.each(TRACKED << 8 | GET_TRACKED, &Attributes::default(), |tracked| {
+            found.extend(open_to(tracked).filter(|address| wanted(*address)));
+        })?;
+        Ok(found)
+    }
+
+    /// Hands over each thing there is of a kind, as its attributes.
+    fn each(&mut self, kind: u16, of: &Attributes, mut found: impl FnMut(&[u8])) -> io::Result<()> {
         self.sequence += 1;
-        self.send(&message(SUBSYSTEM << 8 | operation, REQUEST | DUMP, IPV4, 0, self.sequence, of))?;
-        let (mut found, mut interrupted) = (Vec::new(), false);
+        self.send(&message(kind, REQUEST | DUMP, IPV4, 0, self.sequence, of))?;
+        let mut interrupted = false;
         let mut buffer = vec![0; FILTER_ANSWER_BYTES];
         loop {
             let (_, read) = recv(&self.socket, &mut buffer[..], RecvFlags::empty())?;
@@ -563,12 +622,30 @@ impl Connection {
                 match answer.kind {
                     ERROR => result_of(answer.content)?,
                     DONE if interrupted => return Err(io::ErrorKind::Interrupted.into()),
-                    DONE => return Ok(found),
-                    _ => found.extend(answer.content.get(WHOLE_HEAD - HEAD..).map(<[u8]>::to_vec)),
+                    DONE => return Ok(()),
+                    _ => answer.content.get(WHOLE_HEAD - HEAD..).into_iter().for_each(&mut found),
                 }
             }
         }
     }
+}
+
+/// Where a tracked connection was to, where it is TCP over IPv4, was led on and has not ended.
+fn open_to(tracked: &[u8]) -> Option<Ipv4Addr> {
+    let original = attribute(tracked, TRACKED_ORIGINAL)?;
+    let protocol = attribute(attribute(original, TUPLE_PROTOCOL)?, 1)?;
+    let to: [u8; 4] = attribute(attribute(original, TUPLE_ADDRESSES)?, 2)?.try_into().ok()?;
+    let state = attribute(tracked, TRACKED_PROTOCOL_STATE).and_then(|of| attribute(attribute(of, 1)?, 1));
+    let ended = state.is_some_and(|state| TRACKED_ENDED.iter().any(|ended| state == [*ended]));
+    let status = u32::from_be_bytes(attribute(tracked, TRACKED_STATUS)?.try_into().ok()?);
+    (protocol == [TCP] && !ended && status & DESTINATION_TRANSLATED != 0).then(|| to.into())
+}
+
+/// How often a rule that counts was come by, among a rule's expressions as the kernel answers them.
+pub fn count_of(expressions: &[u8]) -> Option<u64> {
+    let counter = attributes(expressions).find(|(.., one)| text_of(one, 1) == Some("counter"));
+    let packets = attribute(attribute(counter?.2, 2)?, 2)?;
+    Some(u64::from_be_bytes(packets.try_into().ok()?))
 }
 
 /// Hears of everybody's changes from when it was made on.

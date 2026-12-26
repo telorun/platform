@@ -15,8 +15,12 @@ spec:
       targetPort: {{ include "telo-agent.relayPort" . }}
       protocol: TCP
 ---
+{{- $activator := splitList "-" (include "telo-agent.activatorPortRange" .) }}
 # Preparation pods, volume copy pods and session slot pods (their session's
-# container engine) reach the relay and nothing else of the agent's pod.
+# container engine) reach the relay and nothing else of the agent's pod. Who
+# reaches an application's own routed ports reaches the activator, which holds the
+# connections of environments that sleep: the routing layer and the agent's edge,
+# never an application, a session or a preparation.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -55,3 +59,23 @@ spec:
               deploy.telo.run/role: session-slot
       ports:
         - { port: {{ include "telo-agent.relayPort" . }}, protocol: TCP }
+    - from:
+        {{- if and (include "telo-agent.gatewayLayer" .) .Values.gateway.dataPlaneNamespaces }}
+        {{- range .Values.gateway.dataPlaneNamespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
+        {{- end }}
+        {{- else }}
+        - namespaceSelector:
+            matchExpressions:
+              - key: deploy.telo.run/role
+                operator: NotIn
+                values: [environment, session, check, state, closures, edge]
+        {{- end }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.namespacePrefix }}-edge
+              deploy.telo.run/install: {{ .Release.Name }}
+      ports:
+        - { port: {{ first $activator }}, endPort: {{ last $activator }}, protocol: TCP }

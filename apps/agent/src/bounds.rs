@@ -71,6 +71,51 @@ pub const LOOPBACK_SLOTS: u8 = u8::MAX;
 pub const FIRST_RESTART: Duration = Duration::from_secs(1);
 pub const LONGEST_RESTART: Duration = Duration::from_secs(60);
 pub const RESTARTS_FORGOTTEN: Duration = Duration::from_secs(10 * 60);
+/// How long an environment that scales to zero goes without a connection before it is stopped, and between two
+/// looks at whether there was one.
+pub const IDLE_AFTER: Duration = Duration::from_secs(600);
+pub const IDLE_LOOK: Duration = Duration::from_secs(30);
+/// What the activator holds of one environment's connections while it is started, and how many more wait in each
+/// of its listeners' queues.
+pub const ACTIVATOR_HELD: usize = 256;
+pub const ACTIVATOR_QUEUED: u32 = 256;
+/// Where it listens on a machine's loopback: below every system's ephemeral range, so no outgoing connection holds
+/// one of them. In a cluster the chart names the range (`kubernetes.activatorPortRange`).
+pub const ACTIVATOR_PORTS: std::ops::RangeInclusive<u16> = 20_000..=29_999;
+/// How long an instance that is ready has to take a connection held, and the pause after one that could not be
+/// taken from its listener.
+pub const ACTIVATOR_DIAL_WITHIN: Duration = Duration::from_secs(5);
+pub const ACTIVATOR_ACCEPT_PAUSE: Duration = Duration::from_millis(100);
+/// What the sidecar that counts an instance's connections in a cluster takes of its node, requests and limits alike.
+/// Frozen with it (`vectors/connection-counter.json`).
+pub const COUNTER_MEMORY_MIB: u64 = 32;
+pub const COUNTER_CPU_MILLICORES: u64 = 50;
+/// How long the application has to answer the sidecar for its health: within what the readiness probe that asks the
+/// sidecar waits.
+pub const COUNTER_APP_ANSWERS_WITHIN: Duration = Duration::from_millis(1800);
+/// What is read of a request to the sidecar and of the application's answer, how long one has to be said, and how
+/// many are answered at once; one beyond is closed.
+pub const COUNTER_HEAD_BYTES: u64 = 8 * 1024;
+pub const COUNTER_REQUEST_WITHIN: Duration = Duration::from_secs(5);
+pub const COUNTER_REQUESTS: usize = 64;
+/// How often the kernel's counter is read again for a reading nothing of the sidecar's own fell into: past it the pod
+/// is in use.
+pub const COUNTER_READINGS: usize = 8;
+/// Lines of the kernel's list of connections between two looks at what else is to be done.
+pub const COUNTER_LINES: usize = 256;
+/// How long a sidecar has to say how long its pod was quiet, what is read of that, and how many environments are
+/// asked at once.
+pub const IDLE_ANSWER_WITHIN: Duration = Duration::from_secs(5);
+pub const IDLE_ANSWER_BYTES: u64 = 1024;
+pub const IDLE_LOOKS: usize = 16;
+/// Whole seconds what a sidecar says may be short of the agent's own count of the same time: what it leaves out of one
+/// it began, and what two clocks differ by.
+pub const IDLE_SHORT_OF: u64 = 2;
+/// Between two looks at a ready instance whose port takes no connection yet, while one is held for it.
+pub const WAKE_PAUSE: Duration = Duration::from_millis(500);
+/// How long the activator of a cluster still carries what comes to it once an environment that scales to zero no more
+/// leads to its instances again: what routes there learns it a moment later.
+pub const ACTIVATOR_LINGERS: Duration = Duration::from_secs(30);
 /// What is told of an instance's output where it ended before it was healthy, and how long it is read.
 pub const LAST_LINES: u64 = 20;
 pub const LAST_CHARACTERS: usize = 1000;

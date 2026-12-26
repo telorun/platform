@@ -167,6 +167,7 @@ async fn open(surroundings: Surroundings) -> Result<Opened, Refusal> {
         filter,
         memory_mib: replaced.memory_mib,
         healthy_for: replaced.healthy_for.unwrap_or(crate::bounds::HEALTHY_FOR),
+        scale_to_zero: replaced.scale_to_zero.unwrap_or_default(),
         copy_limits: Default::default(),
         supervisor: replaced.supervisor.clone(),
         router: Some(RouterParts {
@@ -588,6 +589,10 @@ impl Instances for Systemd {
 
     fn teardown(&self) -> Done<'_, ()> {
         Box::pin(self.remove_everything())
+    }
+
+    fn scales_to_zero(&self) -> bool {
+        true
     }
 
     fn uids(&self) -> Option<UidRange> {

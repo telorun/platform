@@ -72,6 +72,7 @@ The control plane's release is signed (`packages/release-signature/README.md` in
 
 ## Recovery
 
+- **A job was given no runner** (GitHub short of macOS machines, mostly). The run is re-run by itself, up to 6 attempts (`rerun-unstarted.yml`); after that, re-run it as below.
 - **A release run failed.** Re-run it from the Actions page, or dispatch `Publish` with the merge commit (`gh workflow run publish.yml -f commit=<sha>`): every step skips what is published (tags found in place, images pushed by digest and tagged again, `gh release upload --clobber`, charts and modules skipped when the registry holds the version). A run is healed only if the cause is not the code: one that needs a code change is never published, and the next release takes the next version.
 - **`verify` named a stray or missing asset.** The page is left as it is; fix the cause and re-run. A stray file on a page is removed by hand (`gh release delete-asset`), never by the pipeline.
 - **An image push was refused by the scan.** A Critical or High finding with a fix fails the job with nothing pushed. Fix the cause (a patched base, or one `.trivyignore.yaml` entry with a reason and an expiry) in the next release.

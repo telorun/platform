@@ -155,7 +155,7 @@ describe("a rename and a source commit among the editor's writes", () => {
     // The engine answers over the models, which do not hold the removal yet.
     const plan = vi.fn(async (current: Workspace): Promise<RenamePlan> => {
       const text = plan.mock.calls.length === 1 ? original : current.documents.get(TODO_APP)!.loaded.text;
-      return { files: [{ filePath: TODO_APP, text: renamedIn(text, "statusPage", "statusScreen"), before: text }], apply: () => null, revert: () => undefined };
+      return { files: [{ filePath: TODO_APP, text: renamedIn(text, "db", "dbMain"), before: text }], apply: () => null, revert: () => undefined };
     });
 
     const [, refusal] = await Promise.all([writes.canvasEdit(TODO_APP, removeSecondTarget(workspace)), writes.rename(plan)]);
@@ -164,7 +164,7 @@ describe("a rename and a source commit among the editor's writes", () => {
     expect(documentsOf(await adapter.readFile(TODO_APP))).toEqual(
       changed(original, "TodoApp", (doc) => {
         targetsOf(doc).splice(1, 1);
-      }).map((doc) => (doc.metadata.name === "statusPage" ? { ...doc, metadata: { name: "statusScreen" } } : doc)),
+      }).map((doc) => (doc.metadata.name === "db" ? { ...doc, metadata: { name: "dbMain" } } : doc)),
     );
   }, 60_000);
 

@@ -31,13 +31,13 @@ metadata:
     was; a `write_file` call returns an error leading with ERR_WORKSPACE_BUSY
     and writes nothing; and the holder answers 200 once the pipe is read.
 imports:
-  Run: oci://ghcr.io/telorun/run@0.36.0#sha256-PEYHZqyT92SHN8FN2-q8LGPb0SsK-Z0Wc_pxrncn6l0
-  App: oci://ghcr.io/telorun/app@0.11.0#sha256-UIux3T0eJ86NW4koY8-et5XoaDle6GigL9bYq-9E1s8
+  Run: oci://ghcr.io/telorun/run@0.38.0#sha256-oVb2J7H-3ogoK321drmilB2IkWk_nIK8R-uMN3AgOvA
+  App: oci://ghcr.io/telorun/app@0.12.0#sha256-Vg8TwO8NGY42wwSD-B5QnftY_9s37gUmQft5jb7bNTs
   Fs: oci://ghcr.io/telorun/fs@0.17.0#sha256-RB78JO0o48oqKKhuaE4LLgWJOLVfivVxbEIJVPCSrMU
-  HttpClient: oci://ghcr.io/telorun/http-client@0.28.0#sha256-zS7hTOtG_xEGqWgLX4W-RjHUEgHYT1sV-ATSODsCRfQ
+  HttpClient: oci://ghcr.io/telorun/http-client@0.29.0#sha256-sb2TXGAbciSvNlwjBPPacuj6FQcK8EgKdiu56n7agjA
   Stream: oci://ghcr.io/telorun/stream@0.16.0#sha256-7nwvqN51GKvGZOer-IfutkG7FJubN-PnaWgIDvVdFgM
   Shell: oci://ghcr.io/telorun/shell@0.15.0#sha256-Zf-iwIS18ECkrhNpUUyjnXMWLq4LxWm2KnExhNS1ojI
-  Assert: oci://ghcr.io/telorun/assert@0.26.0#sha256-LtdRwmYtdBeB_CJgESdbEficZMjMFmDbcxcIjefG5bU
+  Assert: oci://ghcr.io/telorun/assert@0.26.1#sha256-Poxm6ATRL3N5fQ3MWcYxJYRpwdvnTL8RyiYcX-QGOOo
 variables:
   # This test's own workspace, emptied before each run.
   scratch:
@@ -84,6 +84,8 @@ steps:
     inputs:
       url: !interpolate "http://127.0.0.1:${{ ports.http2 }}/workspace"
       method: POST
+      # Pushed again, the same files hold the same content.
+      idempotent: true
       body:
         write: !cel "inputs.write"
 outputs:
@@ -248,6 +250,8 @@ steps:
     inputs:
       url: !interpolate "http://127.0.0.1:${{ ports.http2 }}/chat/${{ inputs.turnId }}/revert"
       method: POST
+      # Sent again, it restores what is left to restore.
+      idempotent: true
 outputs:
   status: !cel "steps.post.result.status"
   code: !cel "has(steps.post.result.body.code) ? steps.post.result.body.code : null"

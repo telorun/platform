@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::{Map, Number, Value};
-use telo_agent_protocol::{Grant, MachineLimits, PublicListener, Resources, SessionContainers, SessionUser};
+use telo_agent_protocol::{
+    Grant, MachineLimits, PublicListener, Resources, ScaleToZeroLimit, SessionContainers, SessionUser,
+};
 use telorun_deploy_protocol::SchemaNode;
 use yaml_rust2::{Yaml, YamlLoader};
 
@@ -345,6 +347,11 @@ impl Config {
         self.limits.as_ref().and_then(|limits| limits.grants.as_ref()).is_none_or(|grants| grants.contains(grant))
     }
 
+    /// Whether every environment here scales to zero, whatever is asked of it.
+    pub fn requires_scale_to_zero(&self) -> bool {
+        self.limits.as_ref().and_then(|limits| limits.scale_to_zero.as_ref()) == Some(&ScaleToZeroLimit::Required)
+    }
+
     /// The addresses applications are given.
     pub fn pool(&self) -> Result<Subnet, String> {
         let pool: Subnet = self.network.pool.parse()?;
@@ -427,11 +434,14 @@ mod tests {
         let limits = config.limits.as_ref().unwrap();
         assert_eq!((limits.memory_mib, limits.instance.as_ref().unwrap().cpu_millicores), (Some(2048), Some(500)));
         assert!(!config.honours(&Grant::Prepare) && Config::default().honours(&Grant::Prepare));
+        assert!(!config.requires_scale_to_zero());
+        assert!(read("limits: { scaleToZero: required }").unwrap().requires_scale_to_zero());
         assert_eq!(config.update, Update::Manual);
         assert_eq!(config.pool().unwrap().to_string(), "10.8.0.0/16");
         for (text, why) in [
             ("limits: { memory: 1 }", "/limits/memory"),
             ("limits: { grants: [everything] }", "/limits/grants/0"),
+            ("limits: { scaleToZero: optional }", "/limits/scaleToZero"),
             ("update: auto", "/update"),
             ("proxy: { behind: { listen: \"0.0.0.0:8080\" } }", "trustedProxies names nobody"),
             ("proxy: { behind: { trustedProxies: [10.214.3.0/24] } }", "addresses of applications"),

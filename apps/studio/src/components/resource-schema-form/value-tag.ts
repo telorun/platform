@@ -10,6 +10,7 @@ import {
   isTaggedSentinel,
   MODULE_FILE_ENGINE_NAMES,
   MODULE_PATH_ENGINE,
+  NATIVE_PATH_ENGINE,
   PATH_ENGINE,
 } from "@telorun/templating";
 import type { CelEvalMode } from "./cel-utils";
@@ -32,7 +33,7 @@ export interface ValueTagOption extends ValueTag {
 /** The tags offerable at one field, each with its widget. A ref slot never
  *  reaches here — it is dispatched to the reference picker first.
  *  `accessorField` tells an accessor field from a place beneath one;
- *  `moduleFilesLegal` is whether a module-file tag is read at this place (see
+ *  `moduleFilesLegal` is whether a module-file or native-path tag is read at this place (see
  *  {@link moduleFilesLegalAt}). A location tag is offered only on a host path. */
 export function offeredValueTags(
   prop: JsonSchemaProperty,
@@ -42,7 +43,8 @@ export function offeredValueTags(
 ): ValueTagOption[] {
   return tagsOfferedAt(prop as Record<string, unknown>, evalMode, accessorField)
     .filter((tag) => {
-      if (!MODULE_FILE_ENGINE_NAMES.has(tag.id)) return true;
+      // `!native-path` is not a module file, but is read at the same places.
+      if (!MODULE_FILE_ENGINE_NAMES.has(tag.id) && tag.id !== NATIVE_PATH_ENGINE) return true;
       if (!moduleFilesLegal) return false;
       return tag.id !== MODULE_PATH_ENGINE || holdsHostPath(prop);
     })

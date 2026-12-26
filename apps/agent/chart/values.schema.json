@@ -111,7 +111,8 @@
             "cpuMillicores": { "type": "integer", "minimum": 1 }
           }
         },
-        "grants": { "type": "array", "uniqueItems": true, "items": { "enum": ["prepare"] } }
+        "grants": { "type": "array", "uniqueItems": true, "items": { "enum": ["prepare"] } },
+        "scaleToZero": { "enum": ["required"] }
       }
     },
     "sessions": {

@@ -511,8 +511,8 @@ pub(crate) async fn move_binding(
 
 async fn bind(tx: &Tx<'_>, environment: &str, source: &str, destination: &str) -> Result<(), Failure> {
     tx.run(
-        "UPDATE environments SET target_id = ?, moved_from_target_id = ?, moved_at = ?, version = version + 1, \
-         updated_at = ? WHERE id = ?",
+        "UPDATE environments SET target_id = ?, moved_from_target_id = ?, moved_at = ?, scaled_to_zero = 0, \
+         version = version + 1, updated_at = ? WHERE id = ?",
         values![destination, source, tx.now, tx.now, environment],
     )
     .await?;

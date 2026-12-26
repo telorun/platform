@@ -6,6 +6,7 @@ import {
   flattenLoadedModule,
   isModuleKind,
 } from "@telorun/analyzer";
+import { DEFAULT_MANIFEST_CACHE_URL } from "../manifest-cache";
 import type { ResourceManifest } from "@telorun/sdk";
 import type {
   ModuleDocument,
@@ -49,7 +50,7 @@ export function createEditorLoader(
   // otherwise claim the ref.
   return new Loader([
     ...settingsSources,
-    new ManifestCacheSource(),
+    new ManifestCacheSource([DEFAULT_MANIFEST_CACHE_URL]),
     localAdapter,
     new HttpSource(),
   ]);

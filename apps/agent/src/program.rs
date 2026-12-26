@@ -61,10 +61,10 @@ pub fn main(arguments: &[String], replaced: Replaced) -> u8 {
             None => return usage(),
         },
         ["relay", "--listen", listen, "--socket", socket] => on_thread(relay::run(listen, PathBuf::from(socket))),
-        // What a cluster's closure store, an instance's init containers, a preparation's Job, a copy, a session's
+        // What a cluster's closure store, an instance's init containers and sidecar, a preparation's Job, a copy, a session's
         // slot pod and a control-plane pod's container `enrollment` run.
         ["closure-store" | "closure" | "stage" | "run-prepare" | "pack" | "directories" | "copy" | "place-supervisor"
-        | "enrollment-secret", ..] => {
+        | "connection-counter" | "enrollment-secret", ..] => {
             return match on_thread(crate::drivers::cluster_step(&command)) {
                 Ok(status) => status,
                 Err(refusal) => {
@@ -153,6 +153,10 @@ fn config() -> Result<Rc<Config>, Refusal> {
 /// beside the teardown.
 fn run_agent(predecessor: Option<Predecessor>, replaced: Replaced) -> Result<(), Refusal> {
     log::start();
+    // What the activator holds for a few busy starts is more than a service's usual soft limit of 1024.
+    if let Err(error) = crate::platform::raise_open_files() {
+        tracing::error!(%error, "the limit of open files stays as it is: many connections at once may be refused");
+    }
     let options = Options {
         state: state_of(&replaced),
         tokens: TokenSource::of(variable(TOKEN_VARIABLE), variable(TOKEN_FILE_VARIABLE)),

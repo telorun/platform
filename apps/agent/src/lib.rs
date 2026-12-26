@@ -34,6 +34,7 @@ pub mod program;
 pub mod random;
 pub mod relay;
 pub mod reporting;
+pub mod scale_to_zero;
 pub mod sessions;
 pub mod state_lock;
 pub mod status;

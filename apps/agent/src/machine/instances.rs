@@ -418,6 +418,12 @@ pub trait Instances {
         false
     }
 
+    /// Whether its environments are stopped for want of connections and started by the next one: their service
+    /// addresses are led to the agent, and what is asked of them is counted, by the machine's packet filter.
+    fn scales_to_zero(&self) -> bool {
+        false
+    }
+
     /// Whether this machine forwards for the pool itself, and by which networks.
     fn forwarding(&self) -> Option<Forwarding> {
         None

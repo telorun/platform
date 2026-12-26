@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::json;
-use telorun_deploy_protocol::shapes::{TargetGrant, TargetStatus, TargetUpdate};
+use telorun_deploy_protocol::shapes::{LimitsScaleToZero, TargetGrant, TargetStatus, TargetUpdate};
 use telorun_deploy_protocol::{IdKind, TokenKind};
 
 use crate::bounds::{ENROLLMENT_LIFE, LOCAL_ENROLLMENT_EVERY, LOCAL_ENROLLMENT_LEFT};
@@ -93,6 +93,7 @@ pub async fn create_local_hosting_sessions(
             drain_started_by_json: None,
             drain_attempt_at: None,
             sessions_max,
+            scale_to_zero_limit: LimitsScaleToZero::Unavailable.as_str().to_owned(),
             version: 1,
             created_at: tx.now,
             updated_at: tx.now,

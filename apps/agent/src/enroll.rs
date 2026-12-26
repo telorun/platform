@@ -14,6 +14,7 @@ use crate::error::Refusal;
 use crate::files::write_private;
 use crate::identity::{Enrolled, Identity};
 use crate::agent_state::AgentState;
+use crate::reporting::Introduction;
 use crate::teardown;
 
 /// Where the machine's own files are: the configuration, the token and `agent.env`.
@@ -241,9 +242,9 @@ pub async fn run(args: Args, mut console: Console<'_>, options: Options) -> Resu
     }
     let certificates = options.certificates.as_deref();
     let tokens = TokenSource::Given(token.clone());
-    let facts = opened.driver.facts();
+    let introduction = Introduction::of(&*opened.driver);
     let enrolled =
-        enrollment::enrolled(&state, &mut identity, &tokens, &options.config, certificates, facts, &driver).await?;
+        enrollment::enrolled(&state, &mut identity, &tokens, &options.config, certificates, introduction, &driver).await?;
     if !enrollment::took(&enrolled, &token) {
         return Err(Refusal::other("the enrollment token was not taken: the control plane's answer is in the log above"));
     }

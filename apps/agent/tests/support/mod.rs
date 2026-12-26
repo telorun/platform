@@ -26,6 +26,7 @@ use telo_agent::driver::{Faults, Replaced};
 use telo_agent::enrollment::TokenSource;
 use telo_agent::machine::caddy::configuration::EdgeOptions;
 use telo_agent::machine::edge::{Edge, EdgeError, EdgeFacts, RouteStatus, RouteTable};
+use telo_agent::scale_to_zero::Timing;
 use telo_agent::Work;
 use telo_agent_protocol::RouteAddress;
 use telorun_http_transport::http::Method;
@@ -814,6 +815,8 @@ pub struct Machine {
     pub pool: String,
     running: RefCell<Option<JoinHandle<()>>>,
     pub memory_mib: Option<u64>,
+    /// How long it goes unused before it sleeps, where that is not the agent's own.
+    pub scale_to_zero: Option<Timing>,
     pub config: RefCell<String>,
 }
 
@@ -829,6 +832,7 @@ impl Machine {
             pool: if pool == 0 { "10.232.0.0/16".to_owned() } else { format!("10.231.{pool}.0/24") },
             running: RefCell::default(),
             memory_mib: None,
+            scale_to_zero: None,
             config: RefCell::default(),
         }
     }
@@ -852,6 +856,7 @@ impl Machine {
             faults,
             memory_mib: self.memory_mib,
             healthy_for: Some(Duration::from_millis(300)),
+            scale_to_zero: self.scale_to_zero,
             relay: Some(self.relay()),
             supervisor: None,
             session_image: None,

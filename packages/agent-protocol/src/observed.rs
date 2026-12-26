@@ -257,6 +257,9 @@ objects! {
         deployment: Option<HeldDeployment> = "deployment", nullable(of());
         replicas: u32 = "replicas", integer(1, REPLICAS);
         suspended: bool = "suspended", Boolean;
+        /// What was asked, said only once an answer's features hold `scaleToZero`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        scale_to_zero: Option<bool> = "scaleToZero", optional(Boolean);
         volume_ids: Vec<String> = "volumeIds", list(MOUNTS, id());
     }
 
@@ -286,6 +289,10 @@ objects! {
         serving: Option<Serving> = "serving", nullable(of());
         health: EnvironmentHealth = "health", word();
         replicas: ObservedReplicas = "replicas", of();
+        /// Whether its instances are stopped for want of connections, until one is ready again; said only once an
+        /// answer's features hold `scaleToZero`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        scaled_to_zero: Option<bool> = "scaledToZero", optional(Boolean);
         /// Why what runs has not the instances asked for; null when it has.
         scaling: Option<Outcome> = "scaling", nullable(of());
         instances: Vec<Instance> = "instances", list(INSTANCES, of());

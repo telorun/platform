@@ -44,7 +44,7 @@ metadata:
 # 0.129.0: the hub's `retry:` durations, which 0.128.0 refuses (verified by execution).
 # 0.131.0: the modules the chat library now imports; 0.129.0 reads their
 # handlers as `{∅}` and rejects the routes' catches (verified by execution).
-requires: { telo: ">=0.148.0" }
+requires: { telo: ">=0.150.0" }
 imports:
   Chat:
     source: ./chat
@@ -67,11 +67,11 @@ imports:
       maxCheckpointBytes: !cel "variables.maxCheckpointBytes"
       maxCheckpointFiles: !cel "variables.maxCheckpointFiles"
       maxAttachmentBytes: !cel "variables.maxAttachmentBytes"
-  Http: oci://ghcr.io/telorun/http-server@0.51.0#sha256-6O0W6_99nM1B77NM0D6lEH-Ku4ou_I__HgAEnFVgcac
+  Http: oci://ghcr.io/telorun/http-server@0.52.0#sha256-uIm9HE3f_jnxy52PupReuz3kc-TJwgQh8fJQTEIB3ew
   # `Mcp` and `Run` come from where the chat library takes them, so every
   # module in this graph has one origin. The hub's `retry:` needs the next
   # release; the import sync moves this pin to it.
-  Mcp: oci://ghcr.io/telorun/mcp-client@0.21.0#sha256-62Ax-bmEl1j-ldi3gRPLFb9E73lI4K3Ap2rrUjixb1g
+  Mcp: oci://ghcr.io/telorun/mcp-client@0.21.1#sha256-Ih8ENUV0Qd8GAjfUaQ2l5JnDTxPzpiCuZEQe9skYJK8
   Octet: oci://ghcr.io/telorun/octet-codec@0.15.0#sha256-IJDPbWXa7FzzEzDej6byrI6cSukif79ROm60ca2kg-4
   Sse: oci://ghcr.io/telorun/sse-codec@0.18.0#sha256-AuMpsylb3SYNGmzga6jhaAsmgiaY-ET969B56cxesOU
   Stream: oci://ghcr.io/telorun/stream@0.16.0#sha256-7nwvqN51GKvGZOer-IfutkG7FJubN-PnaWgIDvVdFgM

@@ -127,6 +127,9 @@ async fn enrolled(
             insert(tx, &row, "").await?;
             tx.run("UPDATE enrollments SET used_at = ? WHERE id = ?", values![tx.now, &enrollment.id]).await?;
             take_facts(tx, &target, request).await?;
+            let facts = serde_json::to_value(&request.facts)?;
+            crate::model::scale_to_zero::take_agent(tx, &host.keys, &target, false, &request.agent.features, &facts)
+                .await?;
             let principal = agent_principal(&id, &target.name);
             let entry = Audited {
                 actor: &principal,

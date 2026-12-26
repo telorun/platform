@@ -5,7 +5,7 @@
 //! machine sends, so what an instance or another machine sends there leads nowhere.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::rc::Rc;
 
@@ -18,9 +18,14 @@ use crate::Work;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Service {
     pub address: Ipv4Addr,
-    /// A port that leads nowhere refuses.
+    /// A port that leads nowhere refuses. An endpoint on the machine's loopback is the agent's own activator's,
+    /// which nothing else of the machine reaches but through this address.
     pub ports: BTreeMap<u16, Vec<SocketAddrV4>>,
 }
+
+/// How many connections each port of a service address took, by the address and the port, since where it leads was
+/// put in force; a port of which that cannot be read is left out.
+pub type Opened = BTreeMap<(Ipv4Addr, u16), u64>;
 
 /// All of it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -45,6 +50,13 @@ pub trait PacketFilter {
     fn touched(&self) -> Work<'_, Result<(), String>>;
 
     fn remove(&self) -> Work<'_, Result<(), String>>;
+
+    /// What each port of these took. Reading it changes nothing, and what moved is never another table.
+    fn opened<'a>(&'a self, services: &'a [Service]) -> Work<'a, Result<Opened, String>>;
+
+    /// Which of these addresses have a connection that is open, or was asked for and led on: one that ended,
+    /// whichever way, is none, nor is one from where the address leads nowhere.
+    fn connected<'a>(&'a self, addresses: &'a BTreeSet<Ipv4Addr>) -> Work<'a, Result<BTreeSet<Ipv4Addr>, String>>;
 }
 
 /// None at all: a test that has no right to the machine's network, and a host that has no packet filter to program
@@ -71,6 +83,50 @@ impl PacketFilter for Unfiltered {
     fn remove(&self) -> Work<'_, Result<(), String>> {
         Box::pin(std::future::ready(Ok(())))
     }
+
+    fn opened<'a>(&'a self, _: &'a [Service]) -> Work<'a, Result<Opened, String>> {
+        Box::pin(std::future::ready(Ok(Opened::new())))
+    }
+
+    fn connected<'a>(&'a self, _: &'a BTreeSet<Ipv4Addr>) -> Work<'a, Result<BTreeSet<Ipv4Addr>, String>> {
+        Box::pin(std::future::ready(Ok(BTreeSet::new())))
+    }
+}
+
+/// What is known of the connections one environment's address took.
+#[derive(Debug, Default)]
+struct Taken {
+    /// What each port's counter showed last, which one that is written anew begins at 0.
+    counted: BTreeMap<u16, u64>,
+    /// One was opened since it was asked last ([`Filtering::used`]), or may have been: a counter that was known
+    /// could not be read before it was written over.
+    since: bool,
+}
+
+impl Taken {
+    /// Takes what the counters show now; `false` where one of a port cannot be read.
+    fn note(&mut self, service: &Service, opened: &Opened) -> bool {
+        let mut read = true;
+        for port in service.ports.keys() {
+            let now = opened.get(&(service.address, *port)).copied();
+            let before = match now {
+                Some(now) => self.counted.insert(*port, now),
+                None => self.counted.remove(port),
+            };
+            read &= now.is_some();
+            self.since |= before.is_some() && before != now;
+        }
+        read
+    }
+
+    /// Of `service`, the ports `anew` says so of were written: their counters begin again, and those of ports that
+    /// are gone are forgotten.
+    fn written(&mut self, service: &Service, anew: impl Fn(u16) -> bool) {
+        self.counted.retain(|port, _| service.ports.contains_key(port));
+        for port in service.ports.keys().filter(|port| anew(**port)) {
+            self.counted.insert(*port, 0);
+        }
+    }
 }
 
 /// Since when, in milliseconds since the epoch, each port of an environment's address has led to each endpoint.
@@ -85,7 +141,9 @@ pub struct Filtering {
     /// Since when each endpoint has been in force without a break, as this program confirmed it: from the first
     /// time after its start that it found or put it so.
     led_since: RefCell<LedSince>,
-    /// One change at a time.
+    /// By their environments.
+    taken: RefCell<BTreeMap<String, Taken>>,
+    /// One change at a time, and no reading of the counters beside one.
     turn: Mutex<()>,
 }
 
@@ -96,6 +154,7 @@ impl Filtering {
             wanted: RefCell::default(),
             in_force: Cell::new(false),
             led_since: RefCell::default(),
+            taken: RefCell::default(),
             turn: Mutex::default(),
         }
     }
@@ -159,11 +218,64 @@ impl Filtering {
         }
         let anew = !self.filter.holds(&wanted).await?;
         if anew {
+            // Every counter goes with the table: what each showed is read first.
+            self.read_counters(&wanted.services).await;
             self.filter.put(&wanted).await?;
+            let mut taken = self.taken.borrow_mut();
+            taken.retain(|id, _| wanted.services.contains_key(id));
+            for (id, service) in &wanted.services {
+                taken.entry(id.clone()).or_default().written(service, |_| true);
+            }
+        } else {
+            let unknown = |id: &String| !self.taken.borrow().contains_key(id);
+            let first: BTreeMap<_, _> =
+                wanted.services.iter().filter(|(id, _)| unknown(id)).map(|(id, of)| (id.clone(), of.clone())).collect();
+            // As an earlier run of the agent left them: where its first look begins.
+            self.read_counters(&first).await;
         }
         self.in_force.set(true);
         self.confirmed(None, anew);
         Ok(())
+    }
+
+    /// Takes what the counters of these show now; those of one that cannot be read are taken to have moved.
+    async fn read_counters(&self, services: &BTreeMap<String, Service>) {
+        if services.is_empty() {
+            return;
+        }
+        let of: Vec<Service> = services.values().cloned().collect();
+        let opened = self.filter.opened(&of).await.unwrap_or_else(|why| {
+            tracing::warn!(why, "how many connections applications took cannot be read");
+            Opened::new()
+        });
+        let mut taken = self.taken.borrow_mut();
+        for (id, service) in services {
+            taken.entry(id.clone()).or_default().note(service, &opened);
+        }
+    }
+
+    /// Which of these environments were used: whose address has a connection open now, or took one since this was
+    /// asked last, however short. One of which that cannot be told is taken to have been. An environment that has
+    /// no address was not.
+    pub async fn used(&self, environments: &[String]) -> Result<BTreeSet<String>, String> {
+        let _turn = self.turn.lock().await;
+        let services: Vec<(String, Service)> = {
+            let wanted = self.wanted.borrow();
+            environments.iter().filter_map(|id| Some((id.clone(), wanted.services.get(id)?.clone()))).collect()
+        };
+        if services.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let of: Vec<Service> = services.iter().map(|(_, service)| service.clone()).collect();
+        let opened = self.filter.opened(&of).await?;
+        let connected = self.filter.connected(&of.iter().map(|service| service.address).collect()).await?;
+        let mut taken = self.taken.borrow_mut();
+        let used = services.into_iter().filter(|(id, service)| {
+            let taken = taken.entry(id.clone()).or_default();
+            let read = taken.note(service, &opened);
+            std::mem::take(&mut taken.since) || !read || connected.contains(&service.address)
+        });
+        Ok(used.map(|(id, _)| id).collect())
     }
 
     /// Whether what is to be closed is known: nothing is put in force before.
@@ -190,8 +302,19 @@ impl Filtering {
             if before == service {
                 return Ok(());
             }
+            // The counters of the ports it writes go with where they led: what each showed is read first.
+            let written = before.clone().map(|before| (environment_id.to_owned(), before));
+            self.read_counters(&written.into_iter().collect()).await;
             match self.filter.switch(before.as_ref(), service.as_ref()).await {
                 Ok(()) => {
+                    match &service {
+                        Some(service) => {
+                            let led = |port: u16| before.as_ref().and_then(|before| before.ports.get(&port));
+                            let anew = |port: u16| led(port) != service.ports.get(&port);
+                            self.taken.borrow_mut().entry(environment_id.to_owned()).or_default().written(service, anew);
+                        }
+                        None => drop(self.taken.borrow_mut().remove(environment_id)),
+                    }
                     self.confirmed(Some(environment_id), false);
                     return Ok(());
                 }
@@ -210,6 +333,135 @@ impl Filtering {
         let _turn = self.turn.lock().await;
         self.in_force.set(false);
         self.led_since.borrow_mut().clear();
+        self.taken.borrow_mut().clear();
         self.filter.remove().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const APP: &str = "env_a";
+
+    /// A kernel's, whose counters go with the chains they are in.
+    #[derive(Default)]
+    struct Kernel {
+        filtered: RefCell<Option<Filtered>>,
+        opened: RefCell<Opened>,
+        open: Cell<bool>,
+        unreadable: Cell<bool>,
+    }
+
+    impl Kernel {
+        fn connect(&self, service: &Service) {
+            *self.opened.borrow_mut().entry((service.address, 80)).or_default() += 1;
+        }
+    }
+
+    impl PacketFilter for Kernel {
+        fn put<'a>(&'a self, filtered: &'a Filtered) -> Work<'a, Result<(), String>> {
+            self.filtered.replace(Some(filtered.clone()));
+            self.opened.borrow_mut().clear();
+            Box::pin(std::future::ready(Ok(())))
+        }
+
+        fn switch<'a>(&'a self, _: Option<&'a Service>, after: Option<&'a Service>) -> Work<'a, Result<(), String>> {
+            if let (Some(filtered), Some(after)) = (self.filtered.borrow_mut().as_mut(), after) {
+                filtered.services.insert(APP.to_owned(), after.clone());
+            }
+            self.opened.borrow_mut().clear();
+            Box::pin(std::future::ready(Ok(())))
+        }
+
+        fn holds<'a>(&'a self, filtered: &'a Filtered) -> Work<'a, Result<bool, String>> {
+            Box::pin(std::future::ready(Ok(self.filtered.borrow().as_ref() == Some(filtered))))
+        }
+
+        fn touched(&self) -> Work<'_, Result<(), String>> {
+            Box::pin(std::future::pending())
+        }
+
+        fn remove(&self) -> Work<'_, Result<(), String>> {
+            Box::pin(std::future::ready(Ok(())))
+        }
+
+        fn opened<'a>(&'a self, services: &'a [Service]) -> Work<'a, Result<Opened, String>> {
+            let opened = self.opened.borrow();
+            let read = services.iter().map(|of| ((of.address, 80), opened.get(&(of.address, 80)).copied().unwrap_or(0)));
+            let read = if self.unreadable.get() { Opened::new() } else { read.collect() };
+            Box::pin(std::future::ready(Ok(read)))
+        }
+
+        fn connected<'a>(&'a self, of: &'a BTreeSet<Ipv4Addr>) -> Work<'a, Result<BTreeSet<Ipv4Addr>, String>> {
+            Box::pin(std::future::ready(Ok(if self.open.get() { of.clone() } else { BTreeSet::new() })))
+        }
+    }
+
+    fn service(to: &str) -> Service {
+        Service { address: Ipv4Addr::new(10, 214, 0, 30), ports: BTreeMap::from([(80, vec![to.parse().unwrap()])]) }
+    }
+
+    /// What is closed, with a network that came or went.
+    fn closed(port: u16) -> Closed {
+        Closed { pool: Some("10.214.0.0/16".parse().unwrap()), ports: vec![port], ..Closed::default() }
+    }
+
+    async fn used(filtering: &Filtering) -> bool {
+        !filtering.used(&[APP.to_owned()]).await.unwrap().is_empty()
+    }
+
+    #[tokio::test]
+    async fn an_address_is_used_where_one_was_opened_since_whoever_wrote_its_counter_over_meanwhile() {
+        let kernel = Rc::new(Kernel::default());
+        let of_an_agent = || Filtering::new(Rc::clone(&kernel) as Rc<dyn PacketFilter>);
+        let (one, two) = (service("10.214.0.2:80"), service("10.214.0.3:80"));
+        let filtering = of_an_agent();
+        filtering.resume(APP, one.clone());
+        filtering.close(closed(1)).await.unwrap();
+        assert!(!used(&filtering).await);
+        kernel.connect(&one);
+        assert!(used(&filtering).await && !used(&filtering).await);
+
+        // The whole table is written, and a chain alone: what came before is not lost, and that it is written is
+        // nobody's use.
+        for connects in [true, false] {
+            if connects {
+                kernel.connect(&one);
+            }
+            filtering.close(closed(if connects { 2 } else { 3 })).await.unwrap();
+            assert_eq!((used(&filtering).await, used(&filtering).await), (connects, false));
+            if connects {
+                kernel.connect(&one);
+            }
+            filtering.lead(APP, Some(if connects { two.clone() } else { one.clone() })).await.unwrap();
+            assert_eq!((used(&filtering).await, used(&filtering).await), (connects, false));
+        }
+
+        // One that is open is a use for as long as it is, whether or not another is opened.
+        kernel.open.set(true);
+        assert!(used(&filtering).await && used(&filtering).await);
+        kernel.open.set(false);
+        assert!(!used(&filtering).await);
+
+        // What cannot be read is taken for one, written over as well.
+        kernel.unreadable.set(true);
+        assert!(used(&filtering).await);
+        kernel.unreadable.set(false);
+        assert!(!used(&filtering).await);
+        kernel.unreadable.set(true);
+        filtering.close(closed(4)).await.unwrap();
+        kernel.unreadable.set(false);
+        assert!(used(&filtering).await && !used(&filtering).await);
+
+        // An agent that comes again begins from what it finds.
+        kernel.connect(&one);
+        let again = of_an_agent();
+        again.resume(APP, one.clone());
+        again.close(closed(4)).await.unwrap();
+        assert!(!used(&again).await);
+        kernel.connect(&one);
+        assert!(used(&again).await);
+        assert!(again.used(&["env_b".to_owned()]).await.unwrap().is_empty(), "one with no address");
     }
 }

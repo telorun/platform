@@ -33,6 +33,14 @@ pub async fn sealing_key(tx: &Tx<'_>, target: &str) -> Result<Option<SealingKey>
     row.map(|mut row| Ok(serde_json::from_str(&row.take::<String>("sealing_key_json")?)?)).transpose()
 }
 
+/// Whether the agent of a target lists the feature `scaleToZero`.
+async fn agent_lists_scale_to_zero(tx: &Tx<'_>, target: &str) -> Result<bool, Failure> {
+    let row = tx.get("SELECT features_json FROM agents WHERE target_id = ?", values![target]).await?;
+    let Some(mut row) = row else { return Ok(false) };
+    let features: Vec<String> = serde_json::from_str(&row.take::<String>("features_json")?)?;
+    Ok(super::scale_to_zero::lists_feature(&features))
+}
+
 /// The deployment being made to serve where the environment runs, else the one that serves.
 pub async fn wanted_deployment(tx: &Tx<'_>, environment: &EnvironmentRow) -> Result<Option<DeploymentRow>, Failure> {
     let applied = "WHERE environment_id = ? AND target_id = ? AND finished_at IS NULL \
@@ -204,6 +212,8 @@ async fn present_on(
         retained,
         replicas,
         suspended: environment.suspended,
+        // Only an agent that lists the feature is told, and only what is true.
+        scale_to_zero: (environment.scale_to_zero && agent_lists_scale_to_zero(tx, &target.id).await?).then_some(true),
         hold_seconds: HOLD_SECONDS,
     };
     // Retained versions are kept while the item fits what an agent reads of one, the oldest let go first.

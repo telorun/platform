@@ -14,14 +14,16 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use support::{as_network_admin, docker_tests, on_thread, AsNetworkAdmin};
-use telo_agent::machine::instances::Closed;
+use telo_agent::machine::instances::{Closed, Forwarding};
 use telo_agent::machine::netfilter::{Attributes, Batch, Connection, DELETE_RULE, DELETE_TABLE};
-use telo_agent::machine::nf_table::{NfTable, TABLE};
+use telo_agent::machine::nf_table::{ForwardSwitch, NfTable, IP_FORWARD, TABLE};
 use telo_agent::machine::packet_filter::{Filtered, Filtering, PacketFilter, Service};
 
 const ADDRESS: Ipv4Addr = Ipv4Addr::new(10, 214, 0, 30);
 const ONE: &str = "10.214.0.2:9000";
 const TWO: &str = "10.214.0.3:9000";
+/// Where the agent's own activator listens, on the machine's loopback.
+const ACTIVATOR: &str = "127.0.0.1:20000";
 
 fn closed() -> Closed {
     Closed {
@@ -63,6 +65,95 @@ fn reaches(from: &str, to: &str) -> bool {
     let (host, port) = to.split_once(':').unwrap();
     let done = Command::new("ip").args(["netns", "exec", from, "python3", "-c", script, host, port]).output().unwrap();
     done.status.success()
+}
+
+/// Answers as an instance does, on the machine's loopback.
+fn answer_as_the_activator() {
+    let listener = std::net::TcpListener::bind(ACTIVATOR).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = BufReader::new(stream.unwrap());
+            std::thread::spawn(move || {
+                while stream.read_line(&mut String::new()).is_ok_and(|read| read > 0) {
+                    stream.get_mut().write_all(b"activator\n").unwrap();
+                }
+            });
+        }
+    });
+}
+
+/// Asks until nobody is seen to use the address: a connection that is closed ends a moment later.
+async fn until_quiet(filtering: &Filtering, after: &str) {
+    let (of, until) = (["env".to_owned()], Instant::now() + Duration::from_secs(10));
+    while !filtering.used(&of).await.unwrap().is_empty() {
+        assert!(Instant::now() < until, "it is used for ever after {after}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Run by the other test, in the namespace it makes.
+#[test]
+#[ignore = "is run by the other test, in a namespace of its own"]
+fn within_asleep() {
+    on_thread(|| async {
+        answer_as_the_activator();
+        let switch = ForwardSwitch { setting: IP_FORWARD.into(), record: "/run/ip-forward".into() };
+        let table = Rc::new(NfTable::named(TABLE).switching(switch));
+        let filtering = Filtering::new(Rc::clone(&table) as Rc<dyn PacketFilter>);
+        filtering.resume("env", service(&[ONE]));
+        filtering.close(closed()).await.unwrap();
+        let of = ["env".to_owned()];
+        until_quiet(&filtering, "its start").await;
+
+        // One that ended, however short and whichever way it did, was a connection once.
+        for reset in [false, true] {
+            let open = Open::new().unwrap();
+            if reset {
+                rustix::net::sockopt::set_socket_linger(open.0.get_ref(), Some(Duration::ZERO)).unwrap();
+            }
+            drop(open);
+            assert_eq!(filtering.used(&of).await.unwrap().len(), 1, "reset {reset}");
+            until_quiet(&filtering, "one that ended").await;
+        }
+        // One that is open and says nothing goes on being one, and what was counted is no other table.
+        let mut open = Open::new().unwrap();
+        for _ in 0..3 {
+            assert_eq!(filtering.used(&of).await.unwrap().len(), 1);
+        }
+        let as_it_was = Filtered { closed: closed(), services: BTreeMap::from([("env".to_owned(), service(&[ONE]))]) };
+        assert!(table.holds(&as_it_was).await.unwrap());
+
+        // Led to the activator, whoever connects is held there; who was connected before goes on.
+        filtering.lead("env", Some(service(&[ACTIVATOR]))).await.unwrap();
+        assert_eq!((Open::new().unwrap().says(), open.says()), ("activator".into(), "one 10.214.0.1".into()));
+        // It is reached by the address alone, and by the machine's own alone.
+        assert_eq!(TcpStream::connect(ACTIVATOR).unwrap_err().kind(), ErrorKind::ConnectionRefused);
+        for from in ["one", "other", "lan"] {
+            for to in ["10.214.0.30:8080", "10.214.0.1:20000", "10.214.0.33:20000", "192.0.2.1:20000"] {
+                assert!(!reaches(from, to), "{from} {to}");
+            }
+        }
+        // As it is where the machine forwards for its applications' networks itself.
+        drop(open);
+        until_quiet(&filtering, "the last instance's").await;
+        drop(Open::new().unwrap());
+        let forwarding = Forwarding { networks: "br".to_owned(), interfaces: vec!["br0".to_owned()] };
+        filtering.close(Closed { forwarding: Some(forwarding), ..closed() }).await.unwrap();
+        // What the counter showed was read before the whole table was written over it.
+        assert_eq!(filtering.used(&of).await.unwrap().len(), 1);
+        until_quiet(&filtering, "the whole table was put").await;
+        assert_eq!(Open::new().unwrap().says(), "activator");
+        until_quiet(&filtering, "the machine forwards").await;
+        // Networks that come and go use nothing.
+        filtering.close(closed()).await.unwrap();
+        assert!(filtering.used(&of).await.unwrap().is_empty());
+
+        // Back at an instance, nothing passes through the agent.
+        filtering.lead("env", Some(service(&[TWO]))).await.unwrap();
+        assert_eq!(Open::new().unwrap().says(), "two 10.214.0.1");
+        filtering.remove().await.unwrap();
+        assert!(TcpStream::connect(ACTIVATOR).is_ok(), "nothing of it is left");
+    });
 }
 
 /// Run by the other test, in the namespace it makes.
@@ -189,20 +280,31 @@ for name in one two; do
     sleep 0.2
   done
 done
-"$TEST" --ignored --exact within --quiet --nocapture >&2
+"$TEST" --ignored --exact "$WITHIN" --quiet --nocapture >&2
 "#;
 
-#[test]
-fn an_address_leads_where_it_is_told_for_new_connections_of_the_machine_alone() {
+/// Runs one of the tests above among them.
+fn run_within(test: &str) {
     if !docker_tests() {
         return;
     }
     let output = Command::new("unshare")
         .args(["--user", "--map-root-user", "--net", "--mount", "sh", "-c", SCRIPT])
         .env("TEST", std::env::current_exe().unwrap())
+        .env("WITHIN", test)
         .output()
         .unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
+fn an_address_leads_where_it_is_told_for_new_connections_of_the_machine_alone() {
+    run_within("within");
+}
+
+#[test]
+fn at_zero_an_address_leads_to_the_activator_which_nothing_else_reaches_and_what_connects_is_counted() {
+    run_within("within_asleep");
 }
 
 /// Whether a program of the machine's, run as `uid`, reaches an application's address.
@@ -227,10 +329,18 @@ fn of_the_machine_s_own_programs_root_s_and_the_edge_s_alone_reach_an_applicatio
     assert!(added.success());
     let listener = std::net::TcpListener::bind("10.214.0.2:9000").unwrap();
     std::thread::spawn(move || listener.incoming().for_each(drop));
+    let routed = Command::new("ip").args(["route", "add", "10.214.0.0/27", "dev", "lo"]).status().unwrap();
+    assert!(routed.success());
+    answer_as_the_activator();
     on_thread(|| async {
         let table = NfTable::named(TABLE);
         table.put(&Filtered { closed: closed(), ..Filtered::default() }).await.unwrap();
         assert!(reaches_as(0, ONE) && reaches_as(65_530, ONE));
+        // As it is of one that sleeps, whose address leads to the machine's loopback.
+        table.switch(None, Some(&service(&[ACTIVATOR]))).await.unwrap();
+        let address = format!("{ADDRESS}:8080");
+        assert!(reaches_as(0, &address) && reaches_as(65_530, &address));
+        assert!(!reaches_as(1000, &address) && !reaches_as(1000, ACTIVATOR));
         let began = Instant::now();
         assert!(!reaches_as(1000, ONE));
         assert!(began.elapsed() < Duration::from_secs(1), "refused at once");

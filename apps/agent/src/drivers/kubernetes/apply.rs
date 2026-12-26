@@ -21,6 +21,7 @@ use tokio::task::JoinHandle;
 
 use super::api::{applied_fields, ApiError, Cluster, Event, EventKind, Resource};
 use super::bindings::Bindings;
+use super::cluster_relay::{MANAGED_BY_LABEL, MANAGER};
 use super::watches::WatchConnections;
 use super::{APPLIED_HASH, MACHINE_LABEL, SCOPE_LABEL};
 use crate::control_plane::Backoff;
@@ -168,6 +169,15 @@ pub fn stamped(machine: &str, scope: &str, mut object: Value) -> (String, Value)
     (hash, object)
 }
 
+/// A selector of the agent's own objects of a kind. Kubernetes writes a Service's labels on the EndpointSlices it
+/// makes for it, the agent's among them: those are never the agent's to prune, so its own are told by who manages them.
+pub fn own(resource: &Resource, selector: String) -> String {
+    match *resource == Resource::endpoint_slices() {
+        true => format!("{selector},{MANAGED_BY_LABEL}={MANAGER}"),
+        false => selector,
+    }
+}
+
 /// Whether what is wanted of an object is to be applied, against what a watch last showed of it.
 fn drifted(wanted: &Wanted, seen: Option<&Seen>, applied: Option<&Value>) -> bool {
     match seen {
@@ -236,8 +246,8 @@ impl Applier {
         Watching { watches: watches.collect(), applier: Rc::downgrade(self) }
     }
 
-    fn selector(&self) -> String {
-        format!("{MACHINE_LABEL}={},{SCOPE_LABEL}", self.machine)
+    fn selector(&self, resource: &Resource) -> String {
+        own(resource, format!("{MACHINE_LABEL}={},{SCOPE_LABEL}", self.machine))
     }
 
     async fn keep_watching(self: Rc<Self>, namespace: Option<String>, resource: Resource) {
@@ -247,7 +257,7 @@ impl Applier {
         // A watch's first list is set up by `want`, which converges what it lists itself.
         let mut first = true;
         loop {
-            let listed = match self.cluster.list(&resource, within, &self.selector()).await {
+            let listed = match self.cluster.list(&resource, within, &self.selector(&resource)).await {
                 Ok(listed) => listed,
                 Err(error) => {
                     tracing::warn!(kind = resource.kind, namespace = within, why = error.why(), "objects of a kind cannot be listed");
@@ -264,7 +274,7 @@ impl Applier {
             }
             let mut version = listed.resource_version;
             loop {
-                let mut watch = match slot.cluster().watch_in(&resource, within, &self.selector(), &version).await {
+                let mut watch = match slot.cluster().watch_in(&resource, within, &self.selector(&resource), &version).await {
                     Ok(watch) => watch,
                     Err(error) if error.is_gone() => break,
                     Err(error) => {
@@ -535,6 +545,13 @@ impl Applier {
         }
         let converged = self.converge(scope).await?;
         Ok(Converged { applied: converged.applied + set_up, ..converged })
+    }
+
+    /// Applies one object of `scope` ahead of all else of it, whether its namespace is watched yet or not. The next
+    /// [`want`](Self::want) of the scope names it too, or prunes it.
+    pub async fn apply_first(&self, scope: &str, resource: Resource, object: Value) -> Result<(), ApiError> {
+        let (hash, object) = stamped(&self.machine, scope, object);
+        self.apply_one(&Wanted { resource, hash, object }).await
     }
 
     /// Wants nothing of `scope` any more: everything that carries it is removed.

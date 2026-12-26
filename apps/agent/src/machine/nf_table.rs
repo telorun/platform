@@ -4,11 +4,13 @@
 //! to a link-local address passes, since a cloud's resolver is at one, and everything else to a link-local
 //! address, or to a network of the control plane, is dropped; so is what the machine itself would be given at
 //! a closed port. `services` translates where the machine sends to a service address, by one chain for each
-//! address and port, and `unserved` refuses what led nowhere. `local` refuses the machine's own programs
-//! the pool, root's and the edge's apart. `forwarded` drops what another machine sends to the pool; where
-//! the machine forwards for the pool itself, it also drops what passes from one application's network to
-//! another's, never what passes within one (whether or not bridged traffic is shown to it), and, where the agent switched forwarding on, what passes and is no application's, and
-//! `masquerade` gives what leaves the pool the machine's address.
+//! address and port, which counts the connections it leads, and `unserved` refuses what led nowhere. `activator`
+//! refuses whoever is not led to the agent's own activator by a service address, and of those led there all but
+//! root's programs and the edge's. `local` refuses the machine's own programs the pool, root's and the edge's
+//! apart. `forwarded` drops what another machine sends to the pool; where the machine forwards for the pool itself,
+//! it also drops what passes from one application's network to another's, never what passes within one (whether or
+//! not bridged traffic is shown to it), and, where the agent switched forwarding on, what passes and is no
+//! application's, and `masquerade` gives what leaves the pool the machine's address.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,12 +20,12 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::netfilter::{
-    attribute, listed, says, text_of, Attributes, Batch, Changes, Connection, Failed, ACCEPT, APPEND, CREATE,
+    attribute, count_of, listed, says, text_of, Attributes, Batch, Changes, Connection, Failed, ACCEPT, APPEND, CREATE,
     DELETE_CHAIN, DELETE_ELEMENT, DELETE_RULE, DELETE_TABLE, DESTINATION, DROP, FORWARD, GET_CHAIN, GET_ELEMENT,
     GET_RULE, GET_SET, LOCAL_IN, LOCAL_OUT, NEW_CHAIN, NEW_ELEMENT, NEW_RULE, NEW_SET, NEW_TABLE, POST_ROUTING,
     PRE_ROUTING, PRIORITY_FILTER, PRIORITY_RAW, PRIORITY_SOURCE_TRANSLATED, PRIORITY_TRANSLATED, SOURCE, TCP, UDP,
 };
-use super::packet_filter::{Filtered, PacketFilter, Service};
+use super::packet_filter::{Filtered, Opened, PacketFilter, Service};
 use super::subnets::Subnet;
 use crate::files::blocking;
 use crate::legacy::LEGACY_TABLE;
@@ -42,6 +44,10 @@ const SAME_NETWORK: &str = "same_network";
 /// The set of service addresses, and the map from each with a port to the chain it leads by.
 const ADDRESSES: &str = "addresses";
 const LEADS: &str = "leads";
+/// The chain that keeps the agent's activator to those a service address led there, and the set of the ports it
+/// listens at.
+const ACTIVATOR: &str = "activator";
+const ACTIVATOR_PORTS: &str = "activator_ports";
 const LINK_LOCAL: (Ipv4Addr, u8) = (Ipv4Addr::new(169, 254, 0, 0), 16);
 const DNS: u16 = 53;
 
@@ -50,6 +56,7 @@ const OF_TABLE: &str = "a table";
 const OF_CLOSED: &str = "a rule on what instances send";
 const OF_NAT: &str = "address translation (NAT)";
 const OF_REJECT: &str = "refusing connections (reject)";
+const OF_ACTIVATOR: &str = "a rule on what leads to the activator (ct status, meta skuid)";
 const OF_LOCAL: &str = "a rule on whose programs reach applications (meta skuid, ct state)";
 const OF_FORWARDED: &str = "a rule on what passes through the machine (forward, meta iifname)";
 const OF_MASQUERADE: &str = "translating sources (masquerade)";
@@ -82,6 +89,7 @@ impl Content {
     fn of(filtered: &Filtered, switched: bool) -> Result<Self, String> {
         let mut content = Self::base();
         content.close(filtered)?;
+        content.activate(filtered)?;
         content.keep(filtered, switched);
         for service in filtered.services.values() {
             content.serve(service);
@@ -103,7 +111,11 @@ impl Content {
                     chain(Attributes::hooked("filter", LOCAL_OUT, PRIORITY_FILTER), vec![refuses], OF_REJECT)
                 }),
             ]),
-            sets: BTreeMap::from([(ADDRESSES, set(Attributes::addresses())), (LEADS, set(Attributes::verdicts()))]),
+            sets: BTreeMap::from([
+                (ADDRESSES, set(Attributes::addresses())),
+                (LEADS, set(Attributes::verdicts())),
+                (ACTIVATOR_PORTS, set(Attributes::ports())),
+            ]),
         }
     }
 
@@ -126,6 +138,19 @@ impl Content {
             what: OF_CLOSED,
         };
         self.chains.extend([(CLOSED.to_owned(), closed), (PORTS.to_owned(), ports)]);
+        Ok(())
+    }
+
+    /// What reaches the agent's activator on loopback: what a service address led there, for whom an application is
+    /// reached.
+    fn activate(&mut self, filtered: &Filtered) -> Result<(), String> {
+        let loopback = Subnet::new(Ipv4Addr::LOCALHOST, 32)?;
+        let to_it = || Attributes::default().within(DESTINATION, &loopback).of_protocol(TCP).at_port_in(ACTIVATOR_PORTS);
+        let mut rules = vec![to_it().established().verdict(ACCEPT)];
+        rules.extend(filtered.closed.admitted.iter().map(|uid| to_it().translated().sent_by(*uid).verdict(ACCEPT)));
+        rules.push(to_it().refused());
+        let attributes = Attributes::hooked("filter", LOCAL_OUT, PRIORITY_FILTER);
+        self.chains.insert(ACTIVATOR.to_owned(), Chain { attributes, rules, what: OF_ACTIVATOR });
         Ok(())
     }
 
@@ -172,7 +197,10 @@ impl Content {
         };
         element(ADDRESSES, address.octets().to_vec(), None);
         for (port, endpoints) in &service.ports {
-            let name = format!("service-{}-{port}", address.to_string().replace('.', "-"));
+            let name = chain_of(address, *port);
+            for endpoint in endpoints.iter().filter(|endpoint| endpoint.ip().is_loopback()) {
+                element(ACTIVATOR_PORTS, endpoint.port().to_be_bytes().to_vec(), None);
+            }
             // As wide as a register.
             let key = [&address.octets()[..], &port.to_be_bytes(), &[0, 0]].concat();
             element(LEADS, key, Some(&name));
@@ -183,10 +211,17 @@ impl Content {
                 };
                 rule.leads_to(*endpoint.ip(), endpoint.port())
             });
+            // Come by once for each connection: only the first packet of one is translated here.
+            let rules = std::iter::once(Attributes::default().counted()).chain(rules);
             let chain = Chain { attributes: Attributes::default(), rules: rules.collect(), what: OF_NAT };
             self.chains.insert(name, chain);
         }
     }
+}
+
+/// The chain a port of a service address leads by.
+fn chain_of(address: Ipv4Addr, port: u16) -> String {
+    format!("service-{}-{port}", address.to_string().replace('.', "-"))
 }
 
 /// One table's messages.
@@ -352,6 +387,22 @@ fn holds(connection: &mut Connection, table: &str, content: &Content) -> std::io
         }
     }
     Ok(true)
+}
+
+/// What the counter of each port of these shows.
+fn opened(connection: &mut Connection, table: &str, services: &[Service]) -> std::io::Result<Opened> {
+    let mut opened = Opened::new();
+    for service in services {
+        for port in service.ports.keys() {
+            let name = chain_of(service.address, *port);
+            let rules = connection.dump(GET_RULE, &Attributes::default().text(1, table).text(2, &name))?;
+            // A kernel that does not read one chain apart answers every one's.
+            let of_it = |seen: &&Vec<u8>| text_of(seen, 1) == Some(table) && text_of(seen, 2) == Some(name.as_str());
+            let count = rules.iter().filter(of_it).find_map(|seen| count_of(attribute(seen, 4)?));
+            opened.extend(count.map(|count| ((service.address, *port), count)));
+        }
+    }
+    Ok(opened)
 }
 
 /// A refusal, by what the kernel lacks where it says that.
@@ -568,6 +619,21 @@ impl PacketFilter for NfTable {
             let mut asking = Asking::of(name);
             asking.emptied(false);
             connection.commit(asking.batch).map_err(|failed| why(&failed))
+        }))
+    }
+
+    fn opened<'a>(&'a self, services: &'a [Service]) -> Work<'a, Result<Opened, String>> {
+        let services = services.to_vec();
+        Box::pin(self.with(move |connection, name| {
+            opened(connection, name, &services).map_err(|error| error.to_string())
+        }))
+    }
+
+    fn connected<'a>(&'a self, addresses: &'a BTreeSet<Ipv4Addr>) -> Work<'a, Result<BTreeSet<Ipv4Addr>, String>> {
+        let addresses = addresses.clone();
+        Box::pin(self.with(move |connection, _| {
+            let connected = connection.connected(|address| addresses.contains(&address));
+            connected.map_err(|error| format!("the connections the machine tracks cannot be read: {error}"))
         }))
     }
 }

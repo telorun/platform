@@ -2,6 +2,9 @@
 //! `restricted` standard, the Secret of its values, its workload, its Service, its NetworkPolicies, the Secrets it
 //! is given copies of and its routes. No Node twin.
 
+use std::collections::BTreeMap;
+use std::net::IpAddr;
+
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use serde_json::{json, Map, Value};
@@ -9,6 +12,7 @@ use telo_agent_protocol::{ApplicationPort, EnvironmentNames, PortProtocol, Resou
 
 use super::api::{ApiError, Cluster, Resource};
 use super::closure_objects::{agent_peer, AgentPlace};
+use super::cluster_relay::{MANAGED_BY_LABEL, MANAGER, SERVICE_NAME_LABEL};
 use super::closure_store::{FETCH_TREE, READ_PORT};
 use super::routing::{route_objects, Layer, RoutedPort};
 use super::settings::Settings;
@@ -126,7 +130,11 @@ pub struct EnvironmentWorkload<'a> {
     /// The instance's environment, every variable of it.
     pub values: &'a [(String, String)],
     pub ports: &'a [ApplicationPort],
-    pub health_port: u16,
+    /// Where `GET /readyz` is asked: the application's own health listener, or its sidecar, which asks that.
+    pub probe_port: u16,
+    /// What the agent reaches of its pods: the ports a connection starts it by, and its sidecar's; none of a version
+    /// without the sidecar.
+    pub agent_ports: &'a [u16],
     pub resources: &'a Resources,
     pub timeouts: &'a Timeouts,
     /// 0 while it is suspended.
@@ -147,6 +155,47 @@ pub struct EnvironmentWorkload<'a> {
     pub agent: &'a AgentPlace<'a>,
     /// Hosts a forward holds, which the cluster's proxy is led to in place of a route object of the environment's.
     pub withheld: &'a std::collections::BTreeSet<String>,
+    /// The slice that leads its connections to the agent, while the activator holds them ([`activator_slice`]).
+    pub activator: Option<&'a Value>,
+}
+
+/// The slice beside an environment's Service that leads its connections to the agent.
+pub const ACTIVATOR_SLICE: &str = "app-activator";
+
+/// That slice, leading each routed port to where the activator listens for it in the agent's pod `pod` of
+/// `pod_namespace`: the Service and Kubernetes' own slices of it stay as they are. `ports` is each port of the
+/// Service with the activator's; `None` where it has none.
+pub fn activator_slice(
+    namespace: &str,
+    pod_namespace: &str,
+    pod: &str,
+    address: IpAddr,
+    ports: &BTreeMap<u16, u16>,
+) -> Option<Value> {
+    if ports.is_empty() {
+        return None;
+    }
+    let ports: Vec<Value> =
+        ports.iter().map(|(port, at)| json!({ "name": port_name(*port), "port": at, "protocol": "TCP" })).collect();
+    Some(json!({
+        "apiVersion": "discovery.k8s.io/v1", "kind": "EndpointSlice",
+        "metadata": {
+            "name": ACTIVATOR_SLICE, "namespace": namespace,
+            "labels": { SERVICE_NAME_LABEL: APP, MANAGED_BY_LABEL: MANAGER },
+        },
+        "addressType": if address.is_ipv4() { "IPv4" } else { "IPv6" },
+        "endpoints": [{
+            "addresses": [address.to_string()],
+            "conditions": { "ready": true },
+            "targetRef": { "kind": "Pod", "namespace": pod_namespace, "name": pod },
+        }],
+        "ports": ports,
+    }))
+}
+
+/// The name of a port of an environment's Service, which its slices name their ports by.
+fn port_name(port: u16) -> String {
+    format!("p{port}")
 }
 
 /// The objects of one environment, and the hosts no route is made for, each with why.
@@ -295,7 +344,7 @@ fn pod(settings: &Settings, workload: &EnvironmentWorkload, values: &str) -> Val
         "envFrom": [{ "secretRef": { "name": values } }],
         "ports": ports,
         "readinessProbe": {
-            "httpGet": { "path": "/readyz", "port": workload.health_port },
+            "httpGet": { "path": "/readyz", "port": workload.probe_port },
             "periodSeconds": 2, "timeoutSeconds": 2, "successThreshold": 1, "failureThreshold": 1,
         },
         "resources": { "requests": quantities, "limits": quantities },
@@ -431,8 +480,15 @@ pub fn copy_policies(namespace: &str, agent: &AgentPlace) -> Vec<(Resource, Valu
 /// cluster's DNS, the closure store's read port (`closure-store` of `<prefix>-closures`), and any address but
 /// link-local ones and `network.egressExcept`; from a copy Job, the agent's relay alone (`copy_policies`). In: its
 /// routed ports, from the routing layer's data plane — the Gateway's namespaces where they are named, otherwise any
-/// namespace that is not one of the agent's.
-fn network_policies(settings: &Settings, layer: &Layer, namespace: &str, routed_ports: &[u16]) -> Vec<Value> {
+/// namespace that is not one of the agent's; and from the agent, where a connection starts it, the ports it is
+/// started by and its sidecar's (`wakeable`).
+fn network_policies(
+    settings: &Settings,
+    layer: &Layer,
+    namespace: &str,
+    routed_ports: &[u16],
+    workload: &EnvironmentWorkload,
+) -> Vec<Value> {
     let policy = |name: &str, spec: Value| policy(namespace, name, spec);
     let mut policies = vec![
         policy(
@@ -468,6 +524,17 @@ fn network_policies(settings: &Settings, layer: &Layer, namespace: &str, routed_
                 "podSelector": { "matchLabels": { WORKLOAD_LABEL: WORKLOAD } },
                 "policyTypes": ["Ingress"],
                 "ingress": [{ "from": data_plane, "ports": ports }],
+            }),
+        ));
+    }
+    if !workload.agent_ports.is_empty() {
+        let ports: Vec<Value> = workload.agent_ports.iter().map(|port| json!({ "port": port, "protocol": "TCP" })).collect();
+        policies.push(policy(
+            "wakeable",
+            json!({
+                "podSelector": { "matchLabels": { WORKLOAD_LABEL: WORKLOAD } },
+                "policyTypes": ["Ingress"],
+                "ingress": [{ "from": [agent_peer(workload.agent)], "ports": ports }],
             }),
         ));
     }
@@ -546,7 +613,7 @@ pub fn environment_objects(
     if !routed_ports.is_empty() {
         let ports: Vec<Value> = routed_ports
             .iter()
-            .map(|port| json!({ "name": format!("p{port}"), "port": port, "targetPort": port, "protocol": "TCP" }))
+            .map(|port| json!({ "name": port_name(*port), "port": port, "targetPort": port, "protocol": "TCP" }))
             .collect();
         objects.push((
             Resource::services(),
@@ -557,9 +624,10 @@ pub fn environment_objects(
             }),
         ));
     }
+    objects.extend(workload_of.activator.map(|slice| (Resource::endpoint_slices(), slice.clone())));
     objects.extend(copy_policies(&namespace_name, workload_of.agent));
     objects.extend(
-        network_policies(settings, layer, &namespace_name, &routed_ports)
+        network_policies(settings, layer, &namespace_name, &routed_ports, workload_of)
             .into_iter()
             .map(|policy| (Resource::network_policies(), policy)),
     );
@@ -623,7 +691,8 @@ mod tests {
                 arguments: &arguments,
                 values: &values,
                 ports: &ports,
-                health_port: 9180,
+                probe_port: 9181,
+                agent_ports: &[8080, 9181],
                 resources: &resources,
                 timeouts: &timeouts,
                 replicas: 3,
@@ -636,6 +705,7 @@ mod tests {
                 pull_secrets: &pull,
                 agent: &AgentPlace { namespace: "telo-agent", relay_port: 8443, install: "acme" },
                 withheld: &Default::default(),
+                activator: None,
             },
         )
     }
@@ -751,9 +821,44 @@ mod tests {
             ])
         );
         assert_eq!(routed["ports"], json!([{ "protocol": "TCP", "port": 8080 }]));
+        // The agent alone, to what it wakes the application by and to the sidecar its probe asks.
+        assert_eq!(
+            of_kind(&rendered, "NetworkPolicy", "wakeable")["spec"],
+            json!({
+                "podSelector": { "matchLabels": { WORKLOAD_LABEL: WORKLOAD } },
+                "policyTypes": ["Ingress"],
+                "ingress": [{ "from": [agent], "ports": [{ "port": 8080, "protocol": "TCP" }, { "port": 9181, "protocol": "TCP" }] }],
+            })
+        );
         assert!(rendered.objects.iter().any(|(resource, _)| resource.kind == "HTTPRoute"));
         let ingress = render(&Settings::default(), &Layer::Ingress { class: None }, false);
         let from = &of_kind(&ingress, "NetworkPolicy", "routed")["spec"]["ingress"][0]["from"][0];
         assert_eq!(from["namespaceSelector"]["matchExpressions"][0]["operator"], "NotIn");
+    }
+
+    #[test]
+    fn the_activator_s_slice_leads_each_port_of_the_service_to_the_agent_s_pod() {
+        let slice = |address: &str, ports: &[(u16, u16)]| {
+            activator_slice("telo-app-shop-x7", "telo", "telo-agent-x2k8p", address.parse().unwrap(), &ports.iter().copied().collect())
+        };
+        assert_eq!(
+            slice("10.42.0.17", &[(8080, 20000)]).unwrap(),
+            json!({
+                "apiVersion": "discovery.k8s.io/v1", "kind": "EndpointSlice",
+                "metadata": {
+                    "name": "app-activator", "namespace": "telo-app-shop-x7",
+                    "labels": { "kubernetes.io/service-name": "app", "endpointslice.kubernetes.io/managed-by": "telo-agent" },
+                },
+                "addressType": "IPv4",
+                "endpoints": [{
+                    "addresses": ["10.42.0.17"],
+                    "conditions": { "ready": true },
+                    "targetRef": { "kind": "Pod", "namespace": "telo", "name": "telo-agent-x2k8p" },
+                }],
+                "ports": [{ "name": "p8080", "port": 20000, "protocol": "TCP" }],
+            })
+        );
+        assert_eq!(slice("fd00::17", &[(8080, 20000)]).unwrap()["addressType"], "IPv6");
+        assert_eq!(slice("10.42.0.17", &[]), None);
     }
 }

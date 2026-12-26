@@ -20,8 +20,9 @@
 # that binds another's volume, a Service that takes an external address, any
 # change of its own Deployment but its image, an Ingress annotation that configures the
 # controller, and — in the release namespace, where the Role gives it routes — a route
-# not named control-plane-…, or leading anywhere but to the control plane's Service, and an
-# EndpointSlice that is not the relay's own, owned by its Service alone.
+# not named control-plane-…, or leading anywhere but to the control plane's Service — and an
+# EndpointSlice that is neither the relay's own, owned by its Service alone, nor the one
+# beside an application's Service that leads to the agent while its environment sleeps.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -134,22 +135,25 @@ spec:
             && (has(rule.backendRefs) ? rule.backendRefs : []).all(ref, ref.name == '{{ $service }}'
               && !has(ref.namespace) && (!has(ref.kind) || ref.kind == 'Service') && (!has(ref.group) || ref.group == '')))
           )))
-    - message: "an EndpointSlice the agent writes is {{ $release }}-relay-ipv4 or -ipv6 of the release namespace, labelled kubernetes.io/service-name: {{ $release }}-relay and endpointslice.kubernetes.io/managed-by: telo-agent, owned by that Service alone, leading at most to one pod of the release namespace"
+    - message: "an EndpointSlice the agent writes is labelled endpointslice.kubernetes.io/managed-by: telo-agent and leads at most to one pod of the release namespace: there it is {{ $release }}-relay-ipv4 or -ipv6, labelled kubernetes.io/service-name: {{ $release }}-relay and owned by that Service alone; in an application's namespace it is app-activator, labelled kubernetes.io/service-name: app; elsewhere there is none"
       expression: >-
         request.kind.kind != 'EndpointSlice' || (
-        request.namespace == '{{ $namespace }}'
-        && object.metadata.name in ['{{ $release }}-relay-ipv4', '{{ $release }}-relay-ipv6']
-        && (object.addressType == 'IPv4' ? object.metadata.name.endsWith('-ipv4')
-          : object.addressType == 'IPv6' && object.metadata.name.endsWith('-ipv6'))
-        && has(object.metadata.labels)
+        has(object.metadata.labels)
         && 'kubernetes.io/service-name' in object.metadata.labels
-        && object.metadata.labels['kubernetes.io/service-name'] == '{{ $release }}-relay'
         && 'endpointslice.kubernetes.io/managed-by' in object.metadata.labels
         && object.metadata.labels['endpointslice.kubernetes.io/managed-by'] == 'telo-agent'
-        && has(object.metadata.ownerReferences) && size(object.metadata.ownerReferences) == 1
-        && object.metadata.ownerReferences[0].apiVersion == 'v1'
-        && object.metadata.ownerReferences[0].kind == 'Service'
-        && object.metadata.ownerReferences[0].name == '{{ $release }}-relay'
+        && (request.namespace == '{{ $namespace }}'
+          ? (object.metadata.name in ['{{ $release }}-relay-ipv4', '{{ $release }}-relay-ipv6']
+            && (object.addressType == 'IPv4' ? object.metadata.name.endsWith('-ipv4')
+              : object.addressType == 'IPv6' && object.metadata.name.endsWith('-ipv6'))
+            && object.metadata.labels['kubernetes.io/service-name'] == '{{ $release }}-relay'
+            && has(object.metadata.ownerReferences) && size(object.metadata.ownerReferences) == 1
+            && object.metadata.ownerReferences[0].apiVersion == 'v1'
+            && object.metadata.ownerReferences[0].kind == 'Service'
+            && object.metadata.ownerReferences[0].name == '{{ $release }}-relay')
+          : (request.namespace.startsWith('{{ .Values.namespacePrefix }}-app-')
+            && object.metadata.name == 'app-activator'
+            && object.metadata.labels['kubernetes.io/service-name'] == 'app'))
         && (!has(object.endpoints) || (size(object.endpoints) <= 1
           && object.endpoints.all(endpoint, has(endpoint.targetRef)
             && endpoint.targetRef.kind == 'Pod' && has(endpoint.targetRef.namespace)

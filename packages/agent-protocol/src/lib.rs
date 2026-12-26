@@ -22,6 +22,7 @@ mod observed;
 mod public_listener;
 mod redaction;
 mod requests;
+mod scale_to_zero;
 mod sealed_inputs;
 mod secret_text;
 mod sessions;
@@ -42,6 +43,7 @@ pub use observed::*;
 pub use public_listener::{ListenerScheme, PublicListener, PUBLIC_LISTENER_FEATURE};
 pub use redaction::{Redactor, REDACTED};
 pub use requests::*;
+pub use scale_to_zero::{is_wakeable, wakeable_ports, ScaleToZeroLimit, SCALE_TO_ZERO_FEATURE};
 pub use sealed_inputs::{
     check_sealing_key, seal_held_inputs, seal_inputs, seal_session_inputs, HeldFor, Input, Inputs, SealedFor,
     SealingKeyPair, SessionSealedFor,

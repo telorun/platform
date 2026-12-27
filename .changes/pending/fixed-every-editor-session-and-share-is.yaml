@@ -1,4 +1,0 @@
-units:
-  apps/control-plane: Fixed
-body: "Every editor session and share is now tended, however many there are: those past
-  the 500th idle out, are deleted at their retention and have their relay moved."

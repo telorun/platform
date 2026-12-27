@@ -13,13 +13,15 @@ export const RENAMED_SETTINGS_FIELDS: readonly SettingsFieldRename[] = [
 ];
 
 /** Fields an earlier Studio kept and nothing reads now: the list of runners
- *  and its selection (each workspace names its control plane instead), and
- *  the older adapter-keyed shape before them. */
+ *  and its selection (each workspace names its control plane instead), the
+ *  older adapter-keyed shape before them, and the manifest cache address (the
+ *  hub announces its caches). */
 export const DROPPED_SETTINGS_FIELDS: readonly string[] = [
   "runners",
   "activeRunnerId",
   "activeRunAdapterId",
   "runAdapterConfig",
+  "manifestCacheUrl",
 ];
 
 /** Returns `stored` with every legacy field moved to its current name and

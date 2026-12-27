@@ -135,13 +135,10 @@ export interface ViewProps {
   onCreateResourceOfKind: (kind: string) => void;
   /** Telo hub base URL (from settings) — powers the Imports view's add-import
    *  module search and its version lookups (`/module/versions`), the editor's
-   *  only version source: a browser cannot enumerate OCI tags itself. Undefined
-   *  resolves to the public default. */
+   *  only version source: a browser cannot enumerate OCI tags itself, and it is
+   *  the hub whose manifest caches say whether this telo can host a candidate.
+   *  Undefined resolves to the public default. */
   hubUrl: string | undefined;
-  /** Static manifest-cache base URL (from settings) — where the Imports view
-   *  reads a candidate version's own `telo.yaml` to find out whether this telo
-   *  can host it. Undefined resolves to the public default. */
-  manifestCacheUrl: string | undefined;
   /** Opens the add-import dialog — the one the module bar's Imports + and an
    *  empty canvas both reach. */
   onRequestAddImport: () => void;

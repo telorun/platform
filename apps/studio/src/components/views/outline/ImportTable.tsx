@@ -18,14 +18,14 @@ import { matches, OutlineHead, OutlineSection } from "./outline-table";
  *  Read-out only. Adding, removing and moving an import between versions are
  *  actions on the graph's declarations rail, which is where they are performed
  *  while looking at what depends on them. */
-export function ImportTable({ viewData, hubUrl, manifestCacheUrl, onOpenModule, query }: ViewProps & { query: string }) {
+export function ImportTable({ viewData, hubUrl, onOpenModule, query }: ViewProps & { query: string }) {
   const diagState = useDiagnosticsState();
   const manifest = viewData.manifest;
   const filePaths = getModuleFiles(manifest);
   // The same lookups the rail drives, so this read-out and that surface's
   // upgrade offer are answers about the same versions.
   const listVersions = useModuleVersions(hubUrl);
-  const isCompatible = useVersionCompatibility(manifestCacheUrl);
+  const isCompatible = useVersionCompatibility(hubUrl);
   const { targets, failures } = useUpgradeTargets(manifest.imports, listVersions, isCompatible);
   const imports = manifest.imports.filter((imp) =>
     matches(query, imp.name, imp.source, imp.resolvedPath),

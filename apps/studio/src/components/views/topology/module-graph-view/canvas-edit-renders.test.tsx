@@ -84,7 +84,6 @@ function Host({ inputs, handlers }: { inputs: Inputs; handlers: Handlers }) {
     onExtractInline: noop,
     onInlineReference: noop,
     hubUrl: undefined,
-    manifestCacheUrl: undefined,
     ...handlers,
     topology: {
       focusPath: [],

@@ -1,21 +1,18 @@
 import type { ManifestSource } from "@telorun/analyzer";
-import { ManifestCacheSource } from "@telorun/analyzer";
+import { resolveHubUrl } from "../hub-search";
+import { hubManifestSource } from "../manifest-cache";
 import type { AppSettings } from "../model";
 import { CheckoutSource, checkoutFiles } from "./checkout-files";
 
-/** The manifest sources the editor prepends to its loader.
+/** The manifest sources the editor's loader puts ahead of its own.
  *
- *  A browser can't speak the OCI protocol, so `oci://` imports resolve against
- *  the hub's static manifest cache. A custom endpoint (a self-hosted hub) is
- *  returned here so it precedes the loader's built-in default and wins; with
- *  none configured the default applies. A development build adds the checkout
- *  it is served from, ahead of the workspace's own adapter, which would
- *  otherwise claim its paths. */
+ *  `oci://` imports resolve against the manifest caches the configured hub
+ *  announces. A development build adds the checkout it is served from, ahead of
+ *  the workspace's own adapter, which would otherwise claim its paths. */
 export function createManifestSources(settings: AppSettings): ManifestSource[] {
-  const endpoint = settings.manifestCacheUrl?.trim();
   const checkout = checkoutFiles();
   return [
-    ...(endpoint ? [new ManifestCacheSource([endpoint])] : []),
+    hubManifestSource(() => resolveHubUrl(settings.hubUrl)),
     ...(checkout ? [new CheckoutSource(checkout)] : []),
   ];
 }

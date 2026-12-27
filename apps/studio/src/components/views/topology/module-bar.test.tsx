@@ -25,7 +25,6 @@ function bar(manifest: ParsedManifest, properties: Record<string, unknown>) {
       structuredModel={structuredModel}
       readOnly={false}
       hubUrl={undefined}
-      manifestCacheUrl={undefined}
       selection={null}
       onRequestAddImport={() => undefined}
       onRenameField={() => undefined}

@@ -25,6 +25,14 @@ describe("settings field migration", () => {
     expect(loadSettings()?.startersBaseUrl).toBe("https://new.dev");
   });
 
+  it("drops a manifest cache address an earlier Studio kept", () => {
+    window.localStorage.setItem(
+      LOCAL_KEYS.settings,
+      JSON.stringify({ hubUrl: "https://hub.test", manifestCacheUrl: "https://cache.test" }),
+    );
+    expect(loadSettings()).toEqual({ hubUrl: "https://hub.test" });
+  });
+
   it("drops the runner list and its selection an earlier Studio kept, and the older adapter-keyed shape", () => {
     window.localStorage.setItem(
       LOCAL_KEYS.settings,

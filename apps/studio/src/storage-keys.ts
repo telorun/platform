@@ -75,6 +75,9 @@ export const LOCAL_PREFIXES = {
    *  the session's replay reports their ending; the tail is the workspace key,
    *  URI-encoded. */
   stoppedRuns: "telo-studio:stopped-runs:v1:",
+  /** The last discovery document a hub answered, `{ manifestCaches }`; the tail
+   *  is the hub address. */
+  hubDiscovery: "telo-studio:hub-discovery:v1:",
   /** Auto resolutions of each module's telo version, one entry per workspace root. */
   engineResolutions: "telo-studio:engine-resolutions:v1:",
 } as const;

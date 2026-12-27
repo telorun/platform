@@ -491,7 +491,7 @@ export async function buildRemoteImportPlan(
 const PUBLISHED_REF_FORM = "oci://<host>/<repo>@<version>#sha256-<pin>";
 
 /** Opens a published artifact by pinned ref: the root is read through the same
- *  sources imports resolve through (the manifest cache, verified against the
+ *  sources imports resolve through (a manifest cache, verified against the
  *  pin) and copied verbatim as the one plan file. Its imports are not copied;
  *  they resolve live from the copy like any other workspace import. */
 async function buildPublishedImportPlan(
@@ -522,8 +522,8 @@ async function buildPublishedImportPlan(
   } catch (err) {
     if (err instanceof ManifestNotFoundError) {
       throw new Error(
-        `${err.url} has no copy of ${repoRef}@${coords.version} (HTTP ${err.status}). ` +
-          `Studio reads published applications through the hub's manifest cache, which holds ` +
+        `${err.message}. ` +
+          `Studio reads published applications through the hub's manifest caches, which hold ` +
           `only versions a hub has ingested — register ${repoRef} with the hub and open this ` +
           `link again once the hub reports it ready.`,
       );

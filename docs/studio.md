@@ -216,9 +216,8 @@ At minimum the `#` must be written `%23`: left bare, it ends the query and the
 pin becomes the page's fragment.
 
 A browser cannot read an OCI registry, so the manifest is read through the hub's
-manifest cache (`https://manifests.telo.sh`, or the manifest cache URL set in
-Studio's settings) — the same place Studio resolves `oci://` imports from. The
-cache holds only versions a hub has ingested, so the version must be
+manifest caches (below) — the same place Studio resolves `oci://` imports from.
+The caches hold only versions a hub has ingested, so the version must be
 [registered with a hub](https://github.com/telorun/telo/blob/main/docs/guides/distributing-an-application.md#register-with-the-hub)
 first. The bytes read are verified against the pin before anything is shown, and
 written unchanged.
@@ -235,11 +234,44 @@ A ref that cannot be opened is refused with one of these messages:
 | --- | --- |
 | `Studio opens a published application only by version and pin: oci://<host>/<repo>@<version>#sha256-<pin>` | The ref has no `@<version>` or no `#sha256-<pin>`. A tag without a pin can be moved, so Studio does not open one. |
 | `` the pin arrived as the page fragment — percent-encode `#` as `%23` `` | The ref has no pin, but the page URL's fragment starts with `sha256-`: the link was written with a bare `#`. |
-| `<cache URL> has no copy of <ref>@<version> (HTTP 404). …` | The manifest cache does not hold that version (a `404` or `410`). Register the repository with the hub and open the link again once the hub reports it `ready`. |
+| `oci://<ref>@<version> not found in any manifest cache announced by <hub>: <cache> (404), …. Studio reads published applications through …` | No announced cache holds that version (each answered `404` or `410`). Register the repository with the hub and open the link again once the hub reports it `ready`. |
+| `the hub at <hub> announces no manifest cache: <reason>` | Studio has no cache to ask; see [Manifest caches](#manifest-caches). |
+| `oci://<ref>@<version> could not be read from <cache>: <reason>` | That cache failed: `<reason>` is its HTTP status (such as `503`), the browser's message when it could not be reached, or what was wrong with its answer. The caches after it are not asked. |
 | `Integrity check failed for <ref>: expected <pin>, got <pin>. …` | The cache served bytes whose hash is not the pin — the same refusal `telo run` gives. |
 
-Any other failure — the cache unreachable, a server error — is shown as the
-loader reports it.
+Any other failure is shown as the loader reports it.
+
+## Manifest caches
+
+Studio reads `oci://` manifests from the static caches its hub announces at
+`<hub URL>/.well-known/telo-hub`; the hub in **Settings** is the only address to
+set. The caches are asked in the announced order, going on to the next only when
+one answers that it does not hold the version (`404` or `410`). Every other
+failure ends the read and names the cache. The version-compatibility check in the
+import views reads through the same caches; a version whose manifest it cannot
+read is offered without a mark.
+
+Studio keeps what each hub last announced in the browser, uses it at once, and
+asks the hub again in the background on every page load and when the hub setting
+changes. A changed list applies to reads made afterwards; a workspace already open
+picks it up at its next analysis or reload. A hub that cannot be asked leaves the
+stored list in place. Only on the first visit to a hub does a read wait for it,
+for at most 5 s. With no cache to ask, an `oci://` read fails with
+`the hub at <hub> announces no manifest cache: <reason>`:
+
+| Reason | Meaning |
+| --- | --- |
+| `it did not answer within 5 s` | The hub did not send the whole document in time. |
+| `it could not be reached: <browser's message>` | The request failed: no network, a wrong address, or a hub that does not allow cross-origin requests. |
+| `it answered <status> for /.well-known/telo-hub` | The hub does not serve the document; a `404` is an older hub, or an address that is not a hub. |
+| `it answered /.well-known/telo-hub with something that is not JSON` | The address answers something else. |
+| `its /.well-known/telo-hub document has no manifestCaches array` | The document is malformed. |
+| `entry <n> (<value>) is not an absolute http or https URL` | The document lists an unusable address, and is refused whole. |
+| `the hub announced an empty list` | The hub's operator announces no cache. |
+
+A self-hosted hub may announce a plain-`http` cache. The browser decides what it
+fetches: a page served over `https` cannot read an `http` cache, and that read
+fails naming it.
 
 ## Editing on a control plane
 

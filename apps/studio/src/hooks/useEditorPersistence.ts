@@ -30,12 +30,21 @@ interface UseEditorPersistenceResult {
   persistedHint: PersistedEditorState | null;
 }
 
+/** The stored settings over the defaults, so older persisted shapes inherit
+ *  fields added in later editor versions. */
+function storedSettings(defaultSettings: AppSettings): AppSettings {
+  const saved = loadSettings();
+  return saved ? { ...defaultSettings, ...saved } : defaultSettings;
+}
+
 export function useEditorPersistence(
   initialState: EditorState,
   defaultSettings: AppSettings,
 ): UseEditorPersistenceResult {
   const [state, setState] = useState<EditorState>(initialState);
-  const [settings, setSettings] = useState<AppSettings>(defaultSettings);
+  // Read before the first render, so nothing a mount starts asks the default
+  // hub on behalf of a user who configured another.
+  const [settings, setSettings] = useState<AppSettings>(() => storedSettings(defaultSettings));
   const [persistedHint, setPersistedHint] = useState<PersistedEditorState | null>(null);
 
   const isHydrated = useRef(false);
@@ -62,10 +71,8 @@ export function useEditorPersistence(
       });
     }
 
-    const savedSettings = loadSettings();
-    // Merge with defaults so older persisted shapes inherit fields added in
-    // later editor versions.
-    setSettings(savedSettings ? { ...defaultSettings, ...savedSettings } : defaultSettings);
+    // Written back through the save effect, which drops the retired fields from storage.
+    setSettings(storedSettings(defaultSettings));
 
     isHydrated.current = true;
   }, []);

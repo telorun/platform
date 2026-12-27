@@ -73,7 +73,6 @@ export function TopologyView({
   onUpgradeImport,
   onUpgradeAllImports,
   hubUrl,
-  manifestCacheUrl,
   topology,
 }: ViewProps) {
   const detailFrame = useRef<HTMLDivElement | null>(null);
@@ -233,7 +232,6 @@ export function TopologyView({
         root={moduleRootResource(viewData.manifest)}
         readOnly={readOnly}
         hubUrl={hubUrl}
-        manifestCacheUrl={manifestCacheUrl}
         selection={selection}
         onRequestAddImport={onRequestAddImport}
         onRenameField={onRenameField}

@@ -71,7 +71,6 @@ export function ModuleBar({
   root,
   readOnly,
   hubUrl,
-  manifestCacheUrl,
   selection,
   onRequestAddImport,
   onRenameField,
@@ -91,7 +90,6 @@ export function ModuleBar({
   structuredModel: StructuredModel | null;
   readOnly: boolean;
   hubUrl: string | undefined;
-  manifestCacheUrl: string | undefined;
   selection: Selection | null;
   /** Opens the add-import dialog. */
   onRequestAddImport: () => void;
@@ -122,7 +120,7 @@ export function ModuleBar({
   // this runtime cannot host is a manifest that fails at the load gate seconds
   // later, and which surface added it must not change that.
   const listVersions = useModuleVersions(hubUrl);
-  const isCompatible = useVersionCompatibility(manifestCacheUrl);
+  const isCompatible = useVersionCompatibility(hubUrl);
   // The same two hooks the Imports view drives, so an upgrade applied here and
   // one applied there move an import to the same version and write the same
   // pin — which version an import may move to is not a property of the surface

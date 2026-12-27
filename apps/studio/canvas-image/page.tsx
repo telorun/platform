@@ -5,7 +5,8 @@ import "../src/app/globals.css";
 // Studio gets this one through its run view; this page has to ask for it.
 import "@xyflow/react/dist/style.css";
 
-import { DEFAULT_MANIFEST_CACHE_URL } from "../src/manifest-cache";
+import { resolveHubUrl } from "../src/hub-search";
+import { hubManifestSource } from "../src/manifest-cache";
 import { Theme } from "@radix-ui/themes";
 import {
   AnalysisRegistry,
@@ -13,7 +14,6 @@ import {
   flattenForAnalyzer,
   HttpSource,
   Loader,
-  ManifestCacheSource,
   StaticAnalyzer,
   type ManifestSource,
 } from "@telorun/analyzer";
@@ -52,7 +52,8 @@ async function canvasProps(manifestPath: string) {
     entryAt: (base, relative) => checkout.entryAt(base, relative),
   };
 
-  const graph = await new Loader([new ManifestCacheSource([DEFAULT_MANIFEST_CACHE_URL]), recording, new HttpSource()]).loadGraph(entry, {
+  const caches = hubManifestSource(() => resolveHubUrl(undefined));
+  const graph = await new Loader([caches, recording, new HttpSource()]).loadGraph(entry, {
     desugarImports: true,
     migrate: true,
   });
@@ -83,7 +84,7 @@ async function canvasProps(manifestPath: string) {
 
   const adapter = new LocalStorageAdapter(dir);
   for (const [path, text] of read) await adapter.writeFile(path, text);
-  const workspace = await loadWorkspace(dir, adapter, adapter);
+  const workspace = await loadWorkspace(dir, adapter, adapter, [caches]);
   const manifest = workspace.modules.get(entry)!;
 
   const engineKinds = new Map(

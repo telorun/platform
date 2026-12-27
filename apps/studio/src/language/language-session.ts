@@ -110,7 +110,7 @@ export class LanguageSession {
 
   static async start(options: LanguageSessionOptions): Promise<LanguageSession> {
     const transports = createInProcessTransports();
-    const remote = remoteManifestReader(options.manifestSources);
+    const remote = remoteManifestReader(options.manifestSources, options.hubUrl);
     const router = new LanguageRouter({
       client: transports.server,
       files: new WorkspaceFileSystem(options.workspace, options.confineTo, options.checkout),

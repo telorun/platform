@@ -1,5 +1,14 @@
 import { sha256Base64Url } from "@telorun/analyzer";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  announcing,
+  answering,
+  discoveryUrl,
+  stubNetwork,
+  storeAnnouncement,
+} from "../__fixtures__/mock-hub";
+import { HubManifestCaches } from "../hub-discovery";
+import { hubManifestSource } from "../manifest-cache";
 import type { DirEntry, WorkspaceAdapter } from "../model";
 import {
   buildRemoteImportPlan,
@@ -222,7 +231,16 @@ describe("collectPlanFiles", () => {
 });
 
 describe("buildRemoteImportPlan — pinned oci ref", () => {
-  const CACHE_URL = "https://manifests.telo.sh/oci/ghcr.io/acme/hello/1.2.0/telo.yaml";
+  const HUB = "https://hub.test";
+  const CACHE_URL = "https://cache.test/oci/ghcr.io/acme/hello/1.2.0/telo.yaml";
+  beforeEach(() => {
+    window.localStorage.clear();
+    storeAnnouncement(HUB, "https://cache.test/");
+  });
+  const plan = (ref: string) =>
+    buildRemoteImportPlan(ref, listDirAdapter({}), [
+      hubManifestSource(() => HUB, new HubManifestCaches()),
+    ]);
   const PUBLISHED_YAML = `kind: Telo.Application
 metadata:
   name: HelloApp
@@ -239,15 +257,11 @@ layers:
     integrity: sha256-${"B".repeat(43)}
 `;
 
-  function stubCache(text: string, status = 200, statusText = "OK") {
-    const fetchMock = vi.fn(async () => ({
-      ok: status >= 200 && status < 300,
-      status,
-      statusText,
-      arrayBuffer: async () => new TextEncoder().encode(text).buffer,
-    }));
-    vi.stubGlobal("fetch", fetchMock);
-    return fetchMock;
+  function stubCache(text: string, status = 200) {
+    return stubNetwork({
+      [discoveryUrl(HUB)]: announcing("https://cache.test/"),
+      [CACHE_URL]: answering(text, status),
+    }).fetchMock;
   }
 
   async function pinned(text: string): Promise<string> {
@@ -256,27 +270,27 @@ layers:
 
   it("copies the cached manifest verbatim and lists the uncopied layers", async () => {
     const fetchMock = stubCache(PUBLISHED_YAML);
-    const plan = await buildRemoteImportPlan(await pinned(PUBLISHED_YAML), listDirAdapter({}));
+    const opened = await plan(await pinned(PUBLISHED_YAML));
     expect(fetchMock).toHaveBeenCalledWith(CACHE_URL);
-    expect(plan.files).toEqual([
+    expect(opened.files).toEqual([
       expect.objectContaining({
         destPath: "/workspace/apps/hello-app/telo.yaml",
         text: PUBLISHED_YAML,
         isRoot: true,
       }),
     ]);
-    expect(plan.imports).toEqual([
+    expect(opened.imports).toEqual([
       expect.objectContaining({ name: "Console", source: "oci://ghcr.io/telorun/console@0.18.1" }),
     ]);
-    expect(plan.published).toEqual({ uncopiedLayers: ["controller js", "assets"] });
+    expect(opened.published).toEqual({ uncopiedLayers: ["controller js", "assets"] });
   });
 
   it("lists no layers when the manifest has no layers: index", async () => {
     const bare = "kind: Telo.Library\nmetadata:\n  name: HelloLib\n  version: 1.2.0\n";
     stubCache(bare);
-    const plan = await buildRemoteImportPlan(await pinned(bare), listDirAdapter({}));
-    expect(plan.kind).toBe("Library");
-    expect(plan.published).toEqual({ uncopiedLayers: [] });
+    const opened = await plan(await pinned(bare));
+    expect(opened.kind).toBe("Library");
+    expect(opened.published).toEqual({ uncopiedLayers: [] });
   });
 
   it.each([
@@ -299,21 +313,21 @@ layers:
     ).rejects.toThrow("the pin arrived as the page fragment — percent-encode `#` as `%23`");
   });
 
-  it("explains a version the manifest cache does not hold", async () => {
-    stubCache("", 404, "Not Found");
-    await expect(buildRemoteImportPlan(await pinned(PUBLISHED_YAML), listDirAdapter({}))).rejects.toThrow(
-      `${CACHE_URL} has no copy of oci://ghcr.io/acme/hello@1.2.0 (HTTP 404). Studio reads published ` +
-        "applications through the hub's manifest cache, which holds only versions a hub has ingested — " +
-        "register oci://ghcr.io/acme/hello with the hub and open this link again once the hub reports it ready.",
+  it("explains a version no announced manifest cache holds", async () => {
+    stubCache("", 404);
+    await expect(plan(await pinned(PUBLISHED_YAML))).rejects.toThrow(
+      `oci://ghcr.io/acme/hello@1.2.0 not found in any manifest cache announced by ${HUB}: ` +
+        "https://cache.test/ (404). Studio reads published applications through the hub's manifest caches, " +
+        "which hold only versions a hub has ingested — register oci://ghcr.io/acme/hello with the hub and " +
+        "open this link again once the hub reports it ready.",
     );
   });
 
-  it("passes any other fetch failure through verbatim", async () => {
-    stubCache("", 500, "Internal Server Error");
-    const ref = await pinned(PUBLISHED_YAML);
-    const error = await buildRemoteImportPlan(ref, listDirAdapter({})).catch((e) => e);
+  it("passes any other refusal through unchanged", async () => {
+    stubCache("", 500);
+    const error = await plan(await pinned(PUBLISHED_YAML)).catch((e) => e);
     expect(error.message).toBe(
-      `Failed to fetch manifest ${ref}: 500 Internal Server Error (${CACHE_URL})`,
+      "oci://ghcr.io/acme/hello@1.2.0 could not be read from https://cache.test/: 500",
     );
   });
 
@@ -321,7 +335,7 @@ layers:
     stubCache(PUBLISHED_YAML.replace("HelloApp", "Tampered"));
     const ref = await pinned(PUBLISHED_YAML);
     const pin = ref.slice(ref.indexOf("#") + 1);
-    const error = await buildRemoteImportPlan(ref, listDirAdapter({})).catch((e) => e);
+    const error = await plan(ref).catch((e) => e);
     expect(error.name).toBe("IntegrityError");
     expect(error.message.startsWith(`Integrity check failed for ${ref}: expected ${pin}, got sha256-`)).toBe(
       true,

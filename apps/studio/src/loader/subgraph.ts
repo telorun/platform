@@ -2,11 +2,9 @@ import type { GraphLoadError, LoadedModule, ManifestSource } from "@telorun/anal
 import {
   HttpSource,
   Loader,
-  ManifestCacheSource,
   flattenLoadedModule,
   isModuleKind,
 } from "@telorun/analyzer";
-import { DEFAULT_MANIFEST_CACHE_URL } from "../manifest-cache";
 import type { ResourceManifest } from "@telorun/sdk";
 import type {
   ModuleDocument,
@@ -44,16 +42,9 @@ export function createEditorLoader(
   localAdapter: ManifestSource,
   settingsSources: ManifestSource[],
 ): Loader {
-  // A browser can't speak the OCI protocol, so `oci://` imports resolve against
-  // the hub's static manifest cache — a settings-sourced adapter wins over the
-  // built-in default, and both come before the local adapter, which would
-  // otherwise claim the ref.
-  return new Loader([
-    ...settingsSources,
-    new ManifestCacheSource([DEFAULT_MANIFEST_CACHE_URL]),
-    localAdapter,
-    new HttpSource(),
-  ]);
+  // `settingsSources` (which reads `oci://`) come before the local adapter,
+  // which would otherwise claim the ref.
+  return new Loader([...settingsSources, localAdapter, new HttpSource()]);
 }
 
 /** Where each import of a loaded module leads: module source → alias → the

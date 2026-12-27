@@ -136,6 +136,7 @@ import { FileEditor } from "./views/FileEditor";
 import { DiagnosticsProvider } from "./diagnostics/DiagnosticsContext";
 import { RegionErrorBoundary } from "./RegionErrorBoundary";
 import { useLanguageSession } from "../hooks/useLanguageSession";
+import { useHubDiscovery } from "../hooks/useHubDiscovery";
 import { useApplicationViewModels } from "../hooks/useApplicationViewModels";
 import { useViewModel } from "../hooks/useViewModel";
 import { useStableHandler } from "../hooks/useStableHandler";
@@ -225,6 +226,7 @@ export function Editor() {
     INITIAL_STATE,
     DEFAULT_SETTINGS,
   );
+  useHubDiscovery(settings.hubUrl);
   const runContext = useRun();
   const runContextRef = useRef(runContext);
   runContextRef.current = runContext;
@@ -964,7 +966,7 @@ export function Editor() {
   // bar or a section header. The same hub lookups the module bar makes, so an
   // upgrade offered here lands on the same version it would there.
   const listVersions = useModuleVersions(settings.hubUrl);
-  const isCompatible = useVersionCompatibility(settings.manifestCacheUrl);
+  const isCompatible = useVersionCompatibility(settings.hubUrl);
   const { outdated: workspaceUpgrades, failures: importLookupFailures } =
     useWorkspaceImportUpgrades(state.workspace, listVersions, isCompatible);
   const [upgradingImports, setUpgradingImports] = useState(false);
@@ -2517,7 +2519,6 @@ export function Editor() {
                       onCreateResource: () => setCreateResourceOpen(true),
                       onCreateResourceOfKind: handleCreateResourceOfKind,
                       hubUrl: settings.hubUrl,
-                      manifestCacheUrl: settings.manifestCacheUrl,
                       onAddImport: handleAddImport,
                       onRequestAddImport: () => {
                         setAddImportQuery(undefined);

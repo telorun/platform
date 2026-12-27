@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { AppSettings } from '../model'
 import { usePageControlPlane } from '../control-plane/context'
 import type { DesktopControlPlanes } from '../control-plane/use-desktop-control-planes'
@@ -40,41 +40,16 @@ export function SettingsModal({ open, onOpenChange, settings, onChange }: Settin
 
         <div>
           <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-            Manifest Cache
-          </p>
-          <p className="mb-1.5 text-xs text-zinc-500 dark:text-zinc-400">
-            Resolves <code>oci://</code> imports. Leave empty for the public default
-            (manifests.telo.sh); point a self-hosted hub&apos;s bucket here.
-          </p>
-          <input
-            type="text"
-            placeholder="https://manifests.telo.sh"
-            value={settings.manifestCacheUrl ?? ''}
-            onChange={e => {
-              const manifestCacheUrl = e.target.value
-              onChange(s => ({ ...s, manifestCacheUrl: manifestCacheUrl || undefined }))
-            }}
-            className="w-full rounded border border-zinc-300 bg-white px-3 py-1 text-sm outline-none focus:border-zinc-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:border-zinc-400"
-          />
-        </div>
-
-        <div className="mt-6">
-          <p className="mb-3 text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
             Hub
           </p>
           <p className="mb-1.5 text-xs text-zinc-500 dark:text-zinc-400">
-            Federated import autocomplete (ref search &amp; version lists). Leave
-            empty for the public default (telo.sh); point a self-hosted hub here.
+            Federated import autocomplete (ref search &amp; version lists) and the
+            manifest caches <code>oci://</code> imports are read from. Leave empty for
+            the public default (telo.sh); point a self-hosted hub here.
           </p>
-          <input
-            type="text"
-            placeholder="https://telo.sh"
+          <HubUrlField
             value={settings.hubUrl ?? ''}
-            onChange={e => {
-              const hubUrl = e.target.value
-              onChange(s => ({ ...s, hubUrl: hubUrl || undefined }))
-            }}
-            className="w-full rounded border border-zinc-300 bg-white px-3 py-1 text-sm outline-none focus:border-zinc-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:border-zinc-400"
+            onCommit={hubUrl => onChange(s => ({ ...s, hubUrl: hubUrl || undefined }))}
           />
         </div>
 
@@ -101,6 +76,34 @@ export function SettingsModal({ open, onOpenChange, settings, onChange }: Settin
         {desktop && <RemoveLocalData desktop={desktop} />}
       </DialogContent>
     </Dialog>
+  )
+}
+
+/** The hub address, applied when the field is left, on Enter, or when the window
+ *  closes: every applied address is asked for its caches, so a half-typed one
+ *  must not be. */
+function HubUrlField({ value, onCommit }: { value: string; onCommit: (hubUrl: string) => void }) {
+  const [draft, setDraft] = useState(value)
+  const commit = () => {
+    if (draft !== value) onCommit(draft)
+  }
+  const latestCommit = useRef(commit)
+  latestCommit.current = commit
+  // Closing with Escape unmounts the field without a blur.
+  useEffect(() => () => latestCommit.current(), [])
+  return (
+    <input
+      type="text"
+      aria-label="Hub"
+      placeholder="https://telo.sh"
+      value={draft}
+      onChange={e => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={e => {
+        if (e.key === 'Enter') commit()
+      }}
+      className="w-full rounded border border-zinc-300 bg-white px-3 py-1 text-sm outline-none focus:border-zinc-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:focus:border-zinc-400"
+    />
   )
 }
 

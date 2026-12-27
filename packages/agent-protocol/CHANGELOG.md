@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.0 - 2026-12-27
+### Added
+* The agent protocol carries scale to zero: the feature scaleToZero, an environment's scaleToZero and scaledToZero, facts.limits.scaleToZero, and is_wakeable.
+
 ## 0.5.0 - 2026-12-20
 ### Added
 * The fake agent's `Script.session_origin` sets the route state and reason it reports for a running session's origin host.

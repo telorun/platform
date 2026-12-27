@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.50.0 - 2026-12-27
+### Added
+* The authoring agent runs on telo 0.150.0 and its modules, and its guidance about Telo is the one published with that release.
+
 ## 0.49.0 - 2026-12-23
 ### Added
 * The authoring agent's image and module name github.com/telorun/platform as their source repository.

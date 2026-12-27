@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.51.0 - 2026-12-27
+### Added
+* A deployer can switch Scale to zero on an environment in the Deployments tab, and see Scaled to zero in place of the ready count and why a start failed.
+* Studio shows a server's changed terms when it opens or resumes a workspace's session, and resumes it once they are accepted.
+### Fixed
+* A !native-path value in the form is described as a native entry's name, checked as one, and no longer offered on a module document's own fields, where it is never read.
+
 ## 0.50.0 - 2026-12-23
 ### Added
 * Studio's desktop installers and studio-web.tar.gz are downloaded from the apps/studio@<version> releases of github.com/telorun/platform.

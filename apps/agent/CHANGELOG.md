@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.0 - 2026-12-27
+### Added
+* An environment on Docker, systemd or Kubernetes scales to zero: it stops after 600 seconds without a connection and the next one starts it; limits.scaleToZero: required makes every one do so.
+### Fixed
+* Restarts and new session routers no longer refuse what there is room or a route for.
+
+  - After a restart on Kubernetes the agent no longer reserves memory for a second instance of an app with a single-writer volume, which could refuse another deployment with capacity_exceeded.
+
+  - A session host is reported routed only once the session router listens, so its first request is not refused.
+
 ## 0.8.0 - 2026-12-23
 ### Added
 * The agent's executables are downloaded from the apps/control-plane@<version> releases of github.com/telorun/platform, the repository its image and chart name as their source.

@@ -49,6 +49,17 @@ async fn answer(running: &Running, visitor: &mut TcpStream) -> String {
     String::from_utf8(said).unwrap()
 }
 
+/// Waits until nothing listens at an address any more: the agent lets go of it only after it has led the
+/// environment's connections elsewhere, so one that comes in between is still taken.
+async fn refuses(running: &Running, at: &str) {
+    let refused = async {
+        while TcpStream::connect(at).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    running.tasks.run_until(timeout(WITHIN, refused)).await.expect("the agent listens still");
+}
+
 /// Whether the environment's address leads to the agent itself.
 fn held(bench: &Bench) -> bool {
     let led = bench.led();
@@ -380,8 +391,7 @@ fn without_the_setting_it_starts_at_once_and_the_machine_s_limit_is_over_it() {
         let view = bench.until(&running, "it runs again", serves(&first, 1)).await;
         assert_eq!((view.scaled_to_zero, bench.led()), (Some(false), bench.addresses()));
         // And nothing of the agent's listens for it.
-        let refused = running.tasks.run_until(TcpStream::connect(&activator)).await;
-        assert!(refused.is_err());
+        refuses(&running, &activator).await;
     });
 }
 
@@ -398,7 +408,7 @@ fn suspended_it_wakes_on_no_connection_and_resumed_it_runs() {
         let view = bench.until(&running, "suspended", |view| view.state == EnvironmentState::Suspended).await;
         assert_eq!(view.scaled_to_zero, Some(false));
         assert!(bench.led().is_empty(), "{:?}", bench.led());
-        assert!(running.tasks.run_until(TcpStream::connect(&activator)).await.is_err());
+        refuses(&running, &activator).await;
         assert_eq!(starts(&bench.log(), &first), 0);
         // Somebody is there as it starts, which is quiet otherwise.
         bench.world.visitors.set(1);

@@ -60,6 +60,11 @@ impl Health {
         Self { watched: RefCell::default(), again: Notify::new(), healthy_for }
     }
 
+    /// How long an instance answers well before it is healthy.
+    pub fn healthy_for(&self) -> Duration {
+        self.healthy_for
+    }
+
     /// Asks an instance from now on. A watched one of the same run goes on as it was.
     pub fn watch(&self, id: &str, asked: Asked, starting: bool, wake: &Rc<Notify>) {
         let mut watched = self.watched.borrow_mut();

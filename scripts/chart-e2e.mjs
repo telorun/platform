@@ -54,7 +54,7 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign as signBytes } from "node:crypto";
 import { lookup as resolveHost } from "node:dns/promises";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { tmpdir } from "node:os";
@@ -83,6 +83,8 @@ const STUDIO_HOST = "studio.other.e2e.test";
 const BASE_DOMAIN = "apps.e2e.test";
 // Where this machine's port 443 leads (see the header): a port-forward to whatever answers the current plane's host.
 const FRONT_PORT = 19443;
+// The port-forward itself, behind the relay that listens at FRONT_PORT.
+const FORWARD_PORT = 19444;
 const STATE_DIR = "/var/lib/telo-control-plane";
 // Images the script runs itself, by digest.
 const POSTGRES_IMAGE = "postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9";
@@ -105,6 +107,24 @@ function run(command, args, options = {}) {
 function tryRun(command, args, options = {}) {
   const result = spawnSync(command, args, { encoding: "utf8", ...options });
   return { ok: result.status === 0, output: `${result.stdout ?? ""}${result.stderr ?? ""}`, stdout: result.stdout ?? "" };
+}
+/** Fetches something of another server's, which may fail for a moment: tried 6 times over a minute. Nothing else is. */
+function download(command, args) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return run(command, args);
+    } catch (error) {
+      if (attempt === 6) throw error;
+      const seconds = 2 ** attempt;
+      console.log(`${error.message.split("\n")[0]}; again in ${seconds} s`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, seconds * 1000);
+    }
+  }
+}
+/** A chart of another project's as a file, so that what is tried again is its download and never its install. */
+function downloadChart(chart, version, options = []) {
+  download("helm", ["pull", chart, "--version", version, "--destination", work, ...options]);
+  return join(work, `${chart.split("/").at(-1)}-${version}.tgz`);
 }
 const kubectl = (args, options) => run("kubectl", args, options);
 const apply = (manifest) => kubectl(["apply", "-f", "-"], { input: manifest, stdio: ["pipe", "inherit", "inherit"] });
@@ -859,7 +879,7 @@ function ensureIngressNginx() {
     // Its kind manifest schedules the controller only on a node labelled `ingress-ready=true`.
     kubectl(["label", "node", "--all", "ingress-ready=true", "--overwrite"], { stdio: ["pipe", "inherit", "inherit"] });
     // Its kind manifest names IPv4 as the controller Service's one family, which an IPv6-only cluster refuses.
-    const manifest = run("curl", ["-fsSL", INGRESS_NGINX]);
+    const manifest = download("curl", ["-fsSL", INGRESS_NGINX]);
     apply(options.ipv6 ? manifest.replace(/(ipFamilies:\n\s*)- IPv4/g, "$1- IPv6") : manifest);
     // The rollout, not its pod: a `wait` on a label fails at once while no pod is made yet.
     kubectl(["-n", "ingress-nginx", "rollout", "status", "deploy/ingress-nginx-controller", "--timeout=180s"], { stdio: ["pipe", "inherit", "inherit"] });
@@ -868,7 +888,8 @@ function ensureIngressNginx() {
 
 function ensureGatewayImplementation() {
   once("gateway", () => {
-    run("helm", ["upgrade", "--install", "eg", ENVOY_GATEWAY.chart, "--version", ENVOY_GATEWAY.version, "--namespace", ENVOY_GATEWAY.namespace, "--create-namespace", "--wait", "--timeout", "5m"], { stdio: ["pipe", "inherit", "inherit"] });
+    const chart = downloadChart(ENVOY_GATEWAY.chart, ENVOY_GATEWAY.version);
+    run("helm", ["upgrade", "--install", "eg", chart, "--namespace", ENVOY_GATEWAY.namespace, "--create-namespace", "--wait", "--timeout", "5m"], { stdio: ["pipe", "inherit", "inherit"] });
     apply(`apiVersion: gateway.networking.k8s.io/v1\nkind: GatewayClass\nmetadata: { name: ${ENVOY_GATEWAY.class} }\nspec: { controllerName: gateway.envoyproxy.io/gatewayclass-controller }\n`);
     kubectl(["wait", "--for=condition=accepted", `gatewayclass/${ENVOY_GATEWAY.class}`, "--timeout=120s"], { stdio: ["pipe", "inherit", "inherit"] });
   });
@@ -876,8 +897,8 @@ function ensureGatewayImplementation() {
 
 function ensureNfs() {
   once("nfs", () => {
-    run("helm", ["repo", "add", "nfs-ganesha", NFS_PROVISIONER.repo], { stdio: ["pipe", "inherit", "inherit"] });
-    run("helm", ["upgrade", "--install", "nfs", `nfs-ganesha/${NFS_PROVISIONER.chart}`, "--version", NFS_PROVISIONER.version, "--namespace", "nfs", "--create-namespace",
+    const chart = downloadChart(NFS_PROVISIONER.chart, NFS_PROVISIONER.version, ["--repo", NFS_PROVISIONER.repo]);
+    run("helm", ["upgrade", "--install", "nfs", chart, "--namespace", "nfs", "--create-namespace",
       "--set", "storageClass.name=nfs", "--set", "persistence.enabled=true", "--set", "persistence.size=10Gi", "--wait", "--timeout", "5m"], { stdio: ["pipe", "inherit", "inherit"] });
   });
 }
@@ -930,13 +951,30 @@ async function requireResolvable(hosts) {
   }
 }
 
+let relay;
+/**
+ * What listens at FRONT_PORT for the whole run and leads to the port-forward. A port-forward ends with the first stream
+ * that breaks and is back a moment later (`pointFront`): a connection opened meanwhile, or cut before a byte came back,
+ * is opened again. Only a TLS client's greeting was sent by then, so nothing is asked twice.
+ */
+function startRelay() {
+  if (relay) return;
+  relay = spawn(process.execPath, [join(ROOT, "scripts/forward-relay.mjs"), String(FRONT_PORT), String(FORWARD_PORT)], { stdio: ["ignore", "inherit", "inherit"] });
+  process.on("exit", () => relay.kill());
+}
+
+/** What the port-forwards said, each start of one with its time: shown where a configuration fails. */
+const FRONT_LOG = join(work, "front.log");
 /** The one port-forward port 443 of this machine leads to; the plane being checked is what it points at. */
 let front;
 function pointFront(args) {
+  startRelay();
   front?.stop();
   // `kubectl port-forward` exits on the first broken stream. A shell of its own starts it again, so a restart never
   // waits for this script's event loop, which every synchronous CLI call blocks.
-  const loop = spawn("sh", ["-c", 'while :; do kubectl "$@"; sleep 0.2; done', "front", ...args], { stdio: "ignore", detached: true });
+  const said = openSync(FRONT_LOG, "a");
+  const loop = spawn("sh", ["-c", 'while :; do date -u +%FT%TZ; kubectl "$@"; sleep 0.2; done', "front", ...args], { stdio: ["ignore", said, said], detached: true });
+  closeSync(said);
   front = {
     stop() {
       try {
@@ -956,8 +994,8 @@ function gatewayDataPlaneService() {
 }
 
 const frontOfRoute = (route) => (route === "gateway"
-  ? ["-n", ENVOY_GATEWAY.namespace, "port-forward", `svc/${gatewayDataPlaneService()}`, `${FRONT_PORT}:443`]
-  : ["-n", "ingress-nginx", "port-forward", "svc/ingress-nginx-controller", `${FRONT_PORT}:443`]);
+  ? ["-n", ENVOY_GATEWAY.namespace, "port-forward", `svc/${gatewayDataPlaneService()}`, `${FORWARD_PORT}:443`]
+  : ["-n", "ingress-nginx", "port-forward", "svc/ingress-nginx-controller", `${FORWARD_PORT}:443`]);
 
 /** helm installs the control plane chart, and the development build is told the runtime image it deploys on. */
 function installRelease(configuration, plane, images) {
@@ -1135,7 +1173,7 @@ async function ensureControlPlane(images) {
     rewriteHostInCluster();
     ready.add("control-plane");
   }
-  pointFront(["-n", plane.namespace, "port-forward", "svc/tls-front", `${FRONT_PORT}:443`]);
+  pointFront(["-n", plane.namespace, "port-forward", "svc/tls-front", `${FORWARD_PORT}:443`]);
   currentPlane = plane;
   if (!ready.has("control-plane-checked")) {
     await checkControlPlaneOnly(plane);
@@ -2259,6 +2297,7 @@ function showCluster(configuration) {
     ["kubectl", ["get", "pods,deployments,services,pvc,validatingadmissionpolicies", "-A", "-o", "wide"]],
     ["kubectl", ["-n", release, "describe", "pods"]],
     ["kubectl", ["get", "events", "-A", "--sort-by=.lastTimestamp"]],
+    ["tail", ["-n", "60", FRONT_LOG]],
     ["kubectl", ["-n", "local-path-storage", "logs", "deploy/local-path-provisioner", "--tail", "50"]],
     ["kubectl", ["-n", "kube-flannel", "logs", "ds/kube-flannel-ds", "--tail", "50"]],
     ["kubectl", ["-n", release, "logs", `deploy/${release}`, "--tail", "200"]],

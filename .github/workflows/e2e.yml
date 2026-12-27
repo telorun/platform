@@ -54,7 +54,7 @@ jobs:
           changed=$(git diff --name-only "origin/$BASE_REF...HEAD") || run
           # The agent and control plane images (the router, the Rust crates they link, the studio the control plane
           # serves) and the scripts that sign the self-update's releases.
-          if grep -qE '^(apps/(agent|control-plane|router|studio)/|packages/(sessions|agent-protocol|process-containment)/|telo$|Cargo\.(toml|lock)$|pnpm-lock\.yaml$|scripts/(chart-e2e|release-[a-z]+|repository-root)\.mjs$|\.github/(workflows/e2e\.yml|actions/.*))' <<<"$changed"; then run; fi
+          if grep -qE '^(apps/(agent|control-plane|router|studio)/|packages/(sessions|agent-protocol|process-containment)/|telo$|Cargo\.(toml|lock)$|pnpm-lock\.yaml$|scripts/(chart-e2e|forward-relay|release-[a-z]+|repository-root)\.mjs$|\.github/(workflows/e2e\.yml|actions/.*))' <<<"$changed"; then run; fi
           echo "run=false" >> "$GITHUB_OUTPUT"
           echo "No agent or control plane changes — skipping the agent chart installs." >> "$GITHUB_STEP_SUMMARY"
 
@@ -205,6 +205,7 @@ jobs:
           openssl x509 -req -days 2 -in registry.csr -CA ca.crt -CAkey ca.key -CAcreateserial -extfile registry.ext -out registry.crt
           chmod 0644 ca.crt registry.crt registry.key
           cd "$GITHUB_WORKSPACE"
+          for pause in 2 4 8 16 32; do docker pull -q registry:2 && break; sleep "$pause"; done
           docker run -d --restart=always -p 127.0.0.1:5001:5000 --network bridge --name kind-registry \
             -v "$tls:/certs:ro" -e REGISTRY_HTTP_TLS_CERTIFICATE=/certs/registry.crt -e REGISTRY_HTTP_TLS_KEY=/certs/registry.key registry:2
           cat > kind.yaml <<'YAML'
@@ -250,11 +251,12 @@ jobs:
         # needs the host's br_netfilter module.
         run: |
           sudo modprobe br_netfilter
-          curl -fsSL -o cni-plugins.tgz https://github.com/containernetworking/plugins/releases/download/v1.6.2/cni-plugins-linux-amd64-v1.6.2.tgz
+          curl -fsSL --retry 6 --retry-all-errors -o cni-plugins.tgz https://github.com/containernetworking/plugins/releases/download/v1.6.2/cni-plugins-linux-amd64-v1.6.2.tgz
           echo "b8e811578fb66023f90d2e238d80cec3bdfca4b44049af74c374d4fae0f9c090  cni-plugins.tgz" | sha256sum -c -
           mkdir cni-plugins && tar -xzf cni-plugins.tgz -C cni-plugins ./bridge
           for node in $(kind get nodes --name telo); do docker cp cni-plugins/bridge "$node:/opt/cni/bin/bridge"; done
-          kubectl apply -f https://github.com/flannel-io/flannel/releases/download/v0.26.7/kube-flannel.yml
+          curl -fsSL --retry 6 --retry-all-errors -o kube-flannel.yml https://github.com/flannel-io/flannel/releases/download/v0.26.7/kube-flannel.yml
+          kubectl apply -f kube-flannel.yml
           kubectl wait --for=condition=ready node --all --timeout=240s
 
       - name: Let the nodes pull from the registry

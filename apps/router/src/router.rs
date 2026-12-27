@@ -126,6 +126,7 @@ pub async fn run(options: Options, stop: impl Future<Output = ()>) -> Result<Out
         None => return Ok(Outcome { ended: Ended::Stopped, cut_off: 0 }),
     };
 
+    routes.listened_at();
     let control = match control {
         Some(control) => control,
         None => spawn_control(&options, &routes)?,

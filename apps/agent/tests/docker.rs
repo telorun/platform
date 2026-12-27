@@ -43,7 +43,8 @@ fn an_app_is_prepared_deployed_confined_and_rolled_back() {
         assert_eq!((&host["MemorySwap"], &host["NanoCpus"]), (&host["Memory"], &json!(1_000_000_000)));
         assert_eq!(host["RestartPolicy"]["Name"], "no");
         assert_eq!(host["LogConfig"], json!({ "Type": "local", "Config": { "max-file": "5", "max-size": "20m" } }));
-        assert_eq!(host["PortBindings"], Value::Null);
+        // An engine says none by nothing at all or by an empty object.
+        assert!(host["PortBindings"].as_object().is_none_or(|ports| ports.is_empty()), "{}", host["PortBindings"]);
         let mounts: Vec<_> = inspected["Mounts"]
             .as_array()
             .unwrap()
@@ -57,7 +58,7 @@ fn an_app_is_prepared_deployed_confined_and_rolled_back() {
         for line in [
             "TELO_CACHE_DIR=/telo/cache",
             "TELO_HOST_STATE_DIR=/state",
-            "TELO_HOST_HEALTH_LISTEN=0.0.0.0:9180",
+            "TELO_HOST_HEALTH_LISTEN=:9180",
             "PORT=8080",
             &format!("SHOP_KEY={secret}"),
         ] {
@@ -356,7 +357,8 @@ fn an_application_reaches_no_other() {
         let (a, b) = (server("a", NO_NEEDS), server_of("Other"));
         let both = tokio::join!(of.deploy(&a), of.deploy_to(&other, &b));
         for made in [&both.0, &both.1] {
-            assert_eq!(of.settled(made).await["status"], "healthy");
+            let settled = of.settled(made).await;
+            assert_eq!(settled["status"], "healthy", "{settled:#}");
         }
         let instances = of.machine.instances();
         let addresses: Vec<_> = instances.iter().map(|id| of.machine.address(id)).collect();

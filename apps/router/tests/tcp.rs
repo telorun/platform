@@ -100,15 +100,11 @@ async fn control_over_tcp_needs_the_token_and_listening_waits_for_the_first_tabl
     // A refused connection does not close the one that holds the token.
     assert_eq!(next(&mut connected(control, "again").await).await, None);
     let table = format!(r#"{{"type":"table","revision":1,"routes":[{{"host":"s.example","upstream":"{address}"}}]}}"#);
+    // A first table that is refused is answered, and nothing listens for it.
+    assert!(said(&mut client, r#"{"type":"table","revision":1}"#).await.contains("refused"));
+    assert!(fetch(listen).await.unwrap_err().starts_with("refused"), "a refused table is none");
     assert_eq!(said(&mut client, &table).await, r#"{"type":"applied","revision":1}"#);
-
-    timeout(WAIT, async {
-        while fetch(listen).await.is_err() {
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+    // Once it is applied it listens.
     assert_eq!(fetch(listen).await.unwrap(), "quick");
 
     // The next client to send the token replaces this one.

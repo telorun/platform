@@ -327,7 +327,7 @@ jobs:
   deploy-docker:
     name: "Linux: control plane and agent on Docker"
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 100
     services:
       # The control plane's tests run on both of its databases.
       postgres:
@@ -383,7 +383,14 @@ jobs:
           TELO_REQUIRE_CONFORMANCE: "1"
           TELO_REQUIRE_DOCKER_TESTS: "1"
           TELO_AGENT_TEST_ROUTER: ${{ runner.temp }}/telo-router
-        run: sudo -E env "PATH=$PATH" "HOME=$HOME" cargo test --locked -p telo-control-plane -p telo-agent
+        # Each by name: the runner's sudo ignores `-E`, and a test whose variable is missing skips.
+        run: |
+          sudo env "PATH=$PATH" "HOME=$HOME" \
+            "CONTROL_PLANE_TEST_POSTGRES_URL=$CONTROL_PLANE_TEST_POSTGRES_URL" \
+            "TELO_REQUIRE_CONFORMANCE=$TELO_REQUIRE_CONFORMANCE" \
+            "TELO_REQUIRE_DOCKER_TESTS=$TELO_REQUIRE_DOCKER_TESTS" \
+            "TELO_AGENT_TEST_ROUTER=$TELO_AGENT_TEST_ROUTER" \
+            cargo test --locked --no-fail-fast -p telo-control-plane -p telo-agent
 
   # The crates the agent, the session front, the router and Studio's server are made of, on the
   # two platforms their libraries run on: the Job Object half of `telo-process-containment` on

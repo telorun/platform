@@ -8,7 +8,7 @@ use crate::bounds::HOST_BYTES;
 
 /// The last table applied, read by every request and changed in place. Kept in memory only.
 #[derive(Debug, Default)]
-pub struct Routes(RwLock<Table>, tokio::sync::Notify);
+pub struct Routes(RwLock<Table>, tokio::sync::Notify, tokio::sync::watch::Sender<bool>);
 
 #[derive(Debug, Default)]
 struct Table {
@@ -61,6 +61,20 @@ impl Routes {
         while self.read().revision.is_none() {
             self.1.notified().await;
         }
+    }
+
+    /// The router listens from now on.
+    pub(crate) fn listened_at(&self) {
+        self.2.send_replace(true);
+    }
+
+    /// Resolves once whatever was applied is served: at once while there is no table, else once the router listens.
+    pub(crate) async fn served(&self) {
+        if self.read().revision.is_none() {
+            return;
+        }
+        // The sender is this table's own, so it is there for as long as it is waited for.
+        let _ = self.2.subscribe().wait_for(|listens| *listens).await;
     }
 
     /// Sets and removes routes in place, at a cost of the change alone.

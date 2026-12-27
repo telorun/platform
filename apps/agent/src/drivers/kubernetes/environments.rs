@@ -97,6 +97,22 @@ pub struct Counted {
 }
 
 impl ClusterRun {
+    /// What `instances` of a version it holds take, with room for `beside` where they are started next to it.
+    pub(super) fn claim(&self, deployment: &Deployment, beside: Option<&Deployment>, instances: u32) -> Claim {
+        let surges = !alone(deployment);
+        let counted = self.counters.contains_key(&deployment.id);
+        let beside = beside.filter(|_| surges).map_or(0, |beside| beside.resources.memory_mib);
+        Claim {
+            overhead_mib: 0,
+            memory_mib: deployment.resources.memory_mib.max(beside),
+            cpu_millicores: deployment.resources.cpu_millicores,
+            instances,
+            surges,
+            beside_memory_mib: if counted { COUNTER_MEMORY_MIB } else { 0 },
+            beside_cpu_millicores: if counted { COUNTER_CPU_MILLICORES } else { 0 },
+        }
+    }
+
     pub fn version(&self, deployment_id: &str) -> Option<&Version> {
         let running = [&self.serving, &self.rolling].into_iter().flatten();
         running.chain(&self.leaving).find(|version| version.deployment.id == deployment_id)
@@ -594,7 +610,7 @@ impl ClusterEnvironment {
     /// it sleeps; how many that is.
     pub(super) fn keep_claim(&self, environment: &PresentEnvironment, run: &mut ClusterRun, serving: &Version) -> u32 {
         let wanted = self.replicas(environment, &serving.deployment);
-        let claim = self.claim(run, &serving.deployment, None, wanted);
+        let claim = run.claim(&serving.deployment, None, wanted);
         // Nobody who runs is ended for there being less room than there was.
         let admitted = match self.driver.room() {
             _ if wanted <= run.admitted => wanted,
@@ -608,21 +624,6 @@ impl ClusterEnvironment {
 
     pub(super) fn replicas(&self, environment: &PresentEnvironment, deployment: &Deployment) -> u32 {
         if alone(deployment) { 1 } else { environment.replicas }
-    }
-
-    pub(super) fn claim(&self, run: &ClusterRun, deployment: &Deployment, beside: Option<&Deployment>, instances: u32) -> Claim {
-        let surges = !alone(deployment);
-        let counted = run.counters.contains_key(&deployment.id);
-        let beside = beside.filter(|_| surges).map_or(0, |beside| beside.resources.memory_mib);
-        Claim {
-            overhead_mib: 0,
-            memory_mib: deployment.resources.memory_mib.max(beside),
-            cpu_millicores: deployment.resources.cpu_millicores,
-            instances,
-            surges,
-            beside_memory_mib: if counted { COUNTER_MEMORY_MIB } else { 0 },
-            beside_cpu_millicores: if counted { COUNTER_CPU_MILLICORES } else { 0 },
-        }
     }
 
     // ---- a rollout
@@ -741,7 +742,7 @@ impl ClusterEnvironment {
     fn admit(&self, run: &mut ClusterRun, rolling: &Version, wanted: u32) -> Result<(), Failure> {
         let room = self.driver.room().ok_or_else(|| Failure::Stopped("the cluster's nodes are not known yet".to_owned()))?;
         let serving = run.serving.as_ref().map(|serving| &serving.deployment);
-        let claim = self.claim(run, &rolling.deployment, serving, wanted);
+        let claim = run.claim(&rolling.deployment, serving, wanted);
         if self.driver.admission.borrow().fitting(&self.id, claim, room) < wanted {
             return Err(Failure::Final(no_room(&claim)));
         }
@@ -1026,7 +1027,7 @@ impl ClusterEnvironment {
         };
         let scaling = serving.filter(|_| !environment.suspended && run.rolling.is_none()).and_then(|version| {
             if u64::from(run.admitted) < wanted {
-                return Some(no_room(&self.claim(run, &version.deployment, None, self.replicas(environment, &version.deployment))));
+                return Some(no_room(&run.claim(&version.deployment, None, self.replicas(environment, &version.deployment))));
             }
             let stuck = pods.iter().filter(|pod| deployment_of(pod) == Some(version.deployment.id.as_str()));
             stuck.into_iter().find_map(unschedulable).map(|why| {

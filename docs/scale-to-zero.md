@@ -145,7 +145,7 @@ after that goes to the instances directly.
   nothing. A suspended environment has no activator and wakes on no connection. Where the app
   cannot start, the environment reads `pending` and then `failing` with the same
   `scaleErrorCode`s as a start for a connection, and the agent keeps trying until an instance is
-  ready.
+  healthy: ready for 10 seconds, as in a rollout.
 
 ### Timeouts in front of the app
 

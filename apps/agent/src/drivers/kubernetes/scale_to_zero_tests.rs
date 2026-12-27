@@ -12,7 +12,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::{spawn_local, LocalSet};
 use tokio::time::{sleep, timeout};
-use telo_agent_protocol::{LogEndCode, LogInstanceState};
+use telo_agent_protocol::{LogEndCode, LogInstanceState, VolumeAccess, VolumeMount};
 
 use super::api::Resource;
 use super::driver::Kubernetes;
@@ -20,6 +20,7 @@ use super::driver_tests::{
     agent_of, closure_declaring, deployment, desired, healthy, parts, running, take, until, view, world, writes, World,
     APPLICATIONS, ENVIRONMENT, KUBERNETES_SLICE, NEXT_IMAGE, OWN,
 };
+use super::environments::ClusterRun;
 use super::objects::{ACTIVATOR_SLICE, DEPLOYMENT_ANNOTATION};
 use super::preparation::tests::AGENT_IMAGE;
 use super::settings::Settings;
@@ -361,6 +362,39 @@ async fn an_environment_started_at_once_for_want_of_the_setting_tells_why_its_po
 }
 
 #[tokio::test]
+async fn a_pod_that_is_ready_and_ends_before_it_is_healthy_is_a_failed_start() {
+    let world = world(true).await;
+    let loopback = Loopback(33);
+    let (mut first, closure) = version(FIRST, "1.0.0");
+    first.timeouts.start_seconds = 1;
+    world.serves([closure]);
+    pods_come_up(&world, loopback, |_| running(true));
+    LocalSet::new()
+        .run_until(async {
+            let instances = instances(loopback, FIRST).await;
+            let (driver, context) = agent(&world, AGENT_IMAGE, "telo-agent-x2k8p", &loopback.agent()).await;
+            asleep(&world, &driver, &context, &first, &instances).await;
+            // The setting goes out of force, and its pod is ready and not healthy yet: it is not late for that.
+            world.workloads.not_yet.set(true);
+            take(&driver, &context, &item(2, &first, false)).await;
+            until("its pod is ready", || view(&driver).replicas.ready == 1).await;
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            assert_eq!(failure(&driver), None);
+            // Then its application exits, at every start of it.
+            pods_come_up(&world, loopback, |_| exited());
+            let told = ("rollout_failed".to_owned(), Some("Error: connect ECONNREFUSED 10.0.3.7:5432".to_owned()));
+            until("it is told why", || failure(&driver) == Some(told.clone())).await;
+            // Ready again it is told still, until it is healthy.
+            pods_come_up(&world, loopback, |_| running(true));
+            until("its pod is ready", || view(&driver).replicas.ready == 1).await;
+            assert_eq!(failure(&driver), Some(told));
+            world.workloads.not_yet.set(false);
+            until("nothing is told", || failure(&driver).is_none()).await;
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn a_start_that_fails_closes_what_it_held_and_takes_the_slice_away() {
     let world = world(true).await;
     let loopback = Loopback(29);
@@ -545,7 +579,7 @@ async fn a_deployment_into_a_sleeping_environment_is_what_its_connections_wait_f
             world.workloads.not_yet.set(true);
             take(&driver, &context, &item(3, &Deployment { id: "dpl_dddddddddd".into(), ..second.clone() }, true)).await;
             assert_eq!(connect(held_at(&world)).await, SECOND);
-            until("the instances are led to", || slice(&world).is_none()).await;
+            until("the instances are led to", || slice(&world).is_none() && !sleeps(&driver)).await;
             let taken = view(&driver);
             assert_eq!((taken.scaled_to_zero, taken.replicas.ready), (Some(false), 1));
             assert_eq!(taken.deployment.unwrap().status, DeploymentProgress::Progressing);
@@ -719,4 +753,14 @@ async fn the_sidecar_is_counted_against_the_nodes_and_never_against_the_limits()
             assert!(refused.detail.unwrap().contains("32 MiB and 50 millicores of a connection counter beside each"));
         })
         .await;
+}
+
+#[test]
+fn a_version_that_writes_alone_claims_no_room_for_a_second_instance() {
+    let (first, _) = version(FIRST, "1.0.0");
+    let mount = VolumeMount { volume_id: "vol_aaaaaaaaaa".into(), at: "needs/data".into(), access: VolumeAccess::SingleWriter };
+    let alone = Deployment { mounts: vec![mount], ..first.clone() };
+    let run = ClusterRun::default();
+    assert!(run.claim(&first, None, 1).surges);
+    assert!(!run.claim(&alone, None, 1).surges);
 }

@@ -1,0 +1,13 @@
+units:
+  apps/agent: Fixed
+body: >-
+  Restarts and new session routers no longer refuse what there is room or a route for.
+
+
+  - After a restart on Kubernetes the agent no longer reserves memory for a second
+  instance of an app with a single-writer volume, which could refuse another deployment
+  with capacity_exceeded.
+
+
+  - A session host is reported routed only once the session router listens, so its first
+  request is not refused.

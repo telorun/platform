@@ -359,6 +359,8 @@ pub async fn exchange(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), reques
     let seen = std::cell::Cell::new(0);
     let exchange = async {
         stream.write_all(request.as_bytes()).await.map_err(|error| Unanswered::of(&error, 0, "write"))?;
+        // Over TLS the last of it may be held still, and nothing sends it while an answer is waited for.
+        stream.flush().await.map_err(|error| Unanswered::of(&error, 0, "write"))?;
         let mut got = Vec::new();
         let mut chunk = vec![0; 16 * 1024];
         let mut more = async |got: &mut Vec<u8>| match stream.read(&mut chunk).await {
@@ -410,6 +412,22 @@ pub fn get(host: &str, path: &str) -> String {
 pub async fn plain(port: u16, request: &str) -> Result<Answer, String> {
     let stream = TcpStream::connect(("127.0.0.1", port)).await.map_err(|error| error.to_string())?;
     ask(stream, request).await
+}
+
+/// The same just after a load, which may close a connection before its request is read: then it is sent again, and
+/// for nothing else.
+pub async fn plain_after_load(port: u16, request: &str) -> Result<Answer, String> {
+    for _ in 0..5 {
+        let answer = match connected(port).await {
+            Ok(mut stream) => exchange(&mut stream, request).await,
+            Err(unanswered) => Err(unanswered),
+        };
+        match answer {
+            Err(unanswered) if unanswered.before_any_byte() => continue,
+            answer => return answer.map_err(|unanswered| unanswered.to_string()),
+        }
+    }
+    Err("it was closed before an answer, five times".to_owned())
 }
 
 pub fn pem_of(path: PathBuf) -> String {

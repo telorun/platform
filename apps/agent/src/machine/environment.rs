@@ -1837,10 +1837,15 @@ impl Environment {
             _ => None,
         });
         let within = Duration::from_secs(deployment.timeouts.start_seconds);
+        // One that is ready in time has as long to be healthy.
+        let settling = match self.ready(run, seen, Some(version)).is_empty() {
+            true => Duration::ZERO,
+            false => self.machine.health.healthy_for(),
+        };
         let (failure, remaining) = match ended {
             Some((id, end)) => (Some(ended_early(end, self.last_said(&id, &deployment.id).await)), None),
             None if waking.failure.is_some() => (None, None),
-            None => match left(waking.since.max(self.began), within) {
+            None => match left(waking.since.max(self.began), within + settling) {
                 Some(remaining) => (None, Some(remaining)),
                 None => (Some(outcome(OutcomeCode::RolloutTimeout, not_within(within), None)), None),
             },

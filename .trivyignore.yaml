@@ -91,42 +91,42 @@ vulnerabilities:
     paths: *npm-bundled-tar-path
     expired_at: 2027-03-08
   - id: CVE-2026-140044
-    statement: "Upstream image: busybox / ssl_client 1.37.0-r31 in the Alpine base of the pinned docker.io/library/caddy 2.11.9 image, which the agent runs unmodified as the edge; the pinned digest still carries r31. Ends when the image is rebuilt on busybox >= 1.37.0-r32 and Renovate moves the pin."
-    expired_at: 2027-01-02
+    statement: "Upstream image: busybox, busybox-binsh and ssl_client 1.37.0-r31 in the Alpine base of the pinned docker.io/library/caddy 2.11.9 image, which the agent runs unmodified as the edge; the flaw is busybox httpd started by its OpenRC service with no document root, and the agent starts the caddy program directly, so neither OpenRC nor httpd runs. Ends when the image is rebuilt on busybox >= 1.37.0-r32 and Renovate moves the pin."
+    expired_at: 2027-03-26
   - id: CVE-2026-107494
     statement: "Upstream image: libssl3 / libcrypto3 3.5.9-r0 in the Alpine base of the pinned docker.io/library/caddy 2.11.9 image, which the agent runs unmodified; the flaw is in OpenSSL's QUIC stack, which caddy does not link (it uses Go's own TLS). Ends when the image is rebuilt on OpenSSL >= 3.5.10-r0 and Renovate moves the pin."
-    expired_at: 2027-01-02
+    expired_at: 2027-03-26
   - id: CVE-2026-124709
     statement: "Upstream image: libssl3 / libcrypto3 3.5.9-r0 in the Alpine base of the pinned docker.io/library/caddy 2.11.9 image, which the agent runs unmodified; the flaw is a memory leak in OpenSSL's QUIC stream handling, which caddy does not link (it uses Go's own TLS). Ends when the image is rebuilt on OpenSSL >= 3.5.9-r2 and Renovate moves the pin."
-    expired_at: 2027-01-02
+    expired_at: 2027-03-26
   - id: CVE-2026-78661
     statement: "Upstream image: golang.org/x/net v0.60.0 compiled into the pinned docker.io/library/caddy 2.11.9 binary; the flaw is in x/net/html, an HTML parser the edge's reverse proxy and TLS configuration do not call. No caddy release builds against x/net >= 0.62.0 yet. Ends when caddy releases one and Renovate moves the pin."
     paths: [usr/bin/caddy]
-    expired_at: 2027-01-02
+    expired_at: 2027-03-26
   - id: CVE-2026-116591
     statement: "Upstream image: github.com/klauspost/compress v1.20.1 compiled into the pinned docker.io/library/caddy 2.11.9 binary; the flaw is in the zstd decoder, and caddy calls only the zstd encoder (response compression) — the decoder appears only in its tests. No caddy release builds against compress >= 1.20.2 yet. Ends when caddy releases one and Renovate moves the pin."
     paths: [usr/bin/caddy]
     expired_at: 2027-03-11
   - id: CVE-2026-97044
-    statement: "Upstream image: Go 1.27.3 and golang.org/x/net v0.60.0 compiled into the pinned docker.io/library/caddy 2.11.9 binary; a long invalid hostname costs CPU in IDNA conversion. Accepted risk: denial of service of the edge only, no data is exposed. No caddy release is built with Go >= 1.27.5 and x/net >= 0.64.0 yet. Ends when caddy releases one and Renovate moves the pin."
+    statement: "Upstream image: Go 1.27.3 and golang.org/x/net v0.60.0 compiled into the pinned docker.io/library/caddy 2.11.9 binary; a long invalid hostname costs CPU in IDNA conversion. Reachable without authentication where the edge terminates TLS: one handshake with a 60 KB server name costs seconds of CPU. Accepted risk: denial of service of the edge, which every environment of the machine shares; no data is exposed. No caddy release is built with Go >= 1.27.5 and x/net >= 0.64.0 yet. Ends when caddy releases one and Renovate moves the pin."
     paths: [usr/bin/caddy]
     expired_at: 2027-01-02
   - id: CVE-2026-97047
-    statement: "Upstream image: Go 1.27.3 and golang.org/x/net v0.60.0 compiled into the pinned docker.io/library/caddy 2.11.9 binary; a backend sending very many trailers costs the edge CPU. Accepted risk: the backends are the deployed apps and the effect is denial of service only. No caddy release is built with Go >= 1.27.5 and x/net >= 0.64.0 yet. Ends when caddy releases one and Renovate moves the pin."
+    statement: "Upstream image: Go 1.27.3 and golang.org/x/net v0.60.0 compiled into the pinned docker.io/library/caddy 2.11.9 binary; a backend sending very many trailers costs the edge CPU. Reachable by any deployed app. Accepted risk: denial of service of the edge, which every environment of the machine shares; no data is exposed. No caddy release is built with Go >= 1.27.5 and x/net >= 0.64.0 yet. Ends when caddy releases one and Renovate moves the pin."
     paths: [usr/bin/caddy]
     expired_at: 2027-01-02
   - id: CVE-2026-97048
-    statement: "Upstream image: Go 1.27.3 compiled into the pinned docker.io/library/caddy 2.11.9 binary; a crafted Content-Type or Content-Disposition header causes excessive allocation when parsed. Accepted risk: denial of service of the edge only, no data is exposed. No caddy release is built with Go >= 1.27.5 yet. Ends when caddy releases one and Renovate moves the pin."
+    statement: "Upstream image: Go 1.27.3 compiled into the pinned docker.io/library/caddy 2.11.9 binary; a crafted Content-Type header causes excessive allocation when parsed, and the reverse proxy parses the one a backend answers with. Reachable by any deployed app. Accepted risk: denial of service of the edge, which every environment of the machine shares; no data is exposed. No caddy release is built with Go >= 1.27.5 yet. Ends when caddy releases one and Renovate moves the pin."
     paths: [usr/bin/caddy]
     expired_at: 2027-01-02
   - id: CVE-2026-97049
     statement: "Upstream image: Go 1.27.3 compiled into the pinned docker.io/library/caddy 2.11.9 binary; the flaw is in mime/multipart memory retention, and the edge's reverse proxy streams request bodies without parsing them. No caddy release is built with Go >= 1.27.5 yet. Ends when caddy releases one and Renovate moves the pin."
     paths: [usr/bin/caddy]
-    expired_at: 2027-01-02
+    expired_at: 2027-03-26
   - id: CVE-2026-97053
     statement: "Upstream image: Go 1.27.3 compiled into the pinned docker.io/library/caddy 2.11.9 binary; the flaw needs a net/http client configured with an https:// forward proxy, and the agent configures caddy with none. No caddy release is built with Go >= 1.27.5 yet. Ends when caddy releases one and Renovate moves the pin."
     paths: [usr/bin/caddy]
-    expired_at: 2027-01-02
+    expired_at: 2027-03-26
   - id: CVE-2026-97050
     statement: "Upstream image: Go 1.27.3 compiled into the pinned docker.io/library/caddy 2.11.9 binary; the flaw is excessive CPU and memory when encoding/json decodes crafted input. The JSON this caddy decodes is the configuration the agent computes and posts to its admin endpoint (a unix socket in a directory of its own, a random loopback port limited by admin.origins on Windows; nothing listens on 2019), and the routes the agent plans use only the headers, reverse_proxy, static_response, subroute and vars handlers, none of which decodes a request body as JSON. No caddy release is built with Go >= 1.27.5 yet. Ends when caddy releases one and Renovate moves the pin."
     paths: [usr/bin/caddy]
@@ -135,5 +135,137 @@ vulnerabilities:
     statement: "Upstream image: busybox, busybox-binsh and ssl_client 1.37.0-r31 in the Alpine base of the pinned docker.io/library/caddy 2.11.9 image, which the agent runs unmodified; the flaw is a heap overflow in busybox's ash shell (ifsbreakup), and the agent starts the proxy as the caddy program itself (no entrypoint and caddy's own command on Docker, ExecStart /caddy on systemd), so no shell runs in it. Fixed in 1.37.0-r33; the 2.11.9 image is not rebuilt on it yet. Ends when the image is rebuilt on busybox >= 1.37.0-r33 and Renovate moves the pin."
     expired_at: 2027-03-11
   - id: CVE-2026-124747
-    statement: "Upstream images: busybox, busybox-binsh and ssl_client in the Alpine base of the pinned docker.io/library/caddy 2.11.9 (1.37.0-r31) and docker.io/goacme/lego v5.8.2 (1.38.0-r9) images, which the agent runs unmodified; the flaw is a heap overflow in busybox's wget FTP resume, and the agent starts each as its own program (/caddy, /lego) with no shell and no wget run. Fixed in 1.37.0-r35 and 1.38.0-r12; neither image, nor the newest lego (v5.10.3), is rebuilt on it yet. Ends when both images are rebuilt on the fixed busybox and Renovate moves the pins."
+    statement: "Upstream images: busybox, busybox-binsh and ssl_client in the Alpine base of the pinned docker.io/library/caddy 2.11.9 (1.37.0-r31) and docker.io/goacme/lego v5.10.3 (1.38.0-r9) images, which the agent runs unmodified; the flaw is a heap overflow in busybox's wget FTP resume, and the agent starts each as its own program (/caddy, /lego) and never runs wget. Only lego starts other programs: those the operator names (its `exec` DNS provider, a `LEGO_*_HOOK` variable in `dns.environment`, an AWS `credential_process`) and the fixed commands the Azure credential lookup of `azuredns` runs through busybox ash, none of which is wget unless the operator names it. Fixed in 1.37.0-r35 and 1.38.0-r12; neither image is rebuilt on it yet. Ends when both images are rebuilt on the fixed busybox and Renovate moves the pins."
     expired_at: 2027-03-11
+  - id: CVE-2025-60876
+    statement: "Upstream images: busybox, busybox-binsh and ssl_client in the Alpine base of the pinned docker.io/library/caddy 2.11.9 (1.37.0-r31) and docker.io/goacme/lego v5.10.3 (1.38.0-r9) images, which the agent runs unmodified; the flaw is header injection through busybox wget's request target, and the agent starts each image's own static Go program directly. Only lego starts other programs: those the operator names (its `exec` DNS provider, a `LEGO_*_HOOK` variable in `dns.environment`, an AWS `credential_process`) and the fixed commands the Azure credential lookup of `azuredns` runs through busybox ash; no outsider's input reaches a busybox applet. Fixed in 1.37.0-r35 and 1.38.0-r11. Ends when both images are rebuilt on the fixed busybox and Renovate moves the pins."
+    purls: ["pkg:apk/alpine/busybox@1.37.0-r31", "pkg:apk/alpine/busybox-binsh@1.37.0-r31", "pkg:apk/alpine/ssl_client@1.37.0-r31", "pkg:apk/alpine/busybox@1.38.0-r9", "pkg:apk/alpine/busybox-binsh@1.38.0-r9", "pkg:apk/alpine/ssl_client@1.38.0-r9"]
+    expired_at: 2027-03-26
+  - id: CVE-2026-38753
+    statement: "Upstream images: busybox, busybox-binsh and ssl_client in the Alpine base of the pinned docker.io/library/caddy 2.11.9 (1.37.0-r31) and docker.io/goacme/lego v5.10.3 (1.38.0-r9) images, which the agent runs unmodified; the flaw is a use after free in busybox awk, given a crafted script, and the agent starts each image's own static Go program directly. Only lego starts other programs: those the operator names (its `exec` DNS provider, a `LEGO_*_HOOK` variable in `dns.environment`, an AWS `credential_process`) and the fixed commands the Azure credential lookup of `azuredns` runs through busybox ash; no outsider's input reaches a busybox applet. Fixed in 1.37.0-r34 and 1.38.0-r10. Ends when both images are rebuilt on the fixed busybox and Renovate moves the pins."
+    purls: ["pkg:apk/alpine/busybox@1.37.0-r31", "pkg:apk/alpine/busybox-binsh@1.37.0-r31", "pkg:apk/alpine/ssl_client@1.37.0-r31", "pkg:apk/alpine/busybox@1.38.0-r9", "pkg:apk/alpine/busybox-binsh@1.38.0-r9", "pkg:apk/alpine/ssl_client@1.38.0-r9"]
+    expired_at: 2027-03-26
+  - id: CVE-2026-38755
+    statement: "Upstream images: busybox, busybox-binsh and ssl_client in the Alpine base of the pinned docker.io/library/caddy 2.11.9 (1.37.0-r31) and docker.io/goacme/lego v5.10.3 (1.38.0-r9) images, which the agent runs unmodified; the flaw is a heap overflow in busybox's ash shell (evalcommand), and the agent starts each image's own static Go program directly. Only lego starts other programs: those the operator names (its `exec` DNS provider, a `LEGO_*_HOOK` variable in `dns.environment`, an AWS `credential_process`) and the fixed commands the Azure credential lookup of `azuredns` runs through busybox ash; no outsider's input reaches a busybox applet. Fixed in 1.37.0-r35 and 1.38.0-r13. Ends when both images are rebuilt on the fixed busybox and Renovate moves the pins."
+    purls: ["pkg:apk/alpine/busybox@1.37.0-r31", "pkg:apk/alpine/busybox-binsh@1.37.0-r31", "pkg:apk/alpine/ssl_client@1.37.0-r31", "pkg:apk/alpine/busybox@1.38.0-r9", "pkg:apk/alpine/busybox-binsh@1.38.0-r9", "pkg:apk/alpine/ssl_client@1.38.0-r9"]
+    expired_at: 2027-03-26
+  - id: CVE-2026-107493
+    statement: "Upstream image: libssl3 / libcrypto3 3.5.9-r0 in the Alpine base of the pinned docker.io/library/caddy 2.11.9 image, which the agent runs unmodified; the flaw is a use after free in PEM_X509_INFO_read_bio_ex, and caddy is a static Go binary that loads no OpenSSL (it uses Go's own TLS). Ends when the image is rebuilt on OpenSSL >= 3.5.9-r2 and Renovate moves the pin."
+    purls: ["pkg:apk/alpine/libssl3@3.5.9-r0", "pkg:apk/alpine/libcrypto3@3.5.9-r0"]
+    expired_at: 2027-03-26
+  - id: CVE-2026-107496
+    statement: "Upstream image: libssl3 / libcrypto3 3.5.9-r0 in the Alpine base of the pinned docker.io/library/caddy 2.11.9 image, which the agent runs unmodified; the flaw is an endless loop in CMS encryption to a crafted EC certificate, and caddy is a static Go binary that loads no OpenSSL (it uses Go's own TLS). Ends when the image is rebuilt on OpenSSL >= 3.5.9-r1 and Renovate moves the pin."
+    purls: ["pkg:apk/alpine/libssl3@3.5.9-r0", "pkg:apk/alpine/libcrypto3@3.5.9-r0"]
+    expired_at: 2027-03-26
+  - id: CVE-2026-120666
+    statement: "Upstream image: libssl3 / libcrypto3 3.5.9-r0 in the Alpine base of the pinned docker.io/library/caddy 2.11.9 image, which the agent runs unmodified; the flaw is unauthenticated additional data in AES-SIV, and caddy is a static Go binary that loads no OpenSSL (it uses Go's own TLS). Ends when the image is rebuilt on OpenSSL >= 3.5.10-r0 and Renovate moves the pin."
+    purls: ["pkg:apk/alpine/libssl3@3.5.9-r0", "pkg:apk/alpine/libcrypto3@3.5.9-r0"]
+    expired_at: 2027-03-26
+  - id: CVE-2026-121482
+    statement: "Upstream image: libssl3 / libcrypto3 3.5.9-r0 in the Alpine base of the pinned docker.io/library/caddy 2.11.9 image, which the agent runs unmodified; the flaw is quadratic CPU use verifying CMS or PKCS#7 messages with CRL checking, and caddy is a static Go binary that loads no OpenSSL (it uses Go's own TLS). Ends when the image is rebuilt on OpenSSL >= 3.5.10-r0 and Renovate moves the pin."
+    purls: ["pkg:apk/alpine/libssl3@3.5.9-r0", "pkg:apk/alpine/libcrypto3@3.5.9-r0"]
+    expired_at: 2027-03-26
+  - id: CVE-2026-84785
+    statement: "Upstream image: libssl3 / libcrypto3 3.5.9-r0 in the Alpine base of the pinned docker.io/library/caddy 2.11.9 image, which the agent runs unmodified; the flaw is memory exhaustion in OpenSSL's QUIC stream reassembly, and caddy is a static Go binary that loads no OpenSSL (it uses Go's own TLS). Ends when the image is rebuilt on OpenSSL >= 3.5.10-r0 and Renovate moves the pin."
+    purls: ["pkg:apk/alpine/libssl3@3.5.9-r0", "pkg:apk/alpine/libcrypto3@3.5.9-r0"]
+    expired_at: 2027-03-26
+  - id: CVE-2026-84786
+    statement: "Upstream image: libssl3 / libcrypto3 3.5.9-r0 in the Alpine base of the pinned docker.io/library/caddy 2.11.9 image, which the agent runs unmodified; the flaw is a NULL dereference in a DANE TLS client, and caddy is a static Go binary that loads no OpenSSL (it uses Go's own TLS). Ends when the image is rebuilt on OpenSSL >= 3.5.10-r0 and Renovate moves the pin."
+    purls: ["pkg:apk/alpine/libssl3@3.5.9-r0", "pkg:apk/alpine/libcrypto3@3.5.9-r0"]
+    expired_at: 2027-03-26
+  - id: CVE-2026-88822
+    statement: "Upstream image: libssl3 / libcrypto3 3.5.9-r0 in the Alpine base of the pinned docker.io/library/caddy 2.11.9 image, which the agent runs unmodified; the flaw is uninitialized memory in the peer detection of OpenSSL's QUIC stack, and caddy is a static Go binary that loads no OpenSSL (it uses Go's own TLS). Ends when the image is rebuilt on OpenSSL >= 3.5.9-r1 and Renovate moves the pin."
+    purls: ["pkg:apk/alpine/libssl3@3.5.9-r0", "pkg:apk/alpine/libcrypto3@3.5.9-r0"]
+    expired_at: 2027-03-26
+  - id: CVE-2026-88823
+    statement: "Upstream image: libssl3 / libcrypto3 3.5.9-r0 in the Alpine base of the pinned docker.io/library/caddy 2.11.9 image, which the agent runs unmodified; the flaw is unauthenticated additional data in AES-GCM-SIV, and caddy is a static Go binary that loads no OpenSSL (it uses Go's own TLS). Ends when the image is rebuilt on OpenSSL >= 3.5.9-r1 and Renovate moves the pin."
+    purls: ["pkg:apk/alpine/libssl3@3.5.9-r0", "pkg:apk/alpine/libcrypto3@3.5.9-r0"]
+    expired_at: 2027-03-26
+  - id: CVE-2026-95691
+    statement: "Upstream image: libssl3 / libcrypto3 3.5.9-r0 in the Alpine base of the pinned docker.io/library/caddy 2.11.9 image, which the agent runs unmodified; the flaw is a use after free in OpenSSL's QUIC client, and caddy is a static Go binary that loads no OpenSSL (it uses Go's own TLS). Ends when the image is rebuilt on OpenSSL >= 3.5.9-r1 and Renovate moves the pin."
+    purls: ["pkg:apk/alpine/libssl3@3.5.9-r0", "pkg:apk/alpine/libcrypto3@3.5.9-r0"]
+    expired_at: 2027-03-26
+  - id: CVE-2026-95692
+    statement: "Upstream image: libssl3 / libcrypto3 3.5.9-r0 in the Alpine base of the pinned docker.io/library/caddy 2.11.9 image, which the agent runs unmodified; the flaw is an out-of-bounds read on a short AES-GCM-SIV IV, and caddy is a static Go binary that loads no OpenSSL (it uses Go's own TLS). Ends when the image is rebuilt on OpenSSL >= 3.5.9-r1 and Renovate moves the pin."
+    purls: ["pkg:apk/alpine/libssl3@3.5.9-r0", "pkg:apk/alpine/libcrypto3@3.5.9-r0"]
+    expired_at: 2027-03-26
+  - id: CVE-2026-4738
+    statement: "Upstream image: zlib 1.3.2-r1 in the Alpine base of the pinned docker.io/library/caddy 2.11.9 image, which the agent runs unmodified; the flaw is in the infback9 code GDAL carries in its copy of zlib, and caddy is a static Go binary that loads no zlib. Ends when the image is rebuilt on zlib >= 1.4-r0 and Renovate moves the pin."
+    purls: ["pkg:apk/alpine/zlib@1.3.2-r1"]
+    expired_at: 2027-03-26
+  - id: CVE-2026-111480
+    statement: "Upstream image: libcurl 8.23.0-r0 in the pinned docker.io/goacme/lego v5.10.3 image, which the agent runs unmodified; the flaw is a use after free when a write callback pauses a transfer, and lego is a static Go binary that loads no libcurl (only the image's git does, which the agent never runs). Ends when the image is rebuilt on curl >= 8.24.0-r0 and Renovate moves the pin."
+    purls: ["pkg:apk/alpine/libcurl@8.23.0-r0"]
+    expired_at: 2027-03-26
+  - id: CVE-2026-111481
+    statement: "Upstream image: libcurl 8.23.0-r0 in the pinned docker.io/goacme/lego v5.10.3 image, which the agent runs unmodified; the flaw is a cookie jar that stops loading at an overlong line, and lego is a static Go binary that loads no libcurl (only the image's git does, which the agent never runs). Ends when the image is rebuilt on curl >= 8.24.0-r0 and Renovate moves the pin."
+    purls: ["pkg:apk/alpine/libcurl@8.23.0-r0"]
+    expired_at: 2027-03-26
+  - id: CVE-2026-111484
+    statement: "Upstream image: libcurl 8.23.0-r0 in the pinned docker.io/goacme/lego v5.10.3 image, which the agent runs unmodified; the flaw is a bad OCSP staple accepted when Apple SecTrust verifies, and lego is a static Go binary that loads no libcurl (only the image's git does, which the agent never runs). Ends when the image is rebuilt on curl >= 8.24.0-r0 and Renovate moves the pin."
+    purls: ["pkg:apk/alpine/libcurl@8.23.0-r0"]
+    expired_at: 2027-03-26
+  - id: CVE-2026-111878
+    statement: "Upstream image: libcurl 8.23.0-r0 in the pinned docker.io/goacme/lego v5.10.3 image, which the agent runs unmodified; the flaw is a use after free closing a connection that used an OpenSSL provider, and lego is a static Go binary that loads no libcurl (only the image's git does, which the agent never runs). Ends when the image is rebuilt on curl >= 8.24.0-r0 and Renovate moves the pin."
+    purls: ["pkg:apk/alpine/libcurl@8.23.0-r0"]
+    expired_at: 2027-03-26
+  - id: CVE-2026-111950
+    statement: "Upstream image: libcurl 8.23.0-r0 in the pinned docker.io/goacme/lego v5.10.3 image, which the agent runs unmodified; the flaw is a TLS session reused across URL schemes, and lego is a static Go binary that loads no libcurl (only the image's git does, which the agent never runs). Ends when the image is rebuilt on curl >= 8.24.0-r0 and Renovate moves the pin."
+    purls: ["pkg:apk/alpine/libcurl@8.23.0-r0"]
+    expired_at: 2027-03-26
+  - id: CVE-2026-111951
+    statement: "Upstream image: libcurl 8.23.0-r0 in the pinned docker.io/goacme/lego v5.10.3 image, which the agent runs unmodified; the flaw is a file truncated by curl -OJ, and lego is a static Go binary that loads no libcurl (only the image's git does, which the agent never runs). Ends when the image is rebuilt on curl >= 8.24.0-r0 and Renovate moves the pin."
+    purls: ["pkg:apk/alpine/libcurl@8.23.0-r0"]
+    expired_at: 2027-03-26
+  - id: CVE-2026-111952
+    statement: "Upstream image: libcurl 8.23.0-r0 in the pinned docker.io/goacme/lego v5.10.3 image, which the agent runs unmodified; the flaw is a use after free of a cached CA store under OpenSSL providers, and lego is a static Go binary that loads no libcurl (only the image's git does, which the agent never runs). Ends when the image is rebuilt on curl >= 8.24.0-r0 and Renovate moves the pin."
+    purls: ["pkg:apk/alpine/libcurl@8.23.0-r0"]
+    expired_at: 2027-03-26
+  - id: CVE-2026-111954
+    statement: "Upstream image: libcurl 8.23.0-r0 in the pinned docker.io/goacme/lego v5.10.3 image, which the agent runs unmodified; the flaw is a use after free of an upload reader after a failed redirect, and lego is a static Go binary that loads no libcurl (only the image's git does, which the agent never runs). Ends when the image is rebuilt on curl >= 8.24.0-r0 and Renovate moves the pin."
+    purls: ["pkg:apk/alpine/libcurl@8.23.0-r0"]
+    expired_at: 2027-03-26
+  - id: CVE-2026-124333
+    statement: "Upstream image: libcurl 8.23.0-r0 in the pinned docker.io/goacme/lego v5.10.3 image, which the agent runs unmodified; the flaw is public key pinning bypassed with TLS early data, and lego is a static Go binary that loads no libcurl (only the image's git does, which the agent never runs). Ends when the image is rebuilt on curl >= 8.24.0-r0 and Renovate moves the pin."
+    purls: ["pkg:apk/alpine/libcurl@8.23.0-r0"]
+    expired_at: 2027-03-26
+  - id: CVE-2026-124334
+    statement: "Upstream image: libcurl 8.23.0-r0 in the pinned docker.io/goacme/lego v5.10.3 image, which the agent runs unmodified; the flaw is a cut-off SCP upload reported as a success, and lego is a static Go binary that loads no libcurl (only the image's git does, which the agent never runs). Ends when the image is rebuilt on curl >= 8.24.0-r0 and Renovate moves the pin."
+    purls: ["pkg:apk/alpine/libcurl@8.23.0-r0"]
+    expired_at: 2027-03-26
+  - id: CVE-2026-125700
+    statement: "Upstream image: libcurl 8.23.0-r0 in the pinned docker.io/goacme/lego v5.10.3 image, which the agent runs unmodified; the flaw is a use after free of a header list on a duplicated handle, and lego is a static Go binary that loads no libcurl (only the image's git does, which the agent never runs). Ends when the image is rebuilt on curl >= 8.24.0-r0 and Renovate moves the pin."
+    purls: ["pkg:apk/alpine/libcurl@8.23.0-r0"]
+    expired_at: 2027-03-26
+  - id: CVE-2026-125701
+    statement: "Upstream image: libcurl 8.23.0-r0 in the pinned docker.io/goacme/lego v5.10.3 image, which the agent runs unmodified; the flaw is proxy credentials sent to an HTTP/3 origin, and lego is a static Go binary that loads no libcurl (only the image's git does, which the agent never runs). Ends when the image is rebuilt on curl >= 8.24.0-r0 and Renovate moves the pin."
+    purls: ["pkg:apk/alpine/libcurl@8.23.0-r0"]
+    expired_at: 2027-03-26
+  - id: CVE-2026-116585
+    statement: "Upstream image: github.com/go-jose/go-jose/v3 v3.0.5 compiled into the pinned docker.io/library/caddy 2.11.9 binary; the flaw is a panic decrypting a crafted JWE, and caddy reaches this library only through the step-ca code behind its internal issuer and its ACME server; the agent configures the internal issuer alone, which signs without parsing a token or a key set, and never the `acme_server` handler. No fix exists for go-jose v3. Ends when a caddy release drops go-jose v3 (its main branch has) and Renovate moves the pin."
+    paths: [usr/bin/caddy]
+    expired_at: 2027-03-26
+  - id: CVE-2026-116586
+    statement: "Upstream image: github.com/go-jose/go-jose/v3 v3.0.5 compiled into the pinned docker.io/library/caddy 2.11.9 binary; the flaw is a stack overflow parsing deeply nested JSON, and caddy reaches this library only through the step-ca code behind its internal issuer and its ACME server; the agent configures the internal issuer alone, which signs without parsing a token or a key set, and never the `acme_server` handler. No fix exists for go-jose v3. Ends when a caddy release drops go-jose v3 (its main branch has) and Renovate moves the pin."
+    paths: [usr/bin/caddy]
+    expired_at: 2027-03-26
+  - id: CVE-2026-116587
+    statement: "Upstream image: github.com/go-jose/go-jose/v3 v3.0.5 compiled into the pinned docker.io/library/caddy 2.11.9 binary; the flaw is CPU exhaustion validating a crafted RSA JWK, and caddy reaches this library only through the step-ca code behind its internal issuer and its ACME server; the agent configures the internal issuer alone, which signs without parsing a token or a key set, and never the `acme_server` handler. No fix exists for go-jose v3. Ends when a caddy release drops go-jose v3 (its main branch has) and Renovate moves the pin."
+    paths: [usr/bin/caddy]
+    expired_at: 2027-03-26
+  - id: CVE-2026-128085
+    statement: "Upstream image: go.opentelemetry.io/otel sdk and trace v1.46.0 and sdk/log v0.22.0 compiled into the pinned docker.io/library/caddy 2.11.9 binary; the flaw lets trace and log attributes exceed their length limit, and the agent configures neither the `tracing` handler nor OpenTelemetry export, so no such attribute is recorded. Ends when a caddy release builds against otel >= 1.47.0 and Renovate moves the pin."
+    paths: [usr/bin/caddy]
+    expired_at: 2027-03-26
+  - id: CVE-2026-97045
+    statement: "Upstream image: golang.org/x/net v0.60.0 compiled into the pinned docker.io/library/caddy 2.11.9 binary; the flaw is cross-site scripting in HTML rendered by x/net/html, which only the step-ca command line's usage pages import; the edge renders no HTML with it. Ends when a caddy release builds against x/net >= 0.62.0 and Renovate moves the pin."
+    paths: [usr/bin/caddy]
+    expired_at: 2027-03-26
+  - id: CVE-2026-97054
+    statement: "Upstream image: Go 1.27.3 compiled into the pinned docker.io/library/caddy 2.11.9 binary; the flaw is a crash of an HTTP/1 server whose handler reads a body limited by MaxBytesReader while it writes the response header. Caddy limits a body so only in the `request_body` handler, which the agent never configures, and in its admin endpoint, which only the agent posts to; Go's own answer to `OPTIONS *` does too, but reads and writes in turn. Ends when a caddy release is built with Go >= 1.27.4 and Renovate moves the pin."
+    paths: [usr/bin/caddy]
+    expired_at: 2027-03-26
+  - id: GO-2026-5932
+    statement: "Upstream image: golang.org/x/crypto v0.57.0 compiled into the pinned docker.io/library/caddy 2.11.9 binary; the advisory is about the unmaintained openpgp package, which is not among the packages caddy compiles in. Ends when a caddy release builds against a newer x/crypto and Renovate moves the pin."
+    paths: [usr/bin/caddy]
+    expired_at: 2027-03-26

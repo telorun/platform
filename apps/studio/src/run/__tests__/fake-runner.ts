@@ -27,6 +27,8 @@ export class FakeSession implements RunnerSession {
   readonly setAppsCalls: SessionAppSpec[][] = [];
   readonly runCalls: Array<{ app: string; request: RunAppRequest }> = [];
   readonly stopCalls: string[] = [];
+  /** Ends every open event stream, as a lost connection does. */
+  readonly streamClosers = new Set<(reason: string) => void>();
   private readonly listeners = new Set<(event: RunEvent) => void>();
   /** Every event told, which a new stream replays from its cursor. */
   private readonly history: RunEvent[] = [];
@@ -57,7 +59,15 @@ export class FakeSession implements RunnerSession {
     for (const app of this.apps) this.emit({ type: "app", app: app.name, state: "ready" });
   }
 
+  /** Set to fail the next reads, one each. */
+  readRefusals: Error[] = [];
+  /** How many reads reached the runner. */
+  reads = 0;
+
   async read(): Promise<SessionDocument> {
+    this.reads++;
+    const refusal = this.readRefusals.shift();
+    if (refusal) throw refusal;
     return {
       sessionId: this.id,
       workspace: "ws",
@@ -229,8 +239,9 @@ export class FakeRunner {
   private minted = 0;
   /** Set to answer a create `428 terms_required` until it carries this version. */
   termsInForce: { version: string; title: string; body: string } | null = null;
+  /** Set to refuse every create as the runner would. */
+  createRefusal: Error | null = null;
   capabilities: RunnerCapabilities;
-
 
   readonly connection: RunnerConnection;
 
@@ -262,6 +273,7 @@ export class FakeRunner {
       if (this.termsInForce && options.acceptedTermsVersion !== this.termsInForce.version) {
         throw new TermsRequiredError(this.termsInForce);
       }
+      if (this.createRefusal) throw this.createRefusal;
       this.creates.push(request);
       const id = `${this.prefix}${++this.minted}`;
       this.sessions.set(id, new FakeSession(id, request.apps, request.agent ?? null));
@@ -298,7 +310,20 @@ export class FakeRunner {
         workspaceTree: () => guard((s) => s.workspaceTree()),
         readWorkspaceFile: () => guard((s) => s.readWorkspaceFile()),
         applyWorkspace: () => guard((s) => s.applyWorkspace()),
-        subscribe: (onEvent) => (held ? held.stream(onEvent, cursor) : () => undefined),
+        subscribe: (onEvent, onClosed) => {
+          if (!held) return () => undefined;
+          const close = held.stream(onEvent, cursor);
+          const lose = (reason: string) => {
+            held.streamClosers.delete(lose);
+            close();
+            onClosed(reason);
+          };
+          held.streamClosers.add(lose);
+          return () => {
+            held.streamClosers.delete(lose);
+            close();
+          };
+        },
         io: (app, fromSeq) => held!.io(app, fromSeq),
         delete: () =>
           guard(async (s) => {
@@ -313,6 +338,8 @@ export class FakeRunner {
 
   /** How many times a session reached this control plane. */
   connects = 0;
+  /** Set to fail the next connection as an unreachable control plane does. */
+  unreachable: Error | null = null;
 
   /** This control plane as a workspace's session reaches it, signed in as
    *  `account`; with null, signed out. */
@@ -325,6 +352,9 @@ export class FakeRunner {
           ? null
           : async () => {
               this.connects++;
+              const unreachable = this.unreachable;
+              this.unreachable = null;
+              if (unreachable) throw unreachable;
               return { connection: this.connection, identity: fakeIdentity(account, this.address) };
             },
     };

@@ -448,6 +448,7 @@ function configurations() {
       values: () => ({
         agent: { enabled: false },
         studio: { enabled: false },
+        deployments: { enabled: false },
         controlPlane: { host: "control-plane.e2e.test" },
         image: { digest: `sha256:${"1".repeat(64)}`, pullPolicy: "Always" },
       }),
@@ -1400,6 +1401,9 @@ function checkApplicationConfined(release, namespace) {
   const routedHere = { apiVersion: "networking.k8s.io/v1", kind: "Ingress", metadata: agents, spec: { defaultBackend: { service: { name: "app", port: { number: 80 } } } } };
   kubectl(["create", "-f", "-"], { input: JSON.stringify({ ...pending, metadata: agents }) });
   kubectl(["create", "-f", "-"], { input: JSON.stringify(routedHere) });
+  // A Service whose status may say where it is reached: only a LoadBalancer's may, whoever writes it.
+  const reached = { ...service({ type: "LoadBalancer" }), metadata: { name: "e2e-reached", namespace } };
+  kubectl(["create", "-f", "-"], { input: JSON.stringify(reached) });
   kubectl(["-n", namespace, "create", "rolebinding", "e2e", "--clusterrole=cluster-admin", `--serviceaccount=${namespace}:app`]);
   try {
     const admitted = {
@@ -1444,12 +1448,12 @@ function checkApplicationConfined(release, namespace) {
     // Where the controller manager runs under one identity, it is that user which binds a volume to a claim.
     const binds = tryRun("kubectl", ["-n", namespace, "patch", "persistentvolumeclaim", agents.name, "--type=merge", "-p", JSON.stringify({ spec: { volumeName: "some-volume" } }), "--dry-run=server", "--as=system:kube-controller-manager", "--as-group=system:masters"]);
     if (!binds.ok) throw new Error(`the controller manager may not bind a claim of ${namespace} to a volume: ${binds.output}`);
-    mustBeRefused("the account app saying where a Service is reached", tryRun("kubectl", ["-n", namespace, "patch", "service", "app", "--subresource=status", "--type=merge", "-p", JSON.stringify({ status: { loadBalancer: { ingress: [{ ip: "192.0.2.1" }] } } }), ...dry]), policy);
+    mustBeRefused("the account app saying where a Service is reached", tryRun("kubectl", ["-n", namespace, "patch", "service", reached.metadata.name, "--subresource=status", "--type=merge", "-p", JSON.stringify({ status: { loadBalancer: { ingress: [{ ip: "192.0.2.1" }] } } }), ...dry]), policy);
     // What a StatefulSet of it asks for is made by Kubernetes' controller.
     mustBeRefused("a StatefulSet's claim naming a volume", tried(confinedClaim(namespace, { volumeName: "some-volume" }), "--as=system:serviceaccount:kube-system:statefulset-controller"), policy);
   } finally {
     kubectl(["-n", namespace, "delete", "rolebinding", "e2e"]);
-    kubectl(["-n", namespace, "delete", `persistentvolumeclaim/${agents.name}`, `ingress/${agents.name}`]);
+    kubectl(["-n", namespace, "delete", `persistentvolumeclaim/${agents.name}`, `ingress/${agents.name}`, `service/${reached.metadata.name}`]);
   }
 }
 

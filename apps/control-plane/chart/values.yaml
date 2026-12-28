@@ -13,6 +13,10 @@ controlPlane:
   # The host the control plane answers at, https://<host>; telo.<baseDomain> where left out.
   host: ""
 
+deployments:
+  # Off, no app is deployed here: the control plane runs editor sessions, and what already runs is managed as ever.
+  enabled: true
+
 studio:
   # Off, Studio's paths answer a page saying how Studio desktop connects.
   enabled: true

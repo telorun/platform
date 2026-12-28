@@ -1,0 +1,8 @@
+units:
+  apps/studio: Fixed
+body: |-
+  A session that is suspended, unreachable, signed out or not synced says so.
+  - A lost connection is made again, so an open session is not suspended as unused.
+  - A suspended session covers the output, with Run again.
+  - Files that could not be synced read "Files not synced".
+  - The agent is hidden while you are signed out.

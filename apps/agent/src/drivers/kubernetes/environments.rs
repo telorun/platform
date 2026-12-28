@@ -87,6 +87,11 @@ pub struct ClusterRun {
     /// The ports each version's contract lets a network reach, by deployment id.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub network_ports: BTreeMap<String, NetworkPorts>,
+    /// The ports of each version that are not routed as `http`, by deployment id and name, each with its protocol's
+    /// word: noted as the version rolls out and never after, so no release of the agent changes the route of a
+    /// deployment. One rolled out by an agent that noted none has no entry, and is routed as `http` for its life.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub protocols: BTreeMap<String, BTreeMap<String, String>>,
     /// The port of the Service at which claimants reach each port of its offering, for the life of the port's name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub claimed_ports: BTreeMap<String, ClaimedPort>,
@@ -127,6 +132,23 @@ impl ClusterRun {
     pub fn version(&self, deployment_id: &str) -> Option<&Version> {
         let running = [&self.serving, &self.rolling].into_iter().flatten();
         running.chain(&self.leaving).find(|version| version.deployment.id == deployment_id)
+    }
+
+    /// How a port of a version is routed, as was noted when the version rolled out.
+    fn protocol(&self, deployment_id: &str, port: &str) -> Protocol {
+        let word = self.protocols.get(deployment_id).and_then(|ports| ports.get(port));
+        word.map_or(Protocol::Http, |word| Protocol::of(word))
+    }
+
+    /// What is kept of it while its volumes alone are: its label, and how what served was routed, since a move that
+    /// failed has the same deployment roll out here again.
+    fn left(&self, label: Option<String>) -> Self {
+        let mut protocols = self.protocols.clone();
+        if let Some(serving) = &self.serving {
+            protocols.retain(|id, _| *id == serving.deployment.id);
+            protocols.entry(serving.deployment.id.clone()).or_default();
+        }
+        Self { label, protocols, ..Self::default() }
     }
 
     fn give_up(&mut self) {
@@ -393,7 +415,7 @@ impl ClusterEnvironment {
         self.driver.note_offered(&self.id, None);
         if kept {
             // Its volumes outlive it: the label their namespace is named after is kept with them.
-            let left = ClusterRun { label, ..ClusterRun::default() };
+            let left = run.left(label);
             if *run != left {
                 self.keep(&left).await?;
             }
@@ -471,7 +493,7 @@ impl ClusterEnvironment {
     async fn present(&self, environment: &PresentEnvironment, run: &mut ClusterRun) -> Result<Next, String> {
         let label = run.label.get_or_insert_with(|| environment.names.label.clone()).clone();
         self.choose(environment, run);
-        self.leave(run);
+        self.leave(environment, run);
         self.withdraw(environment, run, &label).await?;
         if let Some(serving) = run.serving.clone().filter(|serving| !run.network_ports.contains_key(&serving.deployment.id)) {
             self.note_network_ports(run, &serving).await?;
@@ -545,7 +567,7 @@ impl ClusterEnvironment {
     }
 
     /// Versions none of whose pods is there any more are done with, and so are the images pinned for them.
-    fn leave(&self, run: &mut ClusterRun) {
+    fn leave(&self, environment: &PresentEnvironment, run: &mut ClusterRun) {
         let Some(pods) = self.pods.borrow().clone().filter(|pods| pods.synced()) else { return };
         let all = pods.all();
         run.leaving.retain(|version| all.iter().any(|pod| deployment_of(pod) == Some(version.deployment.id.as_str())));
@@ -554,6 +576,9 @@ impl ClusterEnvironment {
         run.closure_images.retain(|id, _| ids.contains(id));
         run.counters.retain(|id, _| ids.contains(id));
         run.network_ports.retain(|id, _| ids.contains(id));
+        // What is asked for may have served here before and roll out again.
+        let asked = environment.deployment.as_ref().map(|deployment| &deployment.id);
+        run.protocols.retain(|id, _| ids.contains(id) || asked == Some(id));
         run.accesses.retain(|id, _| ids.contains(id));
     }
 
@@ -769,7 +794,7 @@ impl ClusterEnvironment {
             let detail = "its runtime is had in no form this target runs";
             return Err(failed(OutcomeCode::AgentUnsupported, "The target does not run this version.", detail));
         }
-        let (_, refused) = routed_ports(environment, deployment, &run.provisioners(&deployment.id));
+        let (_, refused) = routed_ports(environment, deployment, run);
         if let Some((_, why)) = refused.iter().find(|(at, _)| environment.routes[*at].r#use == RouteUse::Address) {
             let message = "The addresses of this environment could not be routed.";
             return Err(failed(OutcomeCode::RoutingUnavailable, message, why.clone()));
@@ -807,6 +832,7 @@ impl ClusterEnvironment {
         self.pin_counter(run, rolling).await?;
         self.note_network_ports(run, rolling).await?;
         let declared = driver.declared(&rolling.deployment.closure).await?;
+        run.protocols.entry(rolling.deployment.id.clone()).or_insert_with(|| declared.protocols.clone());
         self.pin_access(environment, run, rolling, declared.access.as_ref()).await
     }
 
@@ -889,7 +915,7 @@ impl ClusterEnvironment {
             false => format!("{CLOSURE_ROOT}/{}", deployment.entry),
         };
         let arguments = ["run".to_owned(), "--no-input".to_owned(), entry];
-        let (routes, mut refused_at) = routed_ports(environment, deployment, &run.provisioners(&deployment.id));
+        let (routes, mut refused_at) = routed_ports(environment, deployment, run);
         let versions: Vec<&Version> = [Some(version), beside].into_iter().flatten().collect();
         let granted = self.granted(environment, run, &namespace, &versions, claimants).await?;
         let claimed_from = driver.claimed_from(&self.id)?;
@@ -1198,13 +1224,14 @@ fn host_of(route: &telo_agent_protocol::Route) -> Option<&str> {
     }
 }
 
-/// The routed ports of an environment's routes, and the index of each route none can be made of, with why.
-/// The port a provisioner is called on is never one of them.
+/// The routed ports of an environment's routes to `deployment`, each by the protocol noted in the record, and the index
+/// of each route none can be made of, with why. The port a provisioner is called on is never one of them.
 fn routed_ports(
     environment: &PresentEnvironment,
     deployment: &Deployment,
-    provisioners: &BTreeSet<String>,
+    run: &ClusterRun,
 ) -> (Vec<RoutedPort>, Vec<(usize, String)>) {
+    let provisioners = run.provisioners(&deployment.id);
     let (mut routed, mut refused) = (Vec::new(), Vec::new());
     for (at, route) in environment.routes.iter().enumerate() {
         let Some(port) = deployment.ports.iter().find(|port| port.name == route.port) else {
@@ -1236,7 +1263,7 @@ fn routed_ports(
                 continue;
             }
         };
-        routed.push(RoutedPort { host, port: port.port, protocol: Protocol::Http, certificate });
+        routed.push(RoutedPort { host, port: port.port, protocol: run.protocol(&deployment.id, &port.name), certificate });
     }
     (routed, refused)
 }

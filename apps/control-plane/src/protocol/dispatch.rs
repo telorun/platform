@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use telorun_deploy_protocol::{
     etag_of, match_request, missing_features, query_violations, version_of_etag, violations, Content, IfMatch,
-    MatchedRequest, ProblemCode, RequestDefinition, TokenKind, Violation,
+    Feature, MatchedRequest, ProblemCode, RequestDefinition, RequestId, TokenKind, Violation,
 };
 use telorun_http_transport::http::header::{CONTENT_TYPE, ETAG};
 use telorun_http_transport::http::request;
@@ -40,7 +40,7 @@ pub async fn dispatch(host: &Arc<Host>, incoming: Incoming, path: &str) -> Resul
     let method = incoming.head.method.as_str().to_owned();
     let not_found = || Failure::from(Refusal::new(ProblemCode::NotFound));
     let MatchedRequest { request: definition, parameters } = match_request(&method, path).ok_or_else(not_found)?;
-    let features = advertised();
+    let features = advertised(host.deployments);
     let unsupported = |feature: Option<&str>| Refusal::new(ProblemCode::FeatureUnsupported).with("feature", feature);
     let served = definition.feature.is_none_or(|feature| features.contains(&feature.as_str()));
     let Some(mode) = mode_of(definition.id).filter(|_| served) else {
@@ -72,7 +72,9 @@ pub async fn dispatch(host: &Arc<Host>, incoming: Incoming, path: &str) -> Resul
         }
     };
     let carried = matches!(definition.request, Content::Json(_)).then_some(&body);
-    if let Some(missing) = missing_features(definition.id, carried, &query, &features).first() {
+    // A type of version the host does not deploy is the handler's own refusal, `version_type_unsupported`.
+    let of_version = |missing: &Feature| definition.id == RequestId::CreateDeployment && *missing == Feature::Archives;
+    if let Some(missing) = missing_features(definition.id, carried, &query, &features).iter().find(|missing| !of_version(missing)) {
         return Err(unsupported(Some(missing.as_str())).into());
     }
     let page = Page::read(&format!("{} {}", definition.id, json!(parameters)), &query)?;

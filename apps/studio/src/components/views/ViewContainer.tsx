@@ -59,11 +59,11 @@ export function ViewContainer({ activeView, onChangeView, viewProps }: ViewConta
   const kind = viewProps.viewData.manifest.kind;
   const pageControlPlane = usePageControlPlane();
   const deployHosts = useDeployHosts();
-  // The page's control plane, or any of the desktop shell's that is signed in and reachable.
+  // The page's control plane, or any of the desktop shell's that is signed in and reachable, taking deployments.
   const controlPlaneHere =
     viewProps.deploy !== null &&
-    (pageControlPlane.state.status === "ready" ||
-      (pageControlPlane.desktop?.entries.some((entry) => entry.status === "ready") ?? false));
+    ((pageControlPlane.state.status === "ready" && pageControlPlane.state.controlPlane.deploy !== null) ||
+      (pageControlPlane.desktop?.entries.some((entry) => entry.status === "ready" && entry.controlPlane.deploy !== null) ?? false));
   const [deployOpen, setDeployOpen] = useState(false);
   // On the desktop the dialog is also where a control plane the workspace names is added; one that
   // lets the user deploy nothing is offered too, since the dialog says so.
@@ -206,6 +206,7 @@ export function ViewContainer({ activeView, onChangeView, viewProps }: ViewConta
             appName={viewProps.viewData.manifest.metadata.name}
             editedTelo={viewProps.run.editedTelo}
             onOpenConfig={openRunTab}
+            onRun={viewProps.run.onRun}
           />
         </RegionErrorBoundary>
       )}

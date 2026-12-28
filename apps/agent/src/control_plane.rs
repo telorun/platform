@@ -1,7 +1,6 @@
 //! The control plane, as this agent asks it. No Node twin.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use serde::Serialize;

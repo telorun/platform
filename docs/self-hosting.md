@@ -313,8 +313,15 @@ redeemed, a sign-in goes straight to the provider and shows no page.
 
 ```yaml
 title: Telo Playground terms
-body: Sessions are temporary. Do not host anything here, and store no secrets.
+body: |
+  By using it you accept:
+
+  - Sessions are temporary. Do not host anything here.
+  - Store no secrets.
 ```
+
+In the body, a blank line starts a new paragraph and a line beginning with `- ` or `* ` a list
+item; other line breaks only wrap the text.
 
 With terms set, the sign-in page says "By signing in you accept the Terms of *name*." above
 every way to sign in, with the terms folded under it, and shows itself even where there is

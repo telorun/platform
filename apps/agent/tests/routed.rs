@@ -27,8 +27,9 @@ fn the_table_is_removed() {
     on_thread(|| async move { NfTable::named(&table).remove().await.unwrap() });
 }
 
-/// How curl ends where its connection was reset before it was answered over it; 16 is over HTTP/2.
-const RESET: &[&str] = &["failed 7", "failed 16", "failed 35", "failed 52", "failed 56"];
+/// How curl ends where its connection was reset before it was answered over it: 55 where it was still sending, 56
+/// where it was receiving; 16 is over HTTP/2.
+const RESET: &[&str] = &["failed 7", "failed 16", "failed 35", "failed 52", "failed 55", "failed 56"];
 
 /// The proxy's grace, short enough for a test and long enough to tell an early cut from a late one.
 const GRACE: Duration = Duration::from_secs(15);

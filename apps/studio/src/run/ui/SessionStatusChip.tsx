@@ -72,6 +72,10 @@ function describe(session: WorkspaceSessionState): {
         spinning: true,
       };
     case "running":
+      // Up, but not to be used: the header offers Try again beside this chip.
+      if (session.syncProblem) {
+        return { label: "Files not synced", className: bad, title: session.syncProblem, running: true };
+      }
       return {
         label: "Session running",
         className: good,

@@ -1,0 +1,5 @@
+units:
+  apps/control-plane: Added
+body: deployments.enabled=false in the chart, or
+  TELO_CONTROL_PLANE_DEPLOYMENTS_ENABLED=false, makes a control plane that runs editor
+  sessions and takes no deployments.

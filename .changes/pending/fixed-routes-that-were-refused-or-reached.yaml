@@ -1,0 +1,13 @@
+units:
+  apps/agent: Fixed
+body: >-
+  Routes that were refused or reached by the wrong protocol are served:
+
+
+  - On Kubernetes, `https` and `grpc` ports are reached by their protocol through an
+  Ingress from the next deployment on; on a Gateway such a host is now refused with the
+  reason, not routed as http.
+
+
+  - On Docker and systemd, a machine's first routes are no longer refused now and then
+  with "address already in use" while a certificate is obtained.

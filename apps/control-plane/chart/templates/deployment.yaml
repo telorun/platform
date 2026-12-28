@@ -67,6 +67,9 @@ spec:
             - { name: TELO_CONTROL_PLANE_LOCAL_TARGET, value: local }
             - { name: TELO_CONTROL_PLANE_LOCAL_TARGET_BASE_DOMAIN, value: {{ .Values.baseDomain | quote }} }
             {{- end }}
+            {{- if not .Values.deployments.enabled }}
+            - { name: TELO_CONTROL_PLANE_DEPLOYMENTS_ENABLED, value: "false" }
+            {{- end }}
             {{- if not .Values.studio.enabled }}
             - { name: TELO_CONTROL_PLANE_STUDIO_ENABLED, value: "false" }
             {{- end }}

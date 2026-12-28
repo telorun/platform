@@ -77,6 +77,11 @@ pub async fn create(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
     let (app, environment) = (call.scope.app()?, call.scope.environment()?);
     let body: CreateDeployment = call.body()?;
     takes_deployments(environment)?;
+    if !call.host.deployments {
+        let refusal = Refusal::new(ProblemCode::VersionTypeUnsupported);
+        let refusal = refusal.detail("This control plane takes no deployments.");
+        return Err(refusal.with("versionTypes", Value::Array(Vec::new())).into());
+    }
     let path = body.provenance.as_ref().and_then(|provenance| provenance.path.clone());
     if let Some(path) = &path {
         check_source_path(path, "/body/provenance/path")?;

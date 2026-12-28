@@ -1,0 +1,4 @@
+units:
+  apps/studio: Added
+body: Deploy to… and the Deployments tab are hidden for a control plane that takes no
+  deployments.

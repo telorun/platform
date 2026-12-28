@@ -20,6 +20,7 @@ color:var(--foreground);-webkit-font-smoothing:antialiased}\
 main{width:100%;max-width:24rem;padding:1.5rem;background:var(--card);border-radius:calc(var(--radius) + 4px);\
 box-shadow:0 0 0 1px color-mix(in oklch,var(--foreground) 10%,transparent),0 1px 3px #0000000f}\
 h1{font-size:1rem;font-weight:500;line-height:1;margin:0 0 1rem}p{margin:.5rem 0}\
+ul{margin:.5rem 0;padding-left:1.25rem}li{margin:.25rem 0}\
 label{display:block;margin:.875rem 0 .375rem;font-size:.875rem;font-weight:500}\
 input{width:100%;height:2rem;padding:.25rem .625rem;font:inherit;font-size:.875rem;color:inherit;\
 background:transparent;border:1px solid var(--input);border-radius:var(--radius);outline:none;\
@@ -84,6 +85,37 @@ pub fn page(status: u16, title: &str, body: &str) -> Outgoing {
 /// A paragraph of text.
 pub fn text(text: &str) -> String {
     format!("<p>{}</p>", escape(text))
+}
+
+/// Hard-wrapped text as Studio's terms dialog reads it (`runner-terms-reflow.ts`): blank lines part paragraphs, a line
+/// beginning `- ` or `* ` begins a list item, and any other line continues what it follows.
+pub fn prose(body: &str) -> String {
+    let mut html = String::new();
+    let mut paragraph: Vec<&str> = Vec::new();
+    let mut items: Vec<String> = Vec::new();
+    // The empty line at the end closes the last block.
+    for line in body.lines().map(str::trim).chain([""]) {
+        let item = line.strip_prefix(['-', '*']).filter(|rest| rest.starts_with(char::is_whitespace));
+        if (line.is_empty() || item.is_some()) && !paragraph.is_empty() {
+            html.push_str(&text(&paragraph.join(" ")));
+            paragraph.clear();
+        }
+        if line.is_empty() {
+            if !items.is_empty() {
+                let listed: String = items.iter().map(|item| format!("<li>{}</li>", escape(item))).collect();
+                html.push_str(&format!("<ul>{listed}</ul>"));
+                items.clear();
+            }
+        } else if let Some(item) = item {
+            items.push(item.trim_start().to_owned());
+        } else if let Some(last) = items.last_mut() {
+            last.push(' ');
+            last.push_str(line);
+        } else {
+            paragraph.push(line);
+        }
+    }
+    html
 }
 
 pub fn error(text: &str) -> String {
@@ -169,6 +201,17 @@ pub fn fold(summary: &str, open: bool, inner: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hard_wrapped_prose_is_paragraphs_and_lists_and_every_part_is_escaped() {
+        let body = "Runs apps for\nevaluation. You accept:\n- Not for\n  production.\n* No <b>secrets</b>.\n\n-dashed, and\r\n5 - 3\n";
+        assert_eq!(
+            prose(body),
+            "<p>Runs apps for evaluation. You accept:</p><ul><li>Not for production.</li>\
+             <li>No &lt;b&gt;secrets&lt;/b&gt;.</li></ul><p>-dashed, and 5 - 3</p>"
+        );
+        assert_eq!(prose(" \n"), "");
+    }
 
     #[test]
     fn every_value_is_escaped() {

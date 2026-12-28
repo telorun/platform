@@ -36,13 +36,15 @@ interface RunDockProps {
   editedTelo?: string;
   /** Switch the module pane to its Variables tab — where a blocker's fix lives. */
   onOpenConfig: () => void;
+  /** Start the Application, as the run bar's Run does. */
+  onRun: () => void;
 }
 
 /** Output dock for one Application, pinned to the bottom of that module's pane.
  *  It sits UNDER the module's view tabs rather than over them, which is what
  *  keeps a run legible as this application running instead of a mode the window
  *  entered. Renders nothing until the app has something to show. */
-export function RunDock({ appPath, appName, editedTelo, onOpenConfig }: RunDockProps) {
+export function RunDock({ appPath, appName, editedTelo, onOpenConfig, onRun }: RunDockProps) {
   const {
     selectedRunForApp,
     liveRunForApp,
@@ -236,7 +238,7 @@ export function RunDock({ appPath, appName, editedTelo, onOpenConfig }: RunDockP
         </div>
       </div>
       <OpenUrlNotices appPath={appPath} />
-      <RunOutput appPath={appPath} onOpenConfig={onOpenConfig} />
+      <RunOutput appPath={appPath} onOpenConfig={onOpenConfig} onRun={onRun} />
     </div>
   );
 }

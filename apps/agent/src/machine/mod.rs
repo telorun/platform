@@ -977,7 +977,7 @@ impl Machine {
                 // It is gone, with everything of it.
                 continue;
             }
-            let mut run = run.unwrap_or_default();
+            let run = run.unwrap_or_default();
             if let Some(subnet) = run.subnet {
                 self.allocator.borrow_mut().hold(&id, subnet);
             }

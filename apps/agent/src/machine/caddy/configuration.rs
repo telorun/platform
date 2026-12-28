@@ -1165,6 +1165,41 @@ pub fn drained(paths: &ProxyPaths) -> Value {
     json!({ "admin": admin, "logging": logging(paths) })
 }
 
+/// The configuration without what an authority would prove a host for, where there is any: what a proxy that does not
+/// listen yet is loaded with first. Caddy starts its parts in no order, and what answers a challenge takes the port of
+/// one that listens nowhere, which its own listener is then refused.
+pub fn listening_first(configuration: &Value) -> Option<Value> {
+    let policies = configuration["apps"]["tls"]["automation"]["policies"].as_array()?;
+    let proven: Vec<Value> = policies
+        .iter()
+        .filter(|policy| policy["issuers"][0]["module"] == "acme")
+        .filter_map(|policy| policy["subjects"].as_array())
+        .flatten()
+        .cloned()
+        .collect();
+    if proven.is_empty() {
+        return None;
+    }
+    let mut first = configuration.clone();
+    first["apps"]["tls"]["certificates"]["automate"].as_array_mut()?.retain(|host| !proven.contains(host));
+    // This server would obtain them by itself.
+    if let Some(server) = first["apps"]["http"]["servers"].get_mut(https_server(configuration)) {
+        server["automatic_https"] = json!({ "disable": true });
+    }
+    Some(first)
+}
+
+/// The servers at whose addresses `configuration` answers a challenge, each with what it listens at.
+pub fn challenged(configuration: &Value) -> Vec<(String, &Value)> {
+    let servers = &configuration["apps"]["http"]["servers"];
+    let asked = ["http".to_owned(), https_server(configuration)].into_iter();
+    asked.filter_map(|server| servers[&server].get("listen").map(|listen| (server, listen))).collect()
+}
+
+fn https_server(configuration: &Value) -> String {
+    format!("port-{}", configuration["apps"]["http"]["https_port"])
+}
+
 pub fn plan(asked: &Asked<'_>) -> Plan {
     let mut planning = Planning {
         asked,
@@ -1315,6 +1350,32 @@ mod tests {
         for host in ["10.0.0.1", "server", "nas.local", "x.home.arpa", "telo.apps.test", "a.example", "b.invalid"] {
             assert!(!is_publicly_certifiable(host), "{host}");
         }
+    }
+
+    #[test]
+    fn a_proxy_that_listens_nowhere_yet_is_loaded_without_what_an_authority_proves_first() {
+        let routes = vec![
+            host("a.example.com", CertificatePolicy::Acme, service(30)),
+            host("c.internal", CertificatePolicy::Internal, service(30)),
+        ];
+        let whole = planned("", routes, true, &[]).configuration;
+        let first = listening_first(&whole).unwrap();
+        assert_eq!(first["apps"]["tls"]["certificates"]["automate"], json!(["203.0.113.7", "c.internal"]));
+        assert_eq!(first["apps"]["http"]["servers"]["port-443"]["automatic_https"], json!({ "disable": true }));
+        assert_eq!(
+            first["apps"]["http"]["servers"]["port-443"]["listen"],
+            whole["apps"]["http"]["servers"]["port-443"]["listen"]
+        );
+        let named = |configuration: &Value| -> Vec<String> {
+            challenged(configuration).into_iter().map(|(server, _)| server).collect()
+        };
+        assert_eq!(named(&whole), ["http", "port-443"]);
+        assert_eq!(challenged(&first), challenged(&whole));
+        // Nothing to prove: loaded at once.
+        let nothing_there = planned("", vec![], true, &[]).configuration;
+        assert_eq!(listening_first(&nothing_there), None);
+        let internal = vec![host("c.internal", CertificatePolicy::Internal, service(30))];
+        assert_eq!(listening_first(&planned("", internal, true, &[]).configuration), None);
     }
 
     #[test]

@@ -34,7 +34,7 @@ use self::admin::{Admin, LoadError};
 use self::authority::Kept;
 use self::certificate_facts::CertificateFacts;
 use self::configuration::{
-    admin_address, bootstrap, drained, plan, AdminAt, Asked, EdgeOptions, Plan, RouteKey, Site, Tls,
+    admin_address, bootstrap, challenged, drained, listening_first, plan, AdminAt, Asked, EdgeOptions, Plan, RouteKey, Site, Tls,
     ADMIN_DIRECTORY, AUTHORITY,
     BOOTSTRAP, CERTIFICATES, CONTROL_PLANE_DIRECTORY, LOG_DIRECTORY, TLS_LOG,
 };
@@ -669,7 +669,23 @@ impl CaddyEdge {
         cutting: Cutting,
     ) -> Result<(), EdgeError> {
         self.faults.reached("proxy.configuring").await;
-        match self.admin(&current.generation).load(&planned.configuration).await {
+        let admin = self.admin(&current.generation);
+        // Another proxy that listens still keeps the ports from what would answer a challenge there.
+        let alone = others.iter().all(|other| self.drains.borrow().since(&other.id).is_some());
+        let first = listening_first(&planned.configuration).filter(|_| alone);
+        let done = match first {
+            Some(first) => match admin.listens(&challenged(&planned.configuration)).await {
+                Ok(true) => Ok(()),
+                Ok(false) => admin.load(&first).await,
+                Err(error) => Err(error),
+            },
+            None => Ok(()),
+        };
+        let done = match done {
+            Ok(()) => admin.load(&planned.configuration).await,
+            refused => refused,
+        };
+        match done {
             Ok(()) => *self.loaded.borrow_mut() = Some((current.generation.clone(), planned.configuration.clone())),
             Err(LoadError::Unreachable(why)) => {
                 *self.loaded.borrow_mut() = None;

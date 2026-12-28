@@ -38,6 +38,8 @@ pub mod pod_output;
 pub mod pods;
 pub mod preparation;
 pub mod preparation_steps;
+#[cfg(test)]
+mod protocol_tests;
 pub mod readiness;
 pub mod replacement;
 pub mod router;

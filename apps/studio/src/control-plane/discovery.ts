@@ -1,3 +1,5 @@
+import { VERSION_TYPES } from "@telorun/deploy-protocol";
+
 import { controlPlaneAddress, wellKnownUrl } from "./address";
 
 /**
@@ -14,7 +16,7 @@ export interface ControlPlane {
   runner: string | null;
   oauth: { issuer: string; clientId: string; resource: string };
   /** The deploy API as the discovery serves it; null when it names no
-   *  generation Studio speaks (1). */
+   *  generation Studio speaks (1), or no type of version it could deploy. */
   deploy: DeployApi | null;
 }
 
@@ -115,7 +117,9 @@ function deployApiOf(doc: Record<string, unknown>, origin: string): DeployApi | 
   if (typeof url !== "string" || !sameOrigin(url, origin)) return null;
   const strings = (value: unknown): string[] =>
     Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
-  return { url, features: strings(doc.features), versionTypes: strings(doc.versionTypes) };
+  const versionTypes = strings(doc.versionTypes);
+  if (!versionTypes.some((type) => (VERSION_TYPES as readonly string[]).includes(type))) return null;
+  return { url, features: strings(doc.features), versionTypes };
 }
 
 function sameOrigin(url: string, origin: string): boolean {

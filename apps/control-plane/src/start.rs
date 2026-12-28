@@ -247,6 +247,7 @@ pub async fn open(config: Config, replaced: Replaced) -> Result<ControlPlane, St
             max_connected_per_owner: config.max_connected_shares_per_owner,
             max_bytes_per_second: config.max_share_bytes_per_second,
         },
+        deployments: config.deployments_enabled,
         studio: StudioSettings { enabled: config.studio_enabled, url: config.studio_url },
         stopping: watch::channel(false).0,
         state_dir: config.state_dir,

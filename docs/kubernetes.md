@@ -338,6 +338,10 @@ reached the same way. The operator sets nothing for either.
   reach each environment's own route as any client's do. With no default base domain no
   other target is sent here; with `routing.mode: none` neither is any, and a forward from
   the cluster is refused.
+- **`https` and `grpc` ports.** The proxy asks for everything over HTTP/1.1, so a `grpc` port
+  is not reached while its host is forwarded. An `https` port is, where the other target is a
+  cluster that routes it by Ingress. Back while still forwarded, neither is reached until the
+  environment's own route takes the host, as the proxy asks the Service in the clear.
 
 The agent's own pod runs as user 65532, never root, with a read-only root filesystem
 (its state directory and `/tmp` are `emptyDir` volumes), every capability dropped, no
@@ -697,10 +701,19 @@ $ kubectl -n telo-agent logs deploy/telo-agent | tail -1
 error: routing.mode auto found two usable layers, IngressClass nginx and Gateway API, and neither is configured. Set routing.mode, gateway.name or routing.ingressClassName.
 ```
 
-Both layers route `http` ports. `https` and `grpc` ports are routed by Ingress alone;
-on a Gateway such a host is refused, with that reason. A Gateway's listener must admit
+Both layers route `http` ports. `https` and `grpc` ports are routed by Ingress alone,
+through the annotation `nginx.ingress.kubernetes.io/backend-protocol`, which ingress-nginx
+reads; on a Gateway such a host is refused, with that reason. A Gateway's listener must admit
 routes from the `telo-app-*` namespaces and from `telo-edge`. The route objects of `telo-edge`
 are named after the Service they lead to: `router` for the session hosts, `proxy-…` for the proxy's.
+
+**A deployment keeps the protocol it rolled out with.** An agent up to 0.9.0 routed every port
+as `http`, and what it rolled out stays routed so after the agent's update. The first
+deployment after it routes an `https` or `grpc` port as declared: on Ingress its host then
+reaches the port by that protocol; on a Gateway that deployment turns the host from routed to
+refused. An Ingress is of one protocol, and the old one is removed before the next is made, as
+a controller may refuse two that name one host. So the one deployment that changes a port's
+protocol leaves its host unrouted for a moment.
 
 **Timeouts.** An environment that [scales to zero](scale-to-zero.md#timeouts-in-front-of-the-app)
 holds its first connection until the app is ready, which a routing layer's own timeout may cut
@@ -801,6 +814,7 @@ for the host. How each is taken is in the target's details (`controlPlaneRoutes`
 | --- | --- |
 | `baseDomain` | The base domain of the target `local`, which the control plane makes at its first start (`prepare` granted). Required while `agent.enabled`. It seeds the target once: a later change of the value moves nothing, and the target's domain is changed with `telo deploy targets update local --base-domain <domain>`. |
 | `controlPlane.host` | The control plane's host; `telo.<baseDomain>` where it is left out. |
+| `deployments.enabled` | `true`. `false` makes a control plane for editor sessions alone (`TELO_CONTROL_PLANE_DEPLOYMENTS_ENABLED`): deploying, promoting, rolling back and redeploying are refused and Studio offers none of them; what already runs keeps running. |
 | `studio.enabled`, `studio.host` | Studio, at the control plane's host or at a host of its own. Off, its paths say how Studio desktop connects. |
 | `image.*` | The control plane's image, the chart's version unless `tag` or `digest` says otherwise. |
 | `replicas` | 1. More only with `database`, and `blobs.url` and `backups.url` on `s3://`. |

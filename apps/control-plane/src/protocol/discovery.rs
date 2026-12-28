@@ -15,7 +15,8 @@ pub const ID_TOKEN_PATH: &str = "/deploy/id-token";
 /// Below the address: the runner protocol, where editor sessions are served.
 pub const RUNNER_PATH: &str = "/runner/v1";
 
-pub fn discovery(address: &str, name: &str, version: &str) -> Discovery {
+/// `deployments`: whether it takes any; without, no type of version is named.
+pub fn discovery(address: &str, name: &str, version: &str, deployments: bool) -> Discovery {
     let way = |r#type, path: Option<&str>| Authorization {
         r#type,
         url: path.map(|path| format!("{address}{path}")),
@@ -34,8 +35,11 @@ pub fn discovery(address: &str, name: &str, version: &str) -> Discovery {
         runner: Some(format!("{address}{RUNNER_PATH}/")),
         name: name.to_owned(),
         version: version.to_owned(),
-        features: advertised().into_iter().map(str::to_owned).collect(),
-        version_types: vec![DiscoveryVersionType::Archive, DiscoveryVersionType::Source, DiscoveryVersionType::Oci],
+        features: advertised(deployments).into_iter().map(str::to_owned).collect(),
+        version_types: match deployments {
+            true => vec![DiscoveryVersionType::Archive, DiscoveryVersionType::Source, DiscoveryVersionType::Oci],
+            false => Vec::new(),
+        },
         authorization: vec![
             Authorization {
                 r#type: AuthorizationType::Oauth,

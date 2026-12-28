@@ -35,9 +35,9 @@ Nothing is asked when a workspace opens. The desktop build runs it on **This com
 | A server, by its name | A server Studio lists. Its submenu holds **Run here**, **Sign In** or **Sign out**, and **Remove from Studio**. On the web the page's server is the only one. |
 | **Add server…** | Lists another server (desktop only), below. |
 | **Edit only** | Contacts no server: Run and the agent are hidden. Editing and checking work as in every other choice. |
-| **Agent** toggle | On, the authoring agent works beside your applications; off, the workspace runs without it (Manual). Disabled in Edit only. |
+| **Agent** toggle | On, the authoring agent works beside your applications; off, the workspace runs without it (Manual). Disabled in Edit only. The agent is shown once you are signed in to a server that offers one. |
 
-A session is the workspace on the server. Every Application in it has a place ready to run, and nothing runs until you press **Run**; **Stop** ends it. Closing the workspace suspends the session, and opening it again resumes it with its files, its module cache and the agent's conversations. Signed in to a server that accepts your Telo account, a Telo Cloud project resumes the same session on any of your devices. A session left suspended past the server's retention period (30 days by default) is removed, and the next open starts a new one from your files.
+A session is the workspace on the server. Every Application in it has a place ready to run, and nothing runs until you press **Run**; **Stop** ends it. Closing the workspace suspends the session, and opening it again resumes it with its files, its module cache and the agent's conversations. Signed in to a server that accepts your Telo account, a Telo Cloud project resumes the same session on any of your devices. A session left suspended past the server's retention period (30 days by default) is removed, and the next open starts a new one from your files. A session no browser is connected to is suspended too, after 5 minutes: its output then says **Session suspended**, and **Run again** resumes it.
 
 ## Telo Cloud projects
 
@@ -414,7 +414,8 @@ so no other browser asks again.
 ### Deploying to a control plane
 
 With a control plane signed in, an Application has **Deploy to…** beside its tabs
-and a **Deployments** tab. Telo Cloud keeps its own Cloud tab; the two never mix.
+and a **Deployments** tab. A control plane that takes no deployments has neither: it only runs
+your apps while you edit them. Telo Cloud keeps its own Cloud tab; the two never mix.
 
 **Deploy to…** lists the environments of the workspace's `telo-workspace.yaml`:
 the default stage of its `deploy:` block and every stage it maps. **Another

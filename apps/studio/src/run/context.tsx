@@ -70,6 +70,12 @@ export type AppRunStatus =
   | { kind: "ended"; reason: string };
 
 const SESSION_RESTARTED = "the session was restarted";
+const SESSION_SUSPENDED = "the session was suspended";
+
+/** Whether the session's suspension ended the run. */
+export function endedBySuspension(status: AppRunStatus): boolean {
+  return status.kind === "ended" && status.reason === SESSION_SUSPENDED;
+}
 
 export function isRunLive(status: AppRunStatus): boolean {
   return status.kind === "queued" || status.kind === "starting" || status.kind === "running";
@@ -562,7 +568,9 @@ export function RunProvider({ children }: { children: ReactNode }) {
             ? `the session failed: ${event.status.message}`
             : event.status.kind === "stopped"
               ? "the session was deleted"
-              : SESSION_RESTARTED;
+              : event.status.kind === "suspended"
+                ? SESSION_SUSPENDED
+                : SESSION_RESTARTED;
         for (const records of runsRef.current.values()) for (const record of records) endLost(record, reason);
         return;
       }

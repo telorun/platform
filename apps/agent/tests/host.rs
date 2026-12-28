@@ -1041,6 +1041,7 @@ fn an_agent_required_to_scale_to_zero_whose_driver_does_not_refuses_to_start() {
 }
 
 /// A release served by the fake mirror: what each blob is, which were asked for, and whether it answers at all.
+#[cfg(unix)]
 #[derive(Default)]
 struct Blobs {
     served: std::collections::BTreeMap<String, Vec<u8>>,
@@ -1050,6 +1051,7 @@ struct Blobs {
 
 /// The control plane's mirror of the releases, as the agent's relay reaches it: blobs of
 /// `ghcr.io/telorun/releases/telo` by digest, and 502 for all of them once offline.
+#[cfg(unix)]
 fn mirror() -> (String, Arc<std::sync::Mutex<Blobs>>) {
     let blobs = Arc::new(std::sync::Mutex::new(Blobs::default()));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1087,12 +1089,14 @@ fn mirror() -> (String, Arc<std::sync::Mutex<Blobs>>) {
     (origin, blobs)
 }
 
+#[cfg(unix)]
 fn sha256(bytes: &[u8]) -> String {
     aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes).as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// A release's archive as it is published for Linux and macOS: `telo` in a directory, here a script running the
 /// stand-in with the version it is of in `STAND_IN_TELO`.
+#[cfg(unix)]
 fn release_archive(version: &str) -> Vec<u8> {
     let me = std::env::current_exe().unwrap();
     let script = format!(
@@ -1117,6 +1121,7 @@ fn release_archive(version: &str) -> Vec<u8> {
 
 /// The runtime of telo `version` whose archive for this computer's platform has `sha256`, beside those of the
 /// other two systems.
+#[cfg(unix)]
 fn runtime_of(version: &str, sha256: &str, others: &[(&str, String)]) -> Runtime {
     let (os, arch) = (platform_os(), platform_arch());
     let binary = |os: &str, sha256: &str| {
@@ -1133,6 +1138,7 @@ fn runtime_of(version: &str, sha256: &str, others: &[(&str, String)]) -> Runtime
     Runtime { telo: version.to_owned(), kernel: "node".to_owned(), artifacts }
 }
 
+#[cfg(unix)]
 fn platform_os() -> String {
     match std::env::consts::OS {
         "macos" => "darwin".into(),
@@ -1140,6 +1146,7 @@ fn platform_os() -> String {
     }
 }
 
+#[cfg(unix)]
 fn platform_arch() -> String {
     match std::env::consts::ARCH {
         "x86_64" => "amd64".into(),

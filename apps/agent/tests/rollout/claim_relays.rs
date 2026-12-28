@@ -8,10 +8,13 @@ use telo_agent::bounds::CLAIM_RELAY_UNREACHABLE_AFTER;
 use telo_agent::machine::claim_relay::{
     forwarder, host_name, ByRelay, ClaimRelays, Membership, RelayHost, RelaySpec, SeenRelay,
 };
+#[cfg(target_os = "linux")]
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
+#[cfg(target_os = "linux")]
 use tokio::time::timeout;
 
+#[cfg(target_os = "linux")]
 use super::offerings::{
     ask, claimant_deployment, claimant_serves, dropped_deployment, offered, offering_bench, provisioner, Beside, CLAIMANT,
 };
@@ -147,6 +150,7 @@ impl RelayHost for Relays {
 }
 
 /// A bench whose offering is reached through a relay.
+#[cfg(target_os = "linux")]
 fn relayed_bench(pool: u8, timing: Timing) -> Bench {
     let bench = offering_bench(pool, timing);
     *bench.world.relayed.borrow_mut() = Some((PathBuf::new(), Faults::default()));
@@ -154,6 +158,7 @@ fn relayed_bench(pool: u8, timing: Timing) -> Bench {
 }
 
 /// Connects through the relay, as a claimant does, and hears which deployment's instance answers.
+#[cfg(target_os = "linux")]
 async fn heard(bench: &Bench, running: &Running) -> (TcpStream, String) {
     let at = SocketAddr::new(bench.world.relays.borrow()[ENVIRONMENT].at.into(), 8080);
     let answered = async {
@@ -167,11 +172,13 @@ async fn heard(bench: &Bench, running: &Running) -> (TcpStream, String) {
     running.tasks.run_until(timeout(Duration::from_secs(15), answered)).await.expect("nobody answers and nobody closes")
 }
 
+#[cfg(target_os = "linux")]
 fn relay_is(bench: &Bench, networks: &[&str]) -> bool {
     let relays = bench.world.relays.borrow();
     relays.get(ENVIRONMENT).is_some_and(|relay| relay.seen.networks.keys().eq(networks))
 }
 
+#[cfg(target_os = "linux")]
 fn called(running: &Running, of: &Deployment) -> bool {
     offered(running).is_some_and(|view| view.deployment_id == of.id && view.addresses.is_some())
 }
@@ -331,6 +338,7 @@ fn a_relay_whose_directory_was_deleted_and_made_again_is_made_anew_once_it_stays
 
 /// Has a claimant come to an offering and go, then the offering go, with an agent that is killed at `kill`; every point
 /// passed. Whatever it left, another agent ends with what was asked for.
+#[cfg(target_os = "linux")]
 fn claimed_and_gone(kill: Option<&str>, pool: u8) -> Vec<String> {
     let passed: Rc<RefCell<Vec<String>>> = Rc::default();
     let (noted, dies) = (Rc::clone(&passed), kill.map(str::to_owned));

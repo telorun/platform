@@ -56,6 +56,8 @@ pub struct Host {
     /// The terms signing in accepts, where the operator set some.
     pub terms: Option<crate::terms::Terms>,
     pub shares: ShareSettings,
+    /// Off, no version is deployed, promoted, rolled back to or redeployed; what runs is managed as ever.
+    pub deployments: bool,
     pub studio: StudioSettings,
     /// `true` once it stops: what is held open ends.
     pub stopping: watch::Sender<bool>,

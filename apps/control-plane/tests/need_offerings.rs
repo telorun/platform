@@ -1192,6 +1192,8 @@ async fn an_app_s_end_leaves_the_claim_its_machine_still_uses_to_a_purge() {
     of.of.catch_up().await;
     assert!(standing(&running, &of, &environment).await);
     assert_eq!(count(&running, "need_claims WHERE state = 'ready'").await, 1);
+    let left = format!("need_claims WHERE state = 'ready' AND id = '{}'", text(&claim, "id"));
+    assert_eq!(count(&running, &left).await, 1);
     assert_eq!(checks(&of).await, ["orphaned_environment"]);
 
     of.delete(&format!("apps/{app}?purge=true")).await.ok();

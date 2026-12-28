@@ -12,6 +12,7 @@ import { RunUnavailable } from "./RunUnavailable";
 import { EnvFilesNotice } from "./EnvFilesNotice";
 import { MissingConfigNotice } from "./MissingConfigNotice";
 import { OutsideWorkspaceNotice } from "./OutsideWorkspaceNotice";
+import { SessionSuspendedOverlay } from "./SessionSuspendedOverlay";
 import { TerminalView } from "./TerminalView";
 
 interface RunOutputProps {
@@ -19,12 +20,14 @@ interface RunOutputProps {
   appPath: string;
   /** Open the app's Variables tab — where every blocker's fix lives. */
   onOpenConfig: () => void;
+  /** Start the Application, resuming a suspended session. */
+  onRun: () => void;
 }
 
 /** Body of one Application's run dock: the selected run's output, or why no run
  *  started. The status header, resize and collapse live in the dock frame — this
  *  renders what happened, never the chrome around it. */
-export function RunOutput({ appPath, onOpenConfig }: RunOutputProps) {
+export function RunOutput({ appPath, onOpenConfig, onRun }: RunOutputProps) {
   const { selectedRunForApp, blockerForApp, clearBlocker, getTerminal } = useRun();
 
   const blocker = blockerForApp(appPath);
@@ -93,7 +96,10 @@ export function RunOutput({ appPath, onOpenConfig }: RunOutputProps) {
             ))}
         </div>
       )}
-      <RunDebugPanel run={selectedRun} terminal={terminal} />
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        <RunDebugPanel run={selectedRun} terminal={terminal} />
+        <SessionSuspendedOverlay key={selectedRun.id} run={selectedRun} onRun={onRun} />
+      </div>
     </div>
   );
 }

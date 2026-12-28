@@ -63,6 +63,8 @@ export function DeployToDialog({ context, open, onOpenChange, onOpenDeployments 
   const wantedWithoutAccess =
     wanted === null ? null : (hosts.withoutAccess.find((host) => sameControlPlane(host.address, wanted)) ?? null);
   const listed = wanted !== null && desktop !== null ? desktop.entries.find((entry) => sameControlPlane(entry.address, wanted)) ?? null : null;
+  const takesNone = listed?.status === "ready" && listed.controlPlane.deploy === null;
+  const withoutDeployments = (desktop?.entries ?? []).filter((entry) => entry.status === "ready" && entry.controlPlane.deploy === null);
   const offered = useRef(new Set<string>());
   useEffect(() => {
     if (!open) offered.current.clear();
@@ -103,7 +105,10 @@ export function DeployToDialog({ context, open, onOpenChange, onOpenDeployments 
           hosts.withoutAccess.length === 0 &&
           hosts.failures.length === 0 && (
             <div className="flex items-center justify-between gap-2">
-              <p className="text-sm text-muted-foreground">Sign in to a server to deploy to it.</p>
+              <p className="text-sm text-muted-foreground">
+                {withoutDeployments.map((entry) => `${entry.title} takes no deployments. `).join("")}
+                Sign in to {withoutDeployments.length > 0 ? "another server" : "a server"} to deploy to it.
+              </p>
               {desktop && (
                 <Button variant="outline" size="sm" onClick={() => desktop.add()}>
                   Add server…
@@ -167,9 +172,11 @@ export function DeployToDialog({ context, open, onOpenChange, onOpenDeployments 
                     ? wantedWithoutAccess.words
                     : listed?.status === "failed"
                       ? listed.message
-                      : `You are not signed in to ${d.destination.env.controlPlane}. Studio deploys only where you are signed in.`}
+                      : takesNone
+                        ? `${listed.title} takes no deployments.`
+                        : `You are not signed in to ${d.destination.env.controlPlane}. Studio deploys only where you are signed in.`}
                 </p>
-                {desktop && !wantedWithoutAccess && listed?.status !== "discovering" && (
+                {desktop && !wantedWithoutAccess && !takesNone && listed?.status !== "discovering" && (
                   <Button variant="outline" size="sm" onClick={() => desktop.add(d.destination!.env.controlPlane)}>
                     {listed ? "Sign In" : "Add server…"}
                   </Button>

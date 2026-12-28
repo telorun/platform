@@ -61,6 +61,8 @@ pub struct Config {
     pub local_target: Option<LocalTarget>,
     /// The need offerings a store is to make once (`TELO_CONTROL_PLANE_SEED_OFFERINGS`).
     pub seed_offerings: Vec<SeedOffering>,
+    /// Whether it takes deployments (`TELO_CONTROL_PLANE_DEPLOYMENTS_ENABLED`, `true` unless `false`).
+    pub deployments_enabled: bool,
     /// Whether Studio's web build is served (`TELO_CONTROL_PLANE_STUDIO_ENABLED`, `true` unless `false`).
     pub studio_enabled: bool,
     /// The origin Studio is served at where it is another than the control plane's own
@@ -87,6 +89,11 @@ impl Config {
         let path = |name: &str| match read(name).map(PathBuf::from) {
             Some(path) if !path.is_absolute() => Err(ConfigError(format!("{PREFIX}{name} must be an absolute path"))),
             path => Ok(path),
+        };
+        let on_unless_false = |name: &str| match read(name).as_deref() {
+            None | Some("true") => Ok(true),
+            Some("false") => Ok(false),
+            Some(_) => Err(ConfigError(format!("{PREFIX}{name} must be true or false"))),
         };
         let max_sessions_per_owner =
             read("MAX_SESSIONS_PER_OWNER").map(|text| above_zero("MAX_SESSIONS_PER_OWNER", &text)).transpose()?;
@@ -150,11 +157,8 @@ impl Config {
             package_upstream: read("PACKAGE_UPSTREAM").map(|text| package_upstream(&text)).transpose()?,
             local_target: local_target(read("LOCAL_TARGET"), read("LOCAL_TARGET_BASE_DOMAIN"))?,
             seed_offerings: read("SEED_OFFERINGS").map(|text| seed_offerings(&text)).transpose()?.unwrap_or_default(),
-            studio_enabled: match read("STUDIO_ENABLED").as_deref() {
-                None | Some("true") => true,
-                Some("false") => false,
-                Some(_) => return Err(ConfigError(format!("{PREFIX}STUDIO_ENABLED must be true or false"))),
-            },
+            deployments_enabled: on_unless_false("DEPLOYMENTS_ENABLED")?,
+            studio_enabled: on_unless_false("STUDIO_ENABLED")?,
             studio_url: read("STUDIO_URL").map(|text| studio_url(&text)).transpose()?,
             state_dir,
         })
@@ -404,6 +408,7 @@ mod tests {
             ("TELO_CONTROL_PLANE_PACKAGE_UPSTREAM", "https://me:secret@npm.example.com/"),
             ("TELO_CONTROL_PLANE_LOCAL_TARGET", "Local"),
             ("TELO_CONTROL_PLANE_LOCAL_TARGET_BASE_DOMAIN", "apps.example.com"),
+            ("TELO_CONTROL_PLANE_DEPLOYMENTS_ENABLED", "no"),
             ("TELO_CONTROL_PLANE_STUDIO_ENABLED", "no"),
             ("TELO_CONTROL_PLANE_STUDIO_URL", "https://studio.example.org/app"),
             ("TELO_CONTROL_PLANE_STUDIO_URL", "https://203.0.113.7"),

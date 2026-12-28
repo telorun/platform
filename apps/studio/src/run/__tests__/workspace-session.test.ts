@@ -4,7 +4,7 @@ import type { WorkspaceBridge } from "../../agent/types";
 import type { SessionControlPlane } from "../session-control-plane";
 import { WorkspaceSession } from "../workspace-session";
 import type { BoundSessionEntry } from "../workspace-session-entry";
-import { RunnerRefusal, type RunEvent, type RunnerTerms } from "../types";
+import { RunnerRefusal, SessionGoneError, type RunEvent, type RunnerTerms } from "../types";
 import { FakeRunner, app, emptyBridge, settle } from "./fake-runner";
 
 function open(
@@ -359,6 +359,144 @@ describe("a workspace's session", () => {
     fake.debugClosers.get("api")!("The debug stream of 'api' failed: boom.");
     await settle();
     expect(failed).toEqual(["The debug stream of 'api' ended: The debug stream of 'api' failed: boom."]);
+  });
+
+  describe("whose event stream is lost", () => {
+    async function running() {
+      const runner = new FakeRunner();
+      const opened = open(runner, "manual");
+      opened.session.setDesired([app("api")], true, false);
+      await opened.session.open();
+      const fake = runner.sessions.get("s1")!;
+      fake.up();
+      await settle();
+      const lose = () => [...fake.streamClosers].forEach((close) => close("The session's event stream was lost."));
+      return { ...opened, runner, fake, lose };
+    }
+
+    it("is followed again, so the control plane sees it used", async () => {
+      const { session, fake, events, lose } = await running();
+      lose();
+      expect(session.state.phase).toBe("failed");
+      await vi.waitFor(() => expect(session.state).toMatchObject({ phase: "live", problem: null, status: { kind: "running" } }));
+      expect(fake.streamClosers.size).toBe(1);
+      fake.emit({ type: "app", app: "api", state: "running", runId: "run-9" });
+      expect(events.at(-1)).toMatchObject({ runId: "run-9" });
+      session.dispose();
+    });
+
+    it("says it was suspended meanwhile, and a Run resumes it", async () => {
+      const { session, fake, events, lose } = await running();
+      lose();
+      fake.status = { kind: "suspended" };
+      await vi.waitFor(() => expect(session.state).toMatchObject({ phase: "live", status: { kind: "suspended" } }));
+      expect(events.at(-1)).toEqual({ type: "status", status: { kind: "suspended" } });
+      void session.run("api", { env: {}, io: "tty" }).catch(() => undefined);
+      await vi.waitFor(() => expect(fake.resumes).toBe(1));
+      session.dispose();
+    });
+
+    it("goes on being asked for after a Try again that could not connect either", async () => {
+      const { session, fake, runner, lose } = await running();
+      runner.unreachable = new Error("Couldn't reach https://cp.test");
+      lose();
+      await session.open();
+      expect(session.state.phase).toBe("failed");
+      await vi.waitFor(() => expect(session.state).toMatchObject({ phase: "live", status: { kind: "running" } }), { timeout: 5_000 });
+      expect(fake.streamClosers.size).toBe(1);
+      session.dispose();
+    });
+
+    it("is followed on when a Run's resume lands before it is reached again", async () => {
+      const { session, fake, lose } = await running();
+      fake.emit({ type: "status", status: { kind: "suspended" } });
+      const resume = fake.resume.bind(fake);
+      vi.spyOn(fake, "resume").mockImplementation(async (options) => {
+        lose();
+        await resume(options);
+      });
+      void session.run("api", { env: {}, io: "tty" }).catch(() => undefined);
+      await settle();
+      expect(session.state).toMatchObject({ phase: "live", problem: null });
+      expect(fake.streamClosers.size).toBe(1);
+      session.dispose();
+    });
+
+    it("tells its deletion when it is gone meanwhile, which ends its runs", async () => {
+      const { session, fake, events, saved, lose } = await running();
+      vi.spyOn(fake, "read").mockRejectedValue(new SessionGoneError());
+      lose();
+      await vi.waitFor(() => expect(events.at(-1)).toEqual({ type: "status", status: { kind: "stopped" } }));
+      expect(session.state.phase).toBe("failed");
+      expect(saved.at(-1)?.sessionId).toBeUndefined();
+      session.dispose();
+    });
+
+    const capped = () => new RunnerRefusal(429, "too_many_sessions", "You run 2 sessions, the most one account may.");
+
+    it("is not asked for once deleted, so a refused Try again keeps its reason", async () => {
+      const { session, fake, runner } = await running();
+      fake.emit({ type: "status", status: { kind: "stopped" } });
+      runner.drop("s1");
+      runner.createRefusal = capped();
+      const reads = fake.reads;
+      await session.open();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(session.state).toMatchObject({ phase: "failed", problem: capped().message });
+      expect(fake.reads).toBe(reads);
+      session.dispose();
+    });
+
+    it("keeps the reason of a refused Try again that was the first to find it deleted", async () => {
+      const { session, runner, saved, lose } = await running();
+      runner.drop("s1");
+      runner.createRefusal = capped();
+      lose();
+      await session.open();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(session.state).toMatchObject({ phase: "failed", problem: capped().message });
+      expect(saved.at(-1)?.sessionId).toBeUndefined();
+      session.dispose();
+    });
+
+    it("is reached again when the read after a replayed failure fails", async () => {
+      const { session, fake } = await running();
+      fake.readRefusals = [new Error("Couldn't reach https://cp.test")];
+      fake.emit({ type: "status", status: { kind: "failed", message: "boom" } });
+      fake.status = { kind: "running" };
+      await vi.waitFor(() => {
+        expect(fake.readRefusals).toEqual([]);
+        expect(session.state).toMatchObject({ phase: "live", problem: null, status: { kind: "running" } });
+      });
+      session.dispose();
+    });
+
+    it("tells its deletion when the read after a failure finds it gone", async () => {
+      const { session, fake, events, saved } = await running();
+      fake.readRefusals = [new SessionGoneError()];
+      fake.emit({ type: "status", status: { kind: "failed", message: "boom" } });
+      await settle();
+      expect(events.at(-1)).toEqual({ type: "status", status: { kind: "stopped" } });
+      expect(saved.at(-1)?.sessionId).toBeUndefined();
+      session.dispose();
+    });
+
+    it("is asked for again while it cannot be reached, and not once let go of", async () => {
+      const { session, fake, lose } = await running();
+      vi.useFakeTimers();
+      try {
+        const read = vi.spyOn(fake, "read").mockRejectedValue(new Error("Couldn't reach https://cp.test"));
+        lose();
+        await vi.advanceTimersByTimeAsync(8_000);
+        expect(read).toHaveBeenCalledTimes(3);
+        expect(session.state.phase).toBe("failed");
+        session.dispose();
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(read).toHaveBeenCalledTimes(3);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it("leaves a suspended session suspended on open when resume is manual, and wakes it for a Run", async () => {

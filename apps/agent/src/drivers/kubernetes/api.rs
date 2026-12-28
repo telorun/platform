@@ -134,12 +134,6 @@ impl Resource {
     pub fn object(&self, namespace: Option<&str>, name: &str) -> String {
         format!("{}/{name}", self.collection(namespace))
     }
-
-    /// The resource an object of `apiVersion` and `kind` is, among `known`.
-    pub fn of<'a>(object: &Value, known: &'a [Resource]) -> Option<&'a Resource> {
-        let (api_version, kind) = (object["apiVersion"].as_str()?, object["kind"].as_str()?);
-        known.iter().find(|resource| resource.api_version == api_version && resource.kind == kind)
-    }
 }
 
 /// Why the API server did not do it.
@@ -197,7 +191,9 @@ pub type Called<T> = Result<T, ApiError>;
 /// What a request is authenticated by.
 #[derive(Debug, Clone)]
 pub enum Token {
+    #[cfg(test)]
     None,
+    #[cfg(test)]
     Fixed(String),
     /// A projected token, which the kubelet rotates: read again every so often.
     File(PathBuf),
@@ -287,7 +283,9 @@ impl Cluster {
 
     async fn bearer(&self) -> Called<Option<String>> {
         match &self.token {
+            #[cfg(test)]
             Token::None => Ok(None),
+            #[cfg(test)]
             Token::Fixed(token) => Ok(Some(token.clone())),
             Token::File(file) => {
                 let kept = self.read.lock().unwrap_or_else(PoisonError::into_inner).clone().filter(|(_, at)| at.elapsed() < CLUSTER_TOKEN_REREAD);

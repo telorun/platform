@@ -153,6 +153,8 @@ pub(super) struct Declared {
     /// The ports whose connections start it.
     pub wakeable: Vec<String>,
     pub network_ports: NetworkPorts,
+    /// The ports not routed as `http`, by name, each with its protocol's word.
+    pub protocols: BTreeMap<String, String>,
     pub access: Option<AccessNeed>,
 }
 
@@ -797,6 +799,7 @@ impl Kubernetes {
         let declared = Rc::new(Declared {
             wakeable: wakeable_ports(&contract.inputs),
             network_ports: network_ports(&contract.inputs),
+            protocols: routing::protocols(&contract.inputs),
             access: access_need(&contract),
         });
         self.declared.borrow_mut().insert(digest.to_owned(), Rc::clone(&declared));

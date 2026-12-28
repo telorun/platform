@@ -80,6 +80,7 @@ import { buildProgress, isFocusComposerShortcut, useAgent } from "../agent";
 import { isTauri } from "@tauri-apps/api/core";
 import { useCloud } from "../cloud/context";
 import { usePageControlPlane } from "../control-plane/context";
+import { sessionOffersAgent } from "../run/session-agent-offer";
 import { useWorkspaceControlPlanes } from "../control-plane/workspace-control-planes";
 import { connectRunnerAt } from "../run/adapters/http-runner/factory";
 import {
@@ -538,14 +539,17 @@ export function Editor() {
   }, [sessionTerms, controlPlaneKey]);
 
   // With no workspace open, the closed-workspace screen takes a request when
-  // the build's default control plane offers the agent: asked only then, and
-  // of This computer only while it is up — the screen starts nothing.
+  // someone is signed in to the build's default control plane and it offers the
+  // agent: asked only then, and of This computer only while it is up — the
+  // screen starts nothing.
   const [closedScreenAgent, setClosedScreenAgent] = useState(false);
   const closedScreenAddress = agentRootDir
     ? null
     : desktopBuild
       ? (desktopPlanes?.localAddress ?? null)
-      : pageAddress;
+      : pageControlPlane.identity
+        ? pageAddress
+        : null;
   useEffect(() => {
     setClosedScreenAgent(false);
     if (!closedScreenAddress) return;
@@ -568,16 +572,15 @@ export function Editor() {
     };
   }, [closedScreenAddress]);
 
-  // Agent mode offers the agent — unless the control plane turns out to offer
-  // none and no agent URL is set; Manual and Edit only hide it, as does a
-  // viewer of a Telo Cloud project, who cannot change it. The user-set agent
-  // URL applies in Agent mode, and keeps the closed-workspace screen's request
-  // offered.
+  // Agent mode offers the agent, unless no one is signed in to the control
+  // plane or it offers none; a user-set agent URL offers it all the same, and
+  // keeps the closed-workspace screen's request offered. Manual and Edit only
+  // hide it, as does a viewer of a Telo Cloud project, who cannot change it.
   const overridden = agent.overrideUrl.trim() !== "";
   const agentVisible =
     cloudLock !== "viewer" &&
     (agentRootDir
-      ? workspaceMode === "agent" && (overridden || runContext.session?.agentOffered !== false)
+      ? workspaceMode === "agent" && (overridden || sessionOffersAgent(runContext.session))
       : closedScreenAgent || overridden);
   // Every way into the composer is offered exactly where the panel's toggle is.
   const { setPanelAvailable: setAgentPanelAvailable, focusComposer: focusAgentComposer } = agent;

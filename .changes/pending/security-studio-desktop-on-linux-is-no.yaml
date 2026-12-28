@@ -1,0 +1,4 @@
+units:
+  apps/studio: Security
+body: Studio desktop on Linux is no longer cut off from D-Bus by a message with an
+  unknown header field (RUSTSEC-2026-0724).

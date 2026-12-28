@@ -13,7 +13,7 @@ use super::copy_send::CopyFiles;
 use super::copy_tree::{Head, Kind, PathLog, RecordReader, RecordWriter, Walk};
 use telo_agent_protocol::bounds::VOLUME_COPY_BLOCK_BYTES;
 
-use crate::platform::dirfs::{gone, set_file_times, Dir, EntryKind};
+use crate::platform::dirfs::{set_file_times, Dir, EntryKind};
 use crate::platform::{self, set_file_mode};
 
 /// Why a chunk or a round is not taken.

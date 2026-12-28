@@ -231,6 +231,53 @@ async fn studio_turned_off_answers_its_paths_with_how_studio_desktop_connects() 
 }
 
 #[tokio::test]
+async fn deployments_turned_off_are_not_advertised_and_refused_while_the_rest_is_served() {
+    let mut options = support::Options::default();
+    options.variables.push(("TELO_CONTROL_PLANE_DEPLOYMENTS_ENABLED", "false".to_owned()));
+    let running = Running::start(options).await.unwrap();
+    let discovery: serde_json::Value =
+        serde_json::from_str(&read_at(&running, "/.well-known/telo-deploy", None).await.2).unwrap();
+    assert_eq!(discovery["versionTypes"], serde_json::json!([]));
+    let features: Vec<&str> = discovery["features"].as_array().unwrap().iter().filter_map(|of| of.as_str()).collect();
+    for feature in ["archives", "promote", "rollback", "redeploy"] {
+        assert!(!features.contains(&feature), "{feature}");
+    }
+    for feature in ["sessions", "targets", "suspend", "restart"] {
+        assert!(features.contains(&feature), "{feature}");
+    }
+
+    let of = support::Deploying::start(&running).await;
+    let digest = format!("sha256:{}", "0".repeat(64));
+    let versions = [
+        serde_json::json!({ "type": "archive", "digest": digest }),
+        serde_json::json!({ "type": "source", "digest": digest }),
+        serde_json::json!({ "type": "oci", "ref": "registry.example.com/shop", "version": "1.0.0" }),
+    ];
+    let deploy = |version: &serde_json::Value| serde_json::json!({ "version": version, "runtime": { "telo": "0.150.0" } });
+    for version in &versions {
+        let refused = of.operated(&of.of.environment, "deployments", deploy(version)).await;
+        assert_eq!(refused.refused(), (422, "version_type_unsupported"), "{version}");
+        assert_eq!(refused.body["versionTypes"], discovery["versionTypes"]);
+    }
+    let path = format!("environments/{}/deployments", of.of.environment);
+    let keyless = of.admin.json(Method::POST, &path, &[], deploy(&versions[0])).await;
+    assert_eq!(keyless.refused().1, "idempotency_key_required");
+    for what in ["promote", "rollback", "redeploy"] {
+        let refused = of.operated(&of.of.environment, what, serde_json::json!({})).await;
+        assert_eq!((refused.refused(), refused.body["feature"].as_str()), ((404, "feature_unsupported"), Some(what)));
+    }
+    let shop = support::archive("Shop", b"one");
+    let refused = of.admin.put_archive(&of.of.project, &shop.digest, shop.bytes).await;
+    assert_eq!((refused.refused(), refused.body["feature"].as_str()), ((404, "feature_unsupported"), Some("archives")));
+    // Served: refused only for what the environment lacks.
+    let restart = of.operated(&of.of.environment, "restart", serde_json::json!({})).await;
+    assert_eq!(restart.refused(), (409, "current_deployment_missing"));
+    of.operation(&of.of.environment, "suspend", serde_json::json!({})).await;
+    let suspended = of.operated(&of.of.environment, "deployments", deploy(&versions[2])).await;
+    assert_eq!(suspended.refused(), (409, "environment_suspended"));
+}
+
+#[tokio::test]
 async fn a_studio_address_nothing_would_serve_refuses_the_start() {
     for (studio, enabled) in [("https://studio.example.org", "false"), ("https://telo.example.com", "true"), ("https://telo.example.com:8443", "true")] {
         let variables = vec![

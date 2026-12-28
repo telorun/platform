@@ -9,6 +9,11 @@
       "additionalProperties": false,
       "properties": { "host": { "$ref": "#/definitions/hostOrEmpty" } }
     },
+    "deployments": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "enabled": { "type": "boolean" } }
+    },
     "studio": {
       "type": "object",
       "additionalProperties": false,

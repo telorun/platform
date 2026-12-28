@@ -33,6 +33,17 @@ describe("telling a control plane by its discovery", () => {
     expect(classifyDiscovery(ADDRESS, cloud)).toEqual({ kind: "other-host" });
     expect(() => classifyDiscovery(ADDRESS, { ...DISCOVERY, address: "https://evil.test" })).toThrow(DiscoveryMismatchError);
   });
+
+  it.each([[[]], [["invented"]]])("has no deploy API where it names no type of version Studio knows (%j), and still runs sessions", (versionTypes) => {
+    expect(classifyDiscovery(ADDRESS, { ...DISCOVERY, versionTypes })).toMatchObject({
+      kind: "control-plane",
+      controlPlane: { runner: `${ADDRESS}/runner/v1/`, deploy: null },
+    });
+  });
+
+  it.each([[["oci"]], [["invented", "oci"]]])("has one where it names a type Studio knows (%j)", (versionTypes) => {
+    expect(classifyDiscovery(ADDRESS, { ...DISCOVERY, versionTypes })).toMatchObject({ controlPlane: { deploy: { versionTypes } } });
+  });
 });
 
 describe("the page's control plane", () => {

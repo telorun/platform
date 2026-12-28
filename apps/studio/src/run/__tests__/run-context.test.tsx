@@ -196,7 +196,7 @@ describe("an Application that no longer exists", () => {
     await runApp(() => result.current, APP_A);
 
     act(() => fake.emit({ type: "status", status: { kind: "suspended" } }));
-    const ended = { kind: "ended", reason: "the session was restarted" };
+    const ended = { kind: "ended", reason: "the session was suspended" };
     expect(result.current.runsForApp(APP_A)[0]?.status).toEqual(ended);
 
     // The runner's account of the same ending, as the app is ready again.

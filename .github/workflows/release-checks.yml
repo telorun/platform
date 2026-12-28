@@ -3,7 +3,8 @@ name: Release checks
 # What the release pull request (head `release-version/main`) is held to beyond what every pull request
 # already is. Images build and scan (`images.yml`), the charts run end to end on kind (`e2e.yml`) and
 # the static checks and tests run (`test.yaml`) for every pull request, the release's too. This adds
-# what only a release builds, with nothing pushed and no credential:
+# what only a release builds, with nothing pushed and no credential but the run's own `GITHUB_TOKEN`,
+# which reads packages:
 #
 #   - `telo release check`: a consistent plan can be formed over the versions the pull request wrote;
 #   - the control plane's executables and files, rendered and held to the release's list of assets, and
@@ -154,6 +155,9 @@ jobs:
     needs: scope
     if: needs.scope.outputs.modules != ''
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read # reads which versions of the modules are published
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -168,6 +172,12 @@ jobs:
           node-version: 24
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+      # GHCR refuses an anonymous read of a module never published yet, instead of saying there is none.
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       # Analyzes the manifest, measures its floor and compares its pin with the published one; pushes nothing.
       - name: Publish the modules as a dry run
         env:

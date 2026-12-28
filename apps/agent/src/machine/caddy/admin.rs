@@ -46,6 +46,7 @@ impl Admin {
     }
 
     /// One that answers nothing, for want of what says where the proxy listens.
+    #[cfg(not(unix))]
     pub fn absent(why: impl Into<String>) -> Self {
         Self { absent: Some(why.into()), ..Self::loopback(0) }
     }
@@ -79,6 +80,20 @@ impl Admin {
             return Err(LoadError::Unreachable(format!("it answered {status}")));
         }
         serde_json::from_slice(&body).map_err(|error| LoadError::Unreachable(error.to_string()))
+    }
+
+    /// Whether each of these servers listens at these addresses. Asked one by one: a whole configuration may be larger
+    /// than an answer that is read.
+    pub async fn listens(&self, servers: &[(String, &Value)]) -> Result<bool, LoadError> {
+        for (server, listen) in servers {
+            let path = format!("/config/apps/http/servers/{server}/listen");
+            let (status, body) = self.ask(Method::GET, &path, None).await?;
+            // Where there is no such server, it is refused as a path that leads nowhere.
+            if !status.is_success() || serde_json::from_slice::<Value>(&body).ok().as_ref() != Some(*listen) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Puts a configuration in force. One that is in force already changes nothing.

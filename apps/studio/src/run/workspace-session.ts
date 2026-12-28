@@ -158,6 +158,16 @@ function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/** Whether what failed may work when asked again: no answer, or one of a server that is busy or down. */
+function mayPass(err: unknown): boolean {
+  if (err instanceof SessionGoneError || err instanceof TeloVersionRefusedError) return false;
+  return !(err instanceof RunnerRefusal) || err.status >= 500 || err.status === 429;
+}
+
+/** The delays before a session whose event stream was lost is reached again, well under the 5 minutes after which one
+ *  nothing follows is suspended. */
+const RECOVER_MS = [0, 2_000, 5_000, 10_000, 30_000];
+
 /**
  * A workspace's session on its control plane, held for as long as the workspace is open in
  * Agent or Manual mode: found or created when it opens, resumed when it was
@@ -211,6 +221,10 @@ export class WorkspaceSession {
   /** A `session_busy` answer holds set and agent changes until this fires. */
   private busyTimer: ReturnType<typeof setTimeout> | null = null;
   private busyAttempts = 0;
+
+  /** Reaches a session again whose event stream was lost; `recoverAttempts` in a row delivered no event. */
+  private recoverTimer: ReturnType<typeof setTimeout> | null = null;
+  private recoverAttempts = 0;
 
   private readonly slots = new Map<string, AppSlot>();
   private readonly queued = new Map<string, QueuedRun>();
@@ -313,6 +327,7 @@ export class WorkspaceSession {
     this.terms = null;
     this.termsHeldResume = false;
     this.stranded = null;
+    this.stopRecovering();
     this.closeDebugStreams();
     this.unsubscribe?.();
     this.unsubscribe = null;
@@ -360,6 +375,8 @@ export class WorkspaceSession {
         // telo versions exactly when this runner takes them); an existing
         // session is found, resumed and followed at once.
         create: async () => {
+          // Reached only where the session it named is gone.
+          if (this.entry.sessionId) this.keep(null);
           while (!this.desiredReady()) {
             await new Promise<void>((resolve) => this.desiredWaiters.push(resolve));
             if (this.disposed) throw new SessionDisposedError();
@@ -398,6 +415,8 @@ export class WorkspaceSession {
       } else {
         this.phase = "failed";
         this.problem = err instanceof TeloVersionRefusedError ? teloRefusal(err) : message(err);
+        // The session held before is still there to be reached again, unless it was deleted.
+        if (this.session && this.entry.sessionId === this.session.id && mayPass(err)) this.recoverLater();
       }
       this.changed();
     }
@@ -553,6 +572,7 @@ export class WorkspaceSession {
     this.disposed = true;
     if (this.busyTimer) clearTimeout(this.busyTimer);
     this.busyTimer = null;
+    this.stopRecovering();
     this.unsubscribe?.();
     this.unsubscribe = null;
     this.closeDebugStreams();
@@ -581,7 +601,10 @@ export class WorkspaceSession {
     const session = this.session;
     if (!session || this.unsubscribe) return;
     this.unsubscribe = session.subscribe(
-      (event) => this.onEvent(event),
+      (event) => {
+        this.recoverAttempts = 0;
+        this.onEvent(event);
+      },
       (reason) => this.onStreamClosed(reason),
     );
   }
@@ -704,7 +727,56 @@ export class WorkspaceSession {
     this.phase = "failed";
     this.problem = reason;
     this.failQueued(new Error(reason));
+    this.recoverLater();
     this.changed();
+  }
+
+  /** The control plane suspends a session nothing follows, so one whose stream was lost is reached again until it
+   *  answers. */
+  private recoverLater(): void {
+    this.stopRecovering();
+    const delay = RECOVER_MS[Math.min(this.recoverAttempts, RECOVER_MS.length - 1)]!;
+    this.recoverAttempts++;
+    this.recoverTimer = setTimeout(() => {
+      this.recoverTimer = null;
+      void this.recover();
+    }, delay);
+  }
+
+  private stopRecovering(): void {
+    if (this.recoverTimer) clearTimeout(this.recoverTimer);
+    this.recoverTimer = null;
+  }
+
+  /** Take up the session as the control plane holds it now: followed on, or told suspended or failed. */
+  private async recover(): Promise<void> {
+    const session = this.session;
+    const superseded = () => this.disposed || this.session !== session || this.phase !== "failed" || this.unsubscribe !== null;
+    if (!session || superseded()) return;
+    try {
+      const { status } = await session.read();
+      if (superseded()) return;
+      this.phase = "live";
+      this.problem = null;
+      if (status.kind === "suspended" || status.kind === "failed" || status.kind === "stopped") {
+        this.onEvent({ type: "status", status });
+        if (status.kind === "suspended") this.subscribe();
+        return;
+      }
+      this.status = status;
+      this.subscribe();
+      this.changed();
+      this.advance();
+    } catch (err) {
+      if (superseded()) return;
+      if (err instanceof SessionGoneError) {
+        this.onEvent({ type: "status", status: { kind: "stopped" } });
+        return;
+      }
+      if (mayPass(err)) this.recoverLater();
+      else this.problem = message(err);
+      this.changed();
+    }
   }
 
   /** Take every step the session's state allows now. */
@@ -800,9 +872,14 @@ export class WorkspaceSession {
       this.changed();
       this.advance();
     } catch (err) {
-      if (this.disposed) return;
+      if (this.disposed || this.session !== session || this.unsubscribe) return;
+      if (err instanceof SessionGoneError) {
+        this.onEvent({ type: "status", status: { kind: "stopped" } });
+        return;
+      }
       this.phase = "failed";
       this.problem = message(err);
+      if (mayPass(err)) this.recoverLater();
       this.changed();
     }
   }
@@ -821,6 +898,12 @@ export class WorkspaceSession {
       this.status =
         status.kind === "suspended" || status.kind === "failed" ? await resumeSession(session, this.acceptedTerms) : status;
       if (this.disposed || this.session !== session) return;
+      // Its stream may have been lost while the resume was on its way: it is reached again.
+      if (this.phase === "failed") {
+        this.stopRecovering();
+        this.phase = "live";
+        this.problem = null;
+      }
       this.subscribe();
     } catch (err) {
       if (this.disposed) return;
@@ -1083,6 +1166,7 @@ export class WorkspaceSession {
     this.phase = "failed";
     this.problem = err.message;
     this.stranded = err.session;
+    this.stopRecovering();
     this.unsubscribe?.();
     this.unsubscribe = null;
   }

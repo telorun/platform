@@ -6,7 +6,7 @@ use telorun_deploy_protocol::{decode_base64url, encode_base64url, TokenKind};
 use telorun_http_transport::http::header::LOCATION;
 
 use super::authorize::redirected;
-use super::html::{error, escape, fold, form, page, provider_buttons, text, Field, ProviderButton};
+use super::html::{error, escape, fold, form, page, prose, provider_buttons, text, Field, ProviderButton};
 use super::provider_icons::icon_of;
 use super::{endpoint, form as read_form, header_name, Fields, CLIENT_ID, SIGN_IN_PAGE_PATH};
 use crate::bounds::{PASSWORD_ITERATIONS, SECOND};
@@ -135,10 +135,7 @@ fn titled(host: &Host) -> String {
 fn terms_notice(host: &Host) -> String {
     let Some(terms) = &host.terms else { return String::new() };
     let name = &host.name;
-    let mut shown = format!("<p><strong>{}</strong></p>", escape(&terms.title));
-    for paragraph in terms.body.split("\n\n").map(str::trim).filter(|paragraph| !paragraph.is_empty()) {
-        shown.push_str(&text(paragraph));
-    }
+    let shown = format!("<p><strong>{}</strong></p>{}", escape(&terms.title), prose(&terms.body));
     let mut notice = text(&format!("By signing in you accept the Terms of {name}."));
     notice.push_str(&fold(&format!("Terms of {name}"), false, &shown));
     notice

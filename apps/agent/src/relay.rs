@@ -2,7 +2,9 @@
 //! credential and forwards `GET` and `HEAD` over a Unix socket; the agent answers at the other end, holds
 //! each request to what it may be, and adds the credential. No Node twin.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,6 +21,7 @@ use tokio::time::{sleep, Instant};
 
 use crate::bounds::{CONTROL_PLANE_HOLD, PROXY_PAUSE, RELAYED_BYTES, RELAYED_REQUESTS};
 use crate::control_plane::ControlPlane;
+#[cfg(unix)]
 use crate::error::Refusal;
 
 /// What an answer may take to begin: the control plane fetches what it does not hold yet.

@@ -88,7 +88,7 @@ async fn routed(host: &Arc<Host>, incoming: Incoming, path: &str) -> Result<Outg
         return Outgoing::json(200, &serde_json::json!({ "status": "ok", "version": VERSION }));
     }
     if reads && path.strip_prefix(DISCOVERY_PATH) == Some(&host.root) {
-        return Outgoing::json(200, &discovery(&host.address, &host.name, VERSION));
+        return Outgoing::json(200, &discovery(&host.address, &host.name, VERSION, host.deployments));
     }
     if reads && path.strip_prefix(METADATA_PATH) == Some(&host.root) {
         return Outgoing::json(200, &metadata(host));

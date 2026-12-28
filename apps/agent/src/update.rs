@@ -4,31 +4,24 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use telo_agent_protocol::{AgentRelease, ObservedUpdate, Outcome, UpdatePolicy, UpdateStatus};
 use telorun_deploy_protocol::OutcomeCode;
-use telorun_http_transport::{Deadlines, HttpClient};
-use telorun_oci_client::{AsyncOciClient, OciEndpoint};
 use telorun_release_signature::{
     current_release_keys, decide_version, serialize_envelope, verify_release, CurrentReleaseKeysOptions, EnvelopeInput,
     ReleasePayload, ReleaseProduct, ReleaseSignatureError, VerifyReleaseOptions, VersionDecision,
-    RELEASE_KEYS_PAYLOAD_TYPE, RELEASE_PAYLOAD_TYPE,
 };
 use tokio::sync::Notify;
 use tokio::time::{sleep, Instant};
 
 use crate::agent_state::{AgentState, RELEASE_KEYS, UPDATE};
-use crate::bounds::{ENVELOPE_BYTES, IMAGE_IDLE, UPDATE_AGAIN, UPDATE_WITHIN};
+use crate::bounds::{ENVELOPE_BYTES, UPDATE_AGAIN, UPDATE_WITHIN};
 use crate::config::Update;
 use crate::driver::{outcome, Context, Replacement, Successor};
 use crate::error::Refusal;
-use crate::files::{blocking, private_directory, remove_tree};
 use crate::instants::{left, now};
-use crate::relay::{Onward, Serving};
 use crate::version;
 
 const RECORD_BYTES: u64 = 64 * 1024;
@@ -270,6 +263,17 @@ impl Updates {
     /// The two envelopes that lead a release's layers; which is which is what each says it is.
     #[cfg(unix)]
     async fn envelopes(&self, reference: &str) -> Result<(String, Option<String>), Failed> {
+        use std::sync::Arc;
+
+        use serde_json::Value;
+        use telorun_http_transport::{Deadlines, HttpClient};
+        use telorun_oci_client::{AsyncOciClient, OciEndpoint};
+        use telorun_release_signature::{RELEASE_KEYS_PAYLOAD_TYPE, RELEASE_PAYLOAD_TYPE};
+
+        use crate::bounds::IMAGE_IDLE;
+        use crate::files::{blocking, private_directory, remove_tree};
+        use crate::relay::{Onward, Serving};
+
         let named = reference.strip_prefix("oci://").unwrap_or(reference);
         let (registry, named) = named.split_once('/').ok_or_else(|| not_obtained("its reference names no registry"))?;
         let (repository, tag) = named.rsplit_once(':').ok_or_else(|| not_obtained("its reference names no version"))?;

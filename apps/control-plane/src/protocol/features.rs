@@ -44,6 +44,11 @@ pub const ADVERTISED: &[Feature] = &[
     Feature::Audit,
 ];
 
-pub fn advertised() -> Vec<&'static str> {
-    ADVERTISED.iter().map(|feature| feature.as_str()).collect()
+/// What a control plane that takes no deployments leaves out: whatever puts a version into an environment.
+/// `createDeployment` is of no feature, and refuses every type of version itself.
+const OF_DEPLOYMENTS: &[Feature] = &[Feature::Archives, Feature::Promote, Feature::Rollback, Feature::Redeploy];
+
+pub fn advertised(deployments: bool) -> Vec<&'static str> {
+    let served = |feature: &&Feature| deployments || !OF_DEPLOYMENTS.contains(feature);
+    ADVERTISED.iter().filter(served).map(|feature| feature.as_str()).collect()
 }

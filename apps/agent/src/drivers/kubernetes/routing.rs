@@ -2,7 +2,9 @@
 //! it (`route_objects`), and whether that layer took a route (`verdict`, `health`), which is told apart from
 //! whether the application answers. No Node twin.
 
-use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+use serde_json::{json, Map, Value};
 use telo_agent_protocol::RoutingState;
 
 use super::api::{Cluster, Resource};
@@ -187,6 +189,15 @@ pub enum Protocol {
 }
 
 impl Protocol {
+    /// Of the word an application declares, compared whole: what is neither `https` nor `grpc` is routed as `http`.
+    pub fn of(word: &str) -> Self {
+        match word {
+            "https" => Self::Https,
+            "grpc" => Self::Grpc,
+            _ => Self::Http,
+        }
+    }
+
     fn as_str(self) -> &'static str {
         match self {
             Self::Http => "http",
@@ -194,6 +205,16 @@ impl Protocol {
             Self::Grpc => "grpc",
         }
     }
+}
+
+/// The ports of a contract's `inputs` that are not routed as `http`, by name, each with the word it declares.
+pub fn protocols(inputs: &Map<String, Value>) -> BTreeMap<String, String> {
+    let ports = inputs.get("ports").and_then(Value::as_array).into_iter().flatten();
+    let declared = ports.filter_map(|port| Some((port["name"].as_str()?, port["protocol"].as_str()?)));
+    declared
+        .filter(|(_, word)| Protocol::of(word) != Protocol::Http)
+        .map(|(name, word)| (name.to_owned(), word.to_owned()))
+        .collect()
 }
 
 /// How a host has its certificate, as its route says.
@@ -275,7 +296,7 @@ pub fn route_objects(
             routed.refused = routes.iter().map(|route| (route.host.clone(), why.to_owned())).collect();
         }
         Layer::Ingress { class } => {
-            let mut groups: std::collections::BTreeMap<(Protocol, Option<String>), Vec<&RoutedPort>> =
+            let mut groups: BTreeMap<(Protocol, Option<String>), Vec<&RoutedPort>> =
                 Default::default();
             for route in routes {
                 match issuer_of(settings, route) {
@@ -558,6 +579,23 @@ mod tests {
                 ingress_classes: Ok(vec![IngressClass { name: "nginx".into(), default: true }]),
             }
         );
+    }
+
+    #[test]
+    fn a_port_s_protocol_is_its_declared_word_compared_whole() {
+        let port = |name: &str, protocol: Value| json!({ "name": name, "protocol": protocol, "transport": "tcp" });
+        let ports = [
+            port("web", json!("http")),
+            port("secure", json!("https")),
+            port("api", json!("grpc")),
+            port("loud", json!("GRPC")),
+            port("sync", json!("acme.example/sync+https")),
+            port("provisioner", json!("telo.run/provisioner+http")),
+            port("unsaid", Value::Null),
+        ];
+        let inputs = json!({ "ports": ports }).as_object().unwrap().clone();
+        let expected = [("api", "grpc"), ("secure", "https")].map(|(name, word)| (name.to_owned(), word.to_owned()));
+        assert_eq!(protocols(&inputs), BTreeMap::from(expected));
     }
 
     fn routes() -> Vec<RoutedPort> {

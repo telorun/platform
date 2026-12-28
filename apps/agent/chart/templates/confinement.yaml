@@ -11,18 +11,37 @@
 {{- with .Values.controlPlane.upstream }}{{- $service = regexFind "[^.:/]+" (trimPrefix "http://" (tpl . $)) }}{{- end }}
 {{- $ownTls := "" }}
 {{- with .Values.routing.ingressTlsSecret }}{{- $ownTls = printf "entry.secretName == '%s' || " . }}{{- end }}
+{{- $offering := printf "%s-offering-" $release }}
+{{- $applications := printf "%s-app-" .Values.namespacePrefix }}
 {{- $newPod := "object.spec.template.spec" }}
 {{- $oldPod := "oldObject.spec.template.spec" }}
 # Refuses what the agent's account may not make, whatever its roles allow: the
-# RoleBinding that gives it rights anywhere but in a namespace of this install, a
+# RoleBinding that gives it rights anywhere but in a namespace of this install, an
+# account, a Role or a RoleBinding of an application but the ones named app in that
+# application's own namespace, a
 # namespace outside `restricted`, the making, change or deletion of a namespace not
 # labelled deploy.telo.run/install with this release's name, a claim
 # that binds another's volume, a Service that takes an external address, any
 # change of its own Deployment but its image, an Ingress annotation that configures the
 # controller, and — in the release namespace, where the Role gives it routes — a route
-# not named control-plane-…, or leading anywhere but to the control plane's Service — and an
+# not named control-plane-…, or leading anywhere but to the control plane's Service — and a
+# NetworkPolicy there but one admitting the claimants of one need offering to the activator's
+# ports of the agent's pod, and an
 # EndpointSlice that is neither the relay's own, owned by its Service alone, nor the one
 # beside an application's Service that leads to the agent while its environment sleeps.
+#
+# It confines the account app of an application's namespace too, whose own rules are what the
+# application asked for: what would reach beyond its namespace. It takes no external address and no
+# other's storage, as the agent; it is routed and given rights by the agent alone, so it writes no
+# route, no endpoint, no account, Role or RoleBinding, no status and not its namespace; its Services
+# lead to its own pods and configure no load balancer or DNS; its NetworkPolicies open no way out;
+# and the NetworkPolicies, Services and claims the agent made there are the agent's. A StatefulSet
+# or a pod of it has its claims made by Kubernetes' own controllers, so what they make in such a
+# namespace is held to the claim's rule as well. What they change is not: one of them binds a claim
+# to a volume by naming it.
+#
+# A subresource is judged on its own, so each one that changes metadata or what a rule bounds is
+# named: a label written through namespaces/status or namespaces/finalize is kept.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -35,46 +54,136 @@ spec:
     resourceRules:
       - apiGroups: [rbac.authorization.k8s.io]
         apiVersions: ["*"]
-        operations: [CREATE, UPDATE]
-        resources: [rolebindings]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [roles, rolebindings]
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [serviceaccounts]
       - apiGroups: [""]
         apiVersions: ["*"]
         operations: [CREATE, UPDATE, DELETE]
         resources: [namespaces]
       - apiGroups: [""]
         apiVersions: ["*"]
-        operations: [CREATE, UPDATE]
-        resources: [persistentvolumeclaims, services]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [persistentvolumeclaims, services, endpoints]
+      # What changes an object's labels and annotations beside its own update, and where a Service or a pod is said
+      # to be reached, which a Service leads to.
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: [UPDATE]
+        resources: [namespaces/status, namespaces/finalize, persistentvolumeclaims/status, services/status, pods/status]
       - apiGroups: [apps]
         apiVersions: ["*"]
         operations: [UPDATE]
-        resources: [deployments]
+        resources: [deployments, deployments/status, deployments/scale]
         resourceNames: [{{ $release }}]
       - apiGroups: [networking.k8s.io]
         apiVersions: ["*"]
         operations: [CREATE, UPDATE, DELETE]
-        resources: [ingresses]
+        resources: [ingresses, networkpolicies]
+      - apiGroups: [networking.k8s.io]
+        apiVersions: ["*"]
+        operations: [UPDATE]
+        resources: [ingresses/status]
       - apiGroups: [gateway.networking.k8s.io]
         apiVersions: ["*"]
         operations: [CREATE, UPDATE, DELETE]
-        resources: [httproutes]
+        resources: ["*"]
+      # Whether a route is accepted and programmed is read off its status.
+      - apiGroups: [gateway.networking.k8s.io]
+        apiVersions: ["*"]
+        operations: [UPDATE]
+        resources: ["*/status"]
       - apiGroups: [discovery.k8s.io]
         apiVersions: ["*"]
-        operations: [CREATE, UPDATE]
+        operations: [CREATE, UPDATE, DELETE]
         resources: [endpointslices]
   variables:
     # On a delete there is no `object`: the route is judged as it was.
     - name: routed
       expression: "request.operation == 'DELETE' ? oldObject : object"
+    # An application's own account, Role or RoleBinding, on an update by what it was too.
+    - name: ofApplication
+      expression: >-
+        [variables.routed, request.operation == 'UPDATE' ? oldObject : variables.routed].all(it,
+        it.metadata.name == 'app'
+        && it.metadata.namespace.startsWith('{{ .Values.namespacePrefix }}-app-'))
+        && {{ include "telo-agent.installed" (dict "root" . "var" "namespaceObject") }}
+    # A namespace of another install whose name begins alike is that install's to confine, by these same rules.
+    - name: byApplication
+      expression: request.userInfo.username.startsWith('system:serviceaccount:{{ $applications }}')
   matchConditions:
-    - name: from-the-agent
-      expression: request.userInfo.username == '{{ $account }}'
+    - name: from-the-agent-or-an-application
+      expression: >-
+        request.userInfo.username == '{{ $account }}'
+        || (request.userInfo.username.startsWith('system:serviceaccount:{{ $applications }}')
+          && request.userInfo.username.endsWith(':app'))
+        || (request.kind.kind == 'PersistentVolumeClaim' && request.operation == 'CREATE'
+          && request.namespace.startsWith('{{ $applications }}')
+          && request.userInfo.username in ['system:serviceaccount:kube-system:statefulset-controller',
+            'system:serviceaccount:kube-system:ephemeral-volume-controller', 'system:kube-controller-manager'])
     - name: own-deployment
-      expression: request.kind.kind != 'Deployment' || request.namespace == '{{ $namespace }}'
+      expression: "!(request.kind.kind in ['Deployment', 'Scale']) || request.namespace == '{{ $namespace }}'"
   validations:
+    - message: "an application's account gives no rights and writes no route, no endpoint, no status and not its namespace: those are the agent's"
+      expression: >-
+        !variables.byApplication || !(
+        request.kind.kind in ['Namespace', 'ServiceAccount', 'Role', 'RoleBinding', 'Ingress', 'Endpoints', 'EndpointSlice']
+        || request.kind.group == 'gateway.networking.k8s.io'
+        || (has(request.subResource) && request.subResource == 'status'))
+    - message: "an application's account changes and deletes nothing the agent made: what is labelled deploy.telo.run/machine"
+      expression: >-
+        !variables.byApplication
+        || [variables.routed, request.operation == 'UPDATE' ? oldObject : variables.routed].all(it,
+        !has(it.metadata.labels) || !('deploy.telo.run/machine' in it.metadata.labels))
+    - message: "a Service of an application's account leads to its own pods: no ExternalName, no loadBalancerIP, and no annotation added or changed, which a load balancer or a DNS controller of the cluster would follow"
+      expression: >-
+        !variables.byApplication || request.kind.kind != 'Service' || request.operation == 'DELETE' || (
+        (!has(object.spec.type) || object.spec.type != 'ExternalName')
+        && (!has(object.spec.loadBalancerIP) || object.spec.loadBalancerIP == '')
+        && (!has(object.metadata.annotations) || object.metadata.annotations.all(key,
+          (key == 'cloud.google.com/neg' && object.metadata.annotations[key] == '{"ingress":true}')
+          || request.operation == 'UPDATE' && has(oldObject.metadata.annotations) && key in oldObject.metadata.annotations
+          && oldObject.metadata.annotations[key] == object.metadata.annotations[key])))
+    - message: "a NetworkPolicy of an application's account opens no way out of its namespace"
+      expression: >-
+        !variables.byApplication || request.kind.kind != 'NetworkPolicy' || request.operation == 'DELETE'
+        || !has(object.spec.egress) || size(object.spec.egress) == 0
+    - message: "in the release namespace a NetworkPolicy the agent writes is named {{ $offering }}<16 lowercase hex>, owned by the Service {{ $release }}-relay alone, and admits to the agent's pod only namespaces {{ $applications }}… of this install, only at TCP ports {{ include "telo-agent.activatorPortRange" . }} and {{ include "telo-agent.claimantPortRange" . }}"
+      expression: >-
+        request.kind.kind != 'NetworkPolicy' || request.namespace != '{{ $namespace }}' || (
+        variables.routed.metadata.name.startsWith('{{ $offering }}')
+        && variables.routed.metadata.name.substring({{ len $offering }}).matches('^[0-9a-f]{16}$')
+        && (request.operation == 'DELETE' || (
+          has(object.metadata.ownerReferences) && size(object.metadata.ownerReferences) == 1
+          && object.metadata.ownerReferences[0].apiVersion == 'v1'
+          && object.metadata.ownerReferences[0].kind == 'Service'
+          && object.metadata.ownerReferences[0].name == '{{ $release }}-relay'
+          && (!has(object.spec.podSelector.matchExpressions) || size(object.spec.podSelector.matchExpressions) == 0)
+          && has(object.spec.podSelector.matchLabels) && size(object.spec.podSelector.matchLabels) == 2
+          && 'deploy.telo.run/role' in object.spec.podSelector.matchLabels
+          && object.spec.podSelector.matchLabels['deploy.telo.run/role'] == 'agent'
+          && 'deploy.telo.run/install' in object.spec.podSelector.matchLabels
+          && object.spec.podSelector.matchLabels['deploy.telo.run/install'] == '{{ $release }}'
+          && has(object.spec.policyTypes) && size(object.spec.policyTypes) == 1 && object.spec.policyTypes[0] == 'Ingress'
+          && (!has(object.spec.egress) || size(object.spec.egress) == 0)
+          && (has(object.spec.ingress) ? object.spec.ingress : []).all(rule,
+            has(rule.from) && size(rule.from) > 0 && has(rule.ports) && size(rule.ports) > 0
+            && rule.from.all(peer, !has(peer.ipBlock) && !has(peer.podSelector) && has(peer.namespaceSelector)
+              && (!has(peer.namespaceSelector.matchExpressions) || size(peer.namespaceSelector.matchExpressions) == 0)
+              && has(peer.namespaceSelector.matchLabels) && size(peer.namespaceSelector.matchLabels) == 2
+              && 'deploy.telo.run/install' in peer.namespaceSelector.matchLabels
+              && peer.namespaceSelector.matchLabels['deploy.telo.run/install'] == '{{ $release }}'
+              && 'kubernetes.io/metadata.name' in peer.namespaceSelector.matchLabels
+              && peer.namespaceSelector.matchLabels['kubernetes.io/metadata.name'].startsWith('{{ $applications }}'))
+            && rule.ports.all(port, has(port.protocol) && port.protocol == 'TCP' && !has(port.endPort)
+              && has(port.port) && type(port.port) == int
+              && {{ include "telo-agent.activatorPort" (dict "root" . "var" "port.port") }})))))
     - message: "a RoleBinding is named agent, in a namespace of this install, binds {{ $release }}-namespace and nothing else, to the agent's account alone"
       expression: >-
-        request.kind.kind != 'RoleBinding' || (
+        request.kind.kind != 'RoleBinding' || request.operation == 'DELETE' || object.metadata.name == 'app' || (
         object.metadata.name == 'agent'
         && {{ include "telo-agent.allowedNamespace" (dict "root" . "var" "object.metadata.namespace") }}
         && object.metadata.namespace != '{{ $namespace }}'
@@ -86,6 +195,22 @@ spec:
         && object.subjects[0].kind == 'ServiceAccount'
         && object.subjects[0].name == '{{ $release }}'
         && has(object.subjects[0].namespace) && object.subjects[0].namespace == '{{ $namespace }}')
+    # The RoleBinding `agent` is never the agent's to delete: what it does in the namespace stands on it.
+    - message: "an account, a Role and a RoleBinding but agent the agent writes or deletes is an application's: named app, in a namespace {{ .Values.namespacePrefix }}-app-… labelled deploy.telo.run/install: {{ $release }}"
+      expression: >-
+        !(request.kind.kind in ['ServiceAccount', 'Role', 'RoleBinding'])
+        || (request.kind.kind == 'RoleBinding' && request.operation != 'DELETE' && object.metadata.name == 'agent')
+        || variables.ofApplication
+    - message: "the RoleBinding app binds the Role app to the account app of its own namespace, and nothing else"
+      expression: >-
+        request.kind.kind != 'RoleBinding' || request.operation == 'DELETE' || object.metadata.name != 'app' || (
+        object.roleRef.apiGroup == 'rbac.authorization.k8s.io'
+        && object.roleRef.kind == 'Role'
+        && object.roleRef.name == 'app'
+        && has(object.subjects) && size(object.subjects) == 1
+        && object.subjects[0].kind == 'ServiceAccount'
+        && object.subjects[0].name == 'app'
+        && has(object.subjects[0].namespace) && object.subjects[0].namespace == object.metadata.namespace)
     # A namespace is this install's by its label, whatever it is named; an update also judges the namespace as it was,
     # so a relabel cannot take another's.
     - message: "a namespace the agent makes carries pod-security.kubernetes.io/enforce: restricted and deploy.telo.run/install: {{ $release }}, is named under the agent's prefix, and one it updates carried that install label before"
@@ -105,7 +230,7 @@ spec:
         && {{ include "telo-agent.installed" (dict "root" . "var" "oldObject") }})
     - message: "a claim binds no volume of its own naming and takes no data source of another namespace"
       expression: >-
-        request.kind.kind != 'PersistentVolumeClaim' || (
+        request.kind.kind != 'PersistentVolumeClaim' || request.operation == 'DELETE' || (
         (request.operation == 'CREATE'
           ? (!has(object.spec.volumeName) || object.spec.volumeName == '')
           : ((has(object.spec.volumeName) ? object.spec.volumeName : '') == (has(oldObject.spec.volumeName) ? oldObject.spec.volumeName : '')))
@@ -113,7 +238,8 @@ spec:
           || object.spec.dataSourceRef.namespace == object.metadata.namespace))
     - message: "a Service takes no external address"
       expression: >-
-        request.kind.kind != 'Service' || !has(object.spec.externalIPs) || size(object.spec.externalIPs) == 0
+        request.kind.kind != 'Service' || request.operation == 'DELETE'
+        || !has(object.spec.externalIPs) || size(object.spec.externalIPs) == 0
     - message: "an Ingress the agent writes carries the annotations deploy.telo.run/… and the two its routes name, and adds or changes no other"
       expression: >-
         request.kind.kind != 'Ingress' || request.operation == 'DELETE' || !has(object.metadata.annotations)
@@ -137,7 +263,7 @@ spec:
           )))
     - message: "an EndpointSlice the agent writes is labelled endpointslice.kubernetes.io/managed-by: telo-agent and leads at most to one pod of the release namespace: there it is {{ $release }}-relay-ipv4 or -ipv6, labelled kubernetes.io/service-name: {{ $release }}-relay and owned by that Service alone; in an application's namespace it is app-activator, labelled kubernetes.io/service-name: app; elsewhere there is none"
       expression: >-
-        request.kind.kind != 'EndpointSlice' || (
+        request.kind.kind != 'EndpointSlice' || request.operation == 'DELETE' || (
         has(object.metadata.labels)
         && 'kubernetes.io/service-name' in object.metadata.labels
         && 'endpointslice.kubernetes.io/managed-by' in object.metadata.labels
@@ -158,6 +284,8 @@ spec:
           && object.endpoints.all(endpoint, has(endpoint.targetRef)
             && endpoint.targetRef.kind == 'Pod' && has(endpoint.targetRef.namespace)
             && endpoint.targetRef.namespace == '{{ $namespace }}'))))
+    - message: "the agent does not scale its own Deployment"
+      expression: request.kind.kind != 'Scale'
     - message: "the agent changes nothing of its own Deployment but its container's image and the pod template's annotations deploy.telo.run/image and deploy.telo.run/release"
       expression: >-
         request.kind.kind != 'Deployment' || (

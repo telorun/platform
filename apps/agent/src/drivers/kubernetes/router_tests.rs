@@ -107,8 +107,8 @@ async fn session_and_share_hosts_reach_every_router_pod_through_one_wildcard_rou
             until("the network check passed", || matches!(driver.gate(), super::driver::Gate::Passed(_))).await;
             *context.session_base_domain.borrow_mut() = Some(BASE.into());
             driver.reconcile();
-            // The Service is applied last of them.
-            until("the router's objects made", || fake.object(&Resource::services(), Some(EDGE), "router").is_some()).await;
+            // The Deployment is applied last of them.
+            until("the router's objects made", || fake.object(&Resource::deployments(), Some(EDGE), "router").is_some()).await;
 
             // Only the router is wanted: the edge holds it and no proxy.
             assert!(fake.object(&Resource::deployments(), Some(EDGE), "proxy").is_none());

@@ -6,10 +6,10 @@
 
 mod support;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, ErrorKind, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-use std::process::Command;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpStream};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -18,7 +18,7 @@ use support::{as_network_admin, docker_tests, on_thread, AsNetworkAdmin};
 use telo_agent::machine::instances::{Closed, Forwarding};
 use telo_agent::machine::netfilter::{Attributes, Batch, Connection, DELETE_RULE, DELETE_TABLE};
 use telo_agent::machine::nf_table::{ForwardSwitch, NfTable, IP_FORWARD, TABLE};
-use telo_agent::machine::packet_filter::{Filtered, Filtering, PacketFilter, Service};
+use telo_agent::machine::packet_filter::{Claimed, Filtered, Filtering, PacketFilter, Service};
 
 const ADDRESS: Ipv4Addr = Ipv4Addr::new(10, 214, 0, 30);
 const ONE: &str = "10.214.0.2:9000";
@@ -38,7 +38,11 @@ fn closed() -> Closed {
 
 fn service(endpoints: &[&str]) -> Service {
     let endpoints = endpoints.iter().map(|endpoint| endpoint.parse().unwrap()).collect();
-    Service { address: ADDRESS, ports: BTreeMap::from([(8080, endpoints)]) }
+    unclaimed(ADDRESS, BTreeMap::from([(8080, endpoints)]))
+}
+
+fn unclaimed(address: Ipv4Addr, ports: BTreeMap<u16, Vec<SocketAddrV4>>) -> Service {
+    Service { address, ports, claimed: BTreeMap::new(), claimants: BTreeSet::new() }
 }
 
 /// A connection, and who is at its other end.
@@ -70,7 +74,11 @@ fn reaches(from: &str, to: &str) -> bool {
 
 /// Answers as an instance does, on the machine's loopback.
 fn answer_as_the_activator() {
-    let listener = std::net::TcpListener::bind(ACTIVATOR).unwrap();
+    answer_at(ACTIVATOR);
+}
+
+fn answer_at(address: &str) {
+    let listener = std::net::TcpListener::bind(address).unwrap();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let mut stream = BufReader::new(stream.unwrap());
@@ -238,6 +246,155 @@ fn within() {
     });
 }
 
+/// Where the agent's activator listens for claimants: the machine's own address in the offering's range.
+const GATE: &str = "10.214.0.1:20000";
+/// Another application, and its range.
+const CLAIMANT: &str = "app-other";
+const RANGE: &str = "10.214.0.32/27";
+
+/// A connection opened, or a socket that sends, in another network than the machine's.
+struct Talk {
+    child: Child,
+    said: ChildStdin,
+    heard: BufReader<ChildStdout>,
+}
+
+impl Talk {
+    /// To a port of the offering's address; how it failed otherwise, and that was at once where it was refused.
+    fn open(from: &str, kind: &str, port: u16) -> Result<Self, String> {
+        let script = "import socket, sys\n\
+            s = socket.socket(socket.AF_INET, getattr(socket, sys.argv[3])); s.settimeout(1.5)\n\
+            try:\n    s.connect((sys.argv[1], int(sys.argv[2])))\n\
+            except Exception as error:\n    print(type(error).__name__, flush=True); sys.exit()\n\
+            print('open', flush=True)\n\
+            for line in sys.stdin:\n\
+            \x20   try:\n        s.sendall(line.encode()); print(s.recv(100).decode().strip(), flush=True)\n\
+            \x20   except Exception as error:\n        print(type(error).__name__, flush=True)";
+        let mut command = Command::new("ip");
+        command.args(["netns", "exec", from, "python3", "-c", script, &ADDRESS.to_string(), &port.to_string(), kind]);
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let (said, heard) = (child.stdin.take().unwrap(), BufReader::new(child.stdout.take().unwrap()));
+        let mut talk = Self { child, said, heard };
+        match talk.hears().as_str() {
+            "open" => Ok(talk),
+            failed => Err(failed.to_owned()),
+        }
+    }
+
+    fn hears(&mut self) -> String {
+        let mut line = String::new();
+        self.heard.read_line(&mut line).unwrap();
+        line.trim().to_owned()
+    }
+
+    fn says(&mut self) -> String {
+        self.said.write_all(b"who\n").unwrap();
+        self.hears()
+    }
+}
+
+impl Drop for Talk {
+    fn drop(&mut self) {
+        // It may have ended by itself.
+        drop(self.child.kill());
+        self.child.wait().unwrap();
+    }
+}
+
+/// An offering's service: its claimants reach a TCP port and a UDP one, and `leads` is where the first does.
+fn offering(leads: &[&str]) -> Service {
+    let to = |endpoints: &[&str]| endpoints.iter().map(|endpoint| endpoint.parse().unwrap()).collect::<Vec<_>>();
+    Service {
+        claimed: BTreeMap::from([
+            (8080, Claimed { udp: false, to: to(leads), activator: Some(GATE.parse().unwrap()) }),
+            (8053, Claimed { udp: true, to: to(&[ONE]), activator: None }),
+        ]),
+        ..service(&[ONE])
+    }
+}
+
+/// Run by the other test, in the namespace it makes.
+#[test]
+#[ignore = "is run by the other test, in a namespace of its own"]
+fn within_claimed() {
+    on_thread(|| async {
+        answer_at(GATE);
+        let table = || {
+            let switch = ForwardSwitch { setting: IP_FORWARD.into(), record: "/run/ip-forward".into() };
+            Rc::new(NfTable::named(TABLE).switching(switch))
+        };
+        let forwarding =
+            Forwarding { networks: "app-".to_owned(), interfaces: ["app-br", CLAIMANT].map(str::to_owned).to_vec() };
+        let closed = Closed { forwarding: Some(forwarding), ..closed() };
+        let claimants = |ranges: &[&str]| {
+            BTreeMap::from([("env".to_owned(), ranges.iter().map(|range| range.parse().unwrap()).collect())])
+        };
+        let of = ["env".to_owned()];
+        let (tcp, udp) = ("SOCK_STREAM", "SOCK_DGRAM");
+        let filtering = Filtering::new(table() as Rc<dyn PacketFilter>);
+        filtering.resume("env", offering(&[ONE]));
+        filtering.close(closed.clone()).await.unwrap();
+
+        // Kept apart until it claims, and still where another does.
+        assert!(Talk::open(CLAIMANT, tcp, 8080).is_err());
+        filtering.admit(claimants(&["10.214.0.64/27"])).await.unwrap();
+        assert!(Talk::open(CLAIMANT, tcp, 8080).is_err());
+        until_quiet(&filtering, "its start").await;
+
+        // As itself, at what is claimed alone; and nobody else.
+        filtering.admit(claimants(&[RANGE, "10.214.0.64/27"])).await.unwrap();
+        let mut open = Talk::open(CLAIMANT, tcp, 8080).unwrap();
+        assert_eq!(open.says(), "one 10.214.0.34");
+        assert_eq!(Talk::open(CLAIMANT, udp, 8053).unwrap().says(), "one-udp 10.214.0.34");
+        for (kind, port) in [(tcp, 8053), (tcp, 9000)] {
+            assert!(Talk::open(CLAIMANT, kind, port).is_err(), "{kind} {port}");
+        }
+        assert_ne!(Talk::open(CLAIMANT, udp, 8080).unwrap().says(), "one-udp 10.214.0.34");
+        assert!(!reaches(CLAIMANT, ONE), "its instances are reached at that address alone");
+        for from in ["one", "lan"] {
+            assert!(Talk::open(from, tcp, 8080).is_err(), "{from}");
+        }
+        // It is used while one of theirs is open, and what comes by is counted.
+        assert_eq!(filtering.used(&of).await.unwrap().len(), 1);
+
+        // An agent that comes again finds all of it, and cuts nothing.
+        let (again, held) = (table(), {
+            let service = Service { claimants: claimants(&[RANGE, "10.214.0.64/27"])["env"].clone(), ..offering(&[ONE]) };
+            Filtered { closed: closed.clone(), services: BTreeMap::from([("env".to_owned(), service)]) }
+        });
+        assert!(again.holds(&held).await.unwrap());
+        let filtering = Filtering::new(again as Rc<dyn PacketFilter>);
+        filtering.resume("env", offering(&[ONE]));
+        filtering.admit(claimants(&[RANGE, "10.214.0.64/27"])).await.unwrap();
+        filtering.close(closed.clone()).await.unwrap();
+        assert_eq!(open.says(), "one 10.214.0.34");
+
+        // Asleep, they are led to the activator, which nobody reaches where it listens for them.
+        filtering.lead("env", Some(offering(&[GATE]))).await.unwrap();
+        let mut held = Talk::open(CLAIMANT, tcp, 8080).unwrap();
+        assert_eq!((held.says(), open.says()), ("activator".into(), "one 10.214.0.34".into()));
+        for from in ["one", CLAIMANT, "lan"] {
+            assert!(!reaches(from, GATE), "{from}");
+        }
+        assert!(TcpStream::connect(GATE).is_err());
+        // One that is awake again leaves the activator listening, as closed as before.
+        filtering.lead("env", Some(offering(&[TWO]))).await.unwrap();
+        assert_eq!(Talk::open(CLAIMANT, tcp, 8080).unwrap().says(), "two 10.214.0.34");
+        assert_eq!(held.says(), "activator");
+        assert!(!reaches(CLAIMANT, GATE) && !reaches("one", GATE));
+
+        // Led nowhere it refuses, at once.
+        filtering.lead("env", Some(offering(&[]))).await.unwrap();
+        assert_eq!(Talk::open(CLAIMANT, tcp, 8080).err().unwrap(), "ConnectionRefusedError");
+
+        // Who claims no more opens none; what is open ends by itself.
+        filtering.lead("env", Some(offering(&[ONE]))).await.unwrap();
+        filtering.admit(BTreeMap::new()).await.unwrap();
+        assert!(Talk::open(CLAIMANT, tcp, 8080).is_err());
+        assert_eq!(open.says(), "one 10.214.0.34");
+    });
+}
+
 /// Instances on one bridge, as an application's are; every machine here passes packets on.
 const SCRIPT: &str = r#"
 set -e
@@ -266,6 +423,12 @@ for name in one two; do
 import socket, sys, threading
 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 s.bind(("0.0.0.0", 9000)); s.listen(64)
+u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.bind(("0.0.0.0", 9000))
+def datagrams():
+    while True:
+        _, peer = u.recvfrom(100)
+        u.sendto(f"{sys.argv[1]}-udp {peer[0]}\n".encode(), peer)
+threading.Thread(target=datagrams, daemon=True).start()
 def serve(c, peer):
     for _ in c.makefile("r"):
         c.sendall(f"{sys.argv[1]} {peer[0]}\n".encode())
@@ -286,10 +449,14 @@ done
 
 /// Runs one of the tests above among them.
 fn run_within(test: &str) {
+    run_among(SCRIPT, test);
+}
+
+fn run_among(script: &str, test: &str) {
     if !docker_tests() {
         return;
     }
-    let output = in_namespaces(SCRIPT)
+    let output = in_namespaces(script)
         .env("TEST", std::env::current_exe().unwrap())
         .env("WITHIN", test)
         .output()
@@ -305,6 +472,13 @@ fn an_address_leads_where_it_is_told_for_new_connections_of_the_machine_alone() 
 #[test]
 fn at_zero_an_address_leads_to_the_activator_which_nothing_else_reaches_and_what_connects_is_counted() {
     run_within("within_asleep");
+}
+
+#[test]
+fn the_claimants_of_an_offering_reach_its_address_and_nobody_else_does() {
+    // Applications' networks are told by what their names begin with.
+    let script = SCRIPT.replace("br0", "app-br").replace("other:10", "app-other:10");
+    run_among(&script, "within_claimed");
 }
 
 /// Whether a program of the machine's, run as `uid`, reaches an application's address.
@@ -369,7 +543,7 @@ fn a_thousand_environments_make_a_switch_no_slower() {
                 let address = Ipv4Addr::from(pool + at * 32 + 30);
                 let endpoint = Ipv4Addr::from(pool + at * 32 + 2);
                 let ports = BTreeMap::from([(8080, vec![format!("{endpoint}:8080").parse().unwrap()])]);
-                filtered.services.insert(format!("env_{at}"), Service { address, ports });
+                filtered.services.insert(format!("env_{at}"), unclaimed(address, ports));
             }
             table.put(&filtered).await.unwrap();
             let (one, two) = (service(&[ONE]), service(&[TWO]));

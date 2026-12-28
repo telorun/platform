@@ -10,10 +10,12 @@ use serde::{Deserialize, Serialize};
 use telo_agent_protocol::{
     ApplicationPort, Deployment, InstanceExit, ObservedDeployment, PresentEnvironment, Runtime, VolumeAccess,
 };
+use telorun_provisioner_protocol::Address;
 
+use super::claim_relay::RelayPin;
 use super::edge::{EdgeRoute, Upstreams};
 use super::health::Asked;
-use super::packet_filter::Service;
+use super::packet_filter::{Claimed, Service};
 use super::ports::LOOPBACK;
 use super::subnets::Subnet;
 use crate::bounds::{HEALTH_PORT, ROUTE_HOLD};
@@ -50,6 +52,37 @@ pub fn desktop(report: &serde_json::Map<String, serde_json::Value>) -> Option<De
     let need = needs.iter().find(desktop)?;
     let port = need.pointer("/parameters/port").and_then(|port| port.as_str()).map(str::to_owned);
     Some(Desktop { port })
+}
+
+/// What the port a provisioner is called on speaks, as a manifest's `ports:` name it.
+pub const PROVISIONER_PROTOCOL: &str = "telo.run/provisioner+http";
+
+/// What a version's contract says of the ports a network may reach.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NetworkPorts {
+    /// Those a provisioner is called on, by the agent alone: never routed, and given no address.
+    pub provisioners: BTreeSet<String>,
+    /// The others, which claimants of an offering reach.
+    pub tcp: BTreeSet<String>,
+    pub udp: BTreeSet<String>,
+}
+
+/// Reads them off a contract's `inputs`.
+pub fn network_ports(inputs: &serde_json::Map<String, serde_json::Value>) -> NetworkPorts {
+    let mut ports = NetworkPorts::default();
+    for port in inputs.get("ports").and_then(serde_json::Value::as_array).into_iter().flatten() {
+        let says = |member: &str| port.get(member).and_then(serde_json::Value::as_str);
+        let Some(name) = says("name") else { continue };
+        let of = match (says("protocol"), says("exposure"), says("transport")) {
+            (Some(PROVISIONER_PROTOCOL), ..) => &mut ports.provisioners,
+            (_, Some("network"), Some("udp")) => &mut ports.udp,
+            (_, Some("network"), _) => &mut ports.tcp,
+            _ => continue,
+        };
+        of.insert(name.to_owned());
+    }
+    ports
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -112,6 +145,10 @@ pub struct Run {
     /// (by [`ports_key`]), for as long as an instance of that version has that slot: given by the machine's one
     /// allocator, and given up for others when another program holds one.
     pub ports: BTreeMap<String, InstancePorts>,
+    /// Of an environment that writes alone on such a machine, the ports its last instance to end had: the next one
+    /// takes the same, by name, whichever version it is of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lasting_ports: Option<InstancePorts>,
     /// The deployment of a desktop app whose instance ended by itself with status 0 (its user closed it): nothing
     /// of it is started again, and it is reported `finished`, until another deployment is wanted.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -120,6 +157,10 @@ pub struct Run {
     /// known once its closure is had, before any instance of it is made.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub desktops: BTreeMap<String, Desktop>,
+    /// Of each version, the ports its contract lets a network reach, by deployment id: known once its closure is
+    /// had, before any instance of it is made.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub network_ports: BTreeMap<String, NetworkPorts>,
     /// That it is asleep: written once its last instance stopped for want of connections, cleared once one is
     /// ready, or a deployment is healthy.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -130,6 +171,14 @@ pub struct Run {
     /// Where the activator listens for each wakeable port, on loopback, for the life of the port's name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub activator_ports: BTreeMap<String, u16>,
+    /// The relay claimants of its offering reach it by, where the driver has one: from before that is there until it
+    /// is gone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claim_relay: Option<RelayPin>,
+    /// The slots of its range that are relays' and no instance's, by the offering's environment each relay is of: its
+    /// own, and those of what it claims from. Given up once that relay left its network.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub relay_slots: BTreeMap<String, u8>,
 }
 
 /// The loopback ports of one version's instance in one slot.
@@ -145,6 +194,15 @@ pub struct InstancePorts {
 pub fn ports_key(deployment_id: &str, slot: u8) -> String {
     format!("{deployment_id}/{slot}")
 }
+
+/// Who holds, among an environment's, the loopback ports of a version that writes alone: not one version's slot,
+/// since they outlast it.
+pub const LASTING_PORTS: &str = "lasting";
+
+/// Why a route to the port a desktop app's windows show is not answered.
+pub const WINDOW_PORT_UNROUTED: &str = "The port a desktop app's windows show is its own, and is never routed.";
+/// Why a route to a provisioner's port is not.
+pub const PROVISIONER_PORT_UNROUTED: &str = "The port a provisioner is called on is the agent's alone, and is never routed.";
 
 /// Where a route leads: to the service address, or, where the machine has none, to the instances themselves, of
 /// which `up` says whether one runs and answers for its health.
@@ -224,9 +282,109 @@ impl Run {
             Some(desktop) => drop(self.desktops.insert(deployment_id.to_owned(), desktop)),
             None => drop(self.desktops.remove(deployment_id)),
         }
-        let there: BTreeSet<String> =
-            self.wanted().chain(&self.leaving).map(|version| version.deployment.id.clone()).collect();
+        let there = self.versions();
         self.desktops.retain(|id, _| there.contains(id));
+    }
+
+    /// Notes the ports a version's contract lets a network reach, and forgets those of versions there are no more.
+    pub fn note_network_ports(&mut self, deployment_id: &str, ports: NetworkPorts) {
+        self.network_ports.insert(deployment_id.to_owned(), ports);
+        let there = self.versions();
+        self.network_ports.retain(|id, _| there.contains(id));
+    }
+
+    /// The deployments of the versions something may run of.
+    fn versions(&self) -> BTreeSet<String> {
+        self.wanted().chain(&self.leaving).map(|version| version.deployment.id.clone()).collect()
+    }
+
+    /// What a wanted version of which nothing is noted yet is made of.
+    pub fn unnoted(&self) -> Option<&Deployment> {
+        let serving = self.serving.as_ref().map(|version| &version.deployment);
+        serving.filter(|deployment| !self.network_ports.contains_key(&deployment.id))
+    }
+
+    /// Whether a provisioner is called at `port` in a version that serves or is made to.
+    pub fn provisioner_port(&self, port: &str) -> bool {
+        let noted = self.wanted().filter_map(|version| self.network_ports.get(&version.deployment.id));
+        noted.into_iter().any(|ports| ports.provisioners.contains(port))
+    }
+
+    /// Whether claimants could reach something of a version that serves or is made to: a TCP port open to the network
+    /// that no provisioner is called on, or one whose ports are not noted yet.
+    pub fn may_be_claimed(&self) -> bool {
+        let may = |version: &Version| {
+            self.network_ports.get(&version.deployment.id).is_none_or(|ports| !ports.tcp.is_empty())
+        };
+        self.wanted().any(may)
+    }
+
+    /// Whether claimants of the environment's offering reach `port`, and by which transport.
+    fn claimed(&self, environment: &PresentEnvironment, port: &str) -> Option<bool> {
+        environment.need_offering_id.as_ref()?;
+        if self.provisioner_port(port) {
+            return None;
+        }
+        let noted = || self.wanted().filter_map(|version| self.network_ports.get(&version.deployment.id));
+        if noted().any(|ports| ports.tcp.contains(port)) {
+            return Some(false);
+        }
+        noted().any(|ports| ports.udp.contains(port)).then_some(true)
+    }
+
+    /// Whether `port` has an address for claimants alone: no request waits for it at the edge.
+    fn claimed_alone(&self, environment: &PresentEnvironment, port: &str) -> bool {
+        environment.need_offering_id.is_some() && environment.routes.iter().all(|route| route.port != port)
+    }
+
+    /// The names of the ports of the version that serves which claimants reach; `None` before one serves.
+    pub fn claimable(&self) -> Option<impl Iterator<Item = &String>> {
+        let ports = self.network_ports.get(&self.serving.as_ref()?.deployment.id)?;
+        Some(ports.tcp.iter().chain(&ports.udp))
+    }
+
+    /// The addresses of those at the environment's service address; `None` while one has none.
+    pub fn service_addresses(&self) -> Option<BTreeMap<String, Address>> {
+        let host = self.subnet?.service().to_string();
+        self.claimable()?.map(|name| self.address_at(&host, name)).collect()
+    }
+
+    /// The addresses at `host` of the ports a relay forwards, which are the TCP ones alone.
+    pub fn relayed_addresses(&self, host: &str) -> Option<BTreeMap<String, Address>> {
+        let ports = self.network_ports.get(&self.serving.as_ref()?.deployment.id)?;
+        ports.tcp.iter().map(|name| self.address_at(host, name)).collect()
+    }
+
+    fn address_at(&self, host: &str, name: &str) -> Option<(String, Address)> {
+        Some((name.to_owned(), Address { host: host.to_owned(), port: *self.service_ports.get(name)? }))
+    }
+
+    /// The same on a machine whose workloads share its loopback: at the port of an instance of what serves, or what
+    /// the last one of an environment that writes alone had, which the next takes.
+    pub fn loopback_addresses(&self) -> Option<BTreeMap<String, Address>> {
+        let serving = self.serving.as_ref()?;
+        let of_it = self.instances.iter().filter(|instance| instance.deployment_id == serving.deployment.id);
+        let slots = of_it.map(|instance| &instance.slot).collect::<BTreeSet<_>>();
+        let of_instance = slots.into_iter().find_map(|slot| self.ports.get(&ports_key(&serving.deployment.id, *slot)));
+        let ports = of_instance.or(self.lasting_ports.as_ref());
+        let at = |name: &String| {
+            Some((name.clone(), Address { host: LOOPBACK.to_string(), port: *ports?.ports.get(name)? }))
+        };
+        self.claimable()?.map(at).collect()
+    }
+
+    /// Where an instance that takes requests is called for what the version that serves provides, `up` saying whether
+    /// one runs and answers for its health: `Ok(None)` while none is, and why it is never called otherwise.
+    pub fn provisioner(&self, up: impl Fn(&str) -> bool) -> Result<Option<SocketAddrV4>, String> {
+        let Some(serving) = &self.serving else { return Ok(None) };
+        let ports = self.network_ports.get(&serving.deployment.id);
+        let mut provisioners = ports.into_iter().flat_map(|ports| &ports.provisioners);
+        let (Some(port), None) = (provisioners.next(), provisioners.next()) else {
+            return Err(format!("The version that serves declares no single {PROVISIONER_PROTOCOL} port."));
+        };
+        let of_it = self.instances.iter().filter(|instance| instance.deployment_id == serving.deployment.id);
+        let mut ready = of_it.filter(|instance| self.listens(instance) && up(&instance.id));
+        Ok(ready.find_map(|instance| self.endpoint(serving, instance.slot, port)))
     }
 
     /// Whether a version is a desktop app.
@@ -281,9 +439,30 @@ impl Run {
         self.instances.iter_mut().find(|instance| instance.id == id)
     }
 
-    /// A slot no instance has, of `slots`.
+    /// A slot nobody has, of `slots`.
     pub fn free_slot(&self, slots: Option<u8>) -> Option<u8> {
-        (0..slots?).find(|slot| self.instances.iter().all(|instance| instance.slot != *slot))
+        (0..slots?).find(|slot| self.is_free(*slot))
+    }
+
+    fn is_free(&self, slot: u8) -> bool {
+        self.instances.iter().all(|instance| instance.slot != slot) && !self.relay_slots.values().any(|of| *of == slot)
+    }
+
+    /// Reserves a slot of `slots` for the relay of an offering's environment, where it has none: the last that is
+    /// free, never the one a version that writes alone has for life. Whether it was reserved now; `None` where there
+    /// is none left.
+    pub fn reserve_relay_slot(&mut self, offering_environment_id: &str, slots: u8) -> Option<bool> {
+        if self.relay_slots.contains_key(offering_environment_id) {
+            return Some(false);
+        }
+        let slot = (1..slots).rev().find(|slot| self.is_free(*slot))?;
+        self.relay_slots.insert(offering_environment_id.to_owned(), slot);
+        Some(true)
+    }
+
+    /// Where the relay of an offering's environment is in its range.
+    pub fn relay_address(&self, offering_environment_id: &str) -> Option<Ipv4Addr> {
+        self.subnet?.slot(*self.relay_slots.get(offering_environment_id)?)
     }
 
     /// Where an instance of `version` in `slot` takes `port`: its address in the range, or its own loopback port.
@@ -312,13 +491,33 @@ impl Run {
         }
     }
 
-    /// Gives up the loopback ports of slots no instance of their version has any more; those given up, by holder.
+    /// Who holds what [`Run::ports`] keeps under `key`, among the environment's.
+    pub fn port_holder<'a>(&self, key: &'a str) -> &'a str {
+        let version = key.split_once('/').and_then(|(deployment_id, _)| self.version(deployment_id));
+        match version.is_some_and(|version| alone(&version.deployment)) {
+            true => LASTING_PORTS,
+            false => key,
+        }
+    }
+
+    /// Forgets the ports kept from one version to the next once no version there is writes alone; whether it did.
+    pub fn forget_lasting_ports(&mut self) -> bool {
+        let mut versions = [&self.serving, &self.rolling].into_iter().flatten().chain(&self.leaving);
+        !versions.any(|version| alone(&version.deployment)) && self.lasting_ports.take().is_some()
+    }
+
+    /// Gives up the loopback ports of slots no instance of their version has any more; those given up, by their
+    /// keys. What a version that writes alone had is kept for the next instance.
     pub fn prune_ports(&mut self) -> Vec<String> {
         let held: BTreeSet<String> =
             self.instances.iter().map(|instance| ports_key(&instance.deployment_id, instance.slot)).collect();
         let gone: Vec<String> = self.ports.keys().filter(|key| !held.contains(*key)).cloned().collect();
         for key in &gone {
-            self.ports.remove(key);
+            let lasting = self.port_holder(key) == LASTING_PORTS;
+            let had = self.ports.remove(key);
+            if lasting && had.is_some() {
+                self.lasting_ports = had;
+            }
         }
         gone
     }
@@ -358,7 +557,7 @@ impl Run {
     /// when it became healthy. `None` while a port leads to none.
     pub fn reached(&self, since: i64, led_since: impl Fn(u16, SocketAddrV4) -> Option<i64>) -> Option<i64> {
         let served = |name: &str| {
-            !self.window_port(name) && self.answering().any(|version| port_of(&version.deployment, name).is_some())
+            self.unrouted(name).is_none() && self.answering().any(|version| port_of(&version.deployment, name).is_some())
         };
         let mut reached = None;
         for (name, port) in self.service_ports.iter().filter(|(name, _)| served(name)) {
@@ -410,7 +609,8 @@ impl Run {
         reached: Option<i64>,
         window: Duration,
     ) -> Option<i64> {
-        if environment.suspended || self.finished.is_some() || self.serving.is_none() || self.service_ports.is_empty() {
+        let routed = self.service_ports.keys().any(|port| !self.claimed_alone(environment, port));
+        if environment.suspended || self.finished.is_some() || self.serving.is_none() || !routed {
             return None;
         }
         let since = self.unanswered_since?;
@@ -459,17 +659,23 @@ impl Run {
         }
     }
 
-    /// Gives each routed port that has none the one it is asked at; whether there was any.
+    /// Gives each routed port that has none the one it is asked at, and in an environment that holds an offering
+    /// each one its claimants reach; whether there was any.
     pub fn name_ports(&mut self, environment: &PresentEnvironment) -> bool {
+        let noted = self.wanted().filter_map(|version| self.network_ports.get(&version.deployment.id));
+        let claimed = noted.flat_map(|ports| ports.tcp.iter().chain(&ports.udp));
+        // Where there is no service address they are reached at the instances' own.
+        let claimed = claimed.filter(|_| environment.need_offering_id.is_some() && self.subnet.is_some());
+        let names: Vec<String> = environment.routes.iter().map(|route| &route.port).chain(claimed).cloned().collect();
         let mut named = false;
-        for route in &environment.routes {
-            if self.service_ports.contains_key(&route.port) || self.window_port(&route.port) {
+        for name in names {
+            if self.service_ports.contains_key(&name) || self.window_port(&name) || self.provisioner_port(&name) {
                 continue;
             }
-            let Some(port) = self.wanted().find_map(|of| port_of(&of.deployment, &route.port)) else { continue };
+            let Some(port) = self.wanted().find_map(|of| port_of(&of.deployment, &name)) else { continue };
             let free = |port: &u16| !self.service_ports.values().any(|taken| taken == port);
             let Some(port) = (port..=u16::MAX).chain(1..port).find(free) else { continue };
-            self.service_ports.insert(route.port.clone(), port);
+            self.service_ports.insert(name, port);
             named = true;
         }
         named
@@ -478,21 +684,28 @@ impl Run {
     /// The environment's one address, and where each port of it leads: `None` before anything is asked there.
     /// `up` is whether an instance runs and answers for its health.
     pub fn service(&self, environment: &PresentEnvironment, up: impl Fn(&str) -> bool) -> Option<Service> {
-        self.service_to(|name| if environment.suspended { Vec::new() } else { self.endpoints(name, &up) })
+        self.service_to(environment, false, |name| {
+            if environment.suspended { Vec::new() } else { self.endpoints(name, &up) }
+        })
     }
 
     /// The same address while the activator holds its connections: each port leads to where that listens for it
-    /// on the machine's loopback, by name, and one it does not hold leads nowhere.
-    pub fn service_held(&self, activator: &BTreeMap<String, SocketAddr>) -> Option<Service> {
-        self.service_to(|name| match activator.get(name) {
+    /// on the machine's loopback, by name, and one it does not hold leads nowhere. For claimants it listens at the
+    /// machine's own address in the environment's range, at the same port.
+    pub fn service_held(
+        &self,
+        environment: &PresentEnvironment,
+        activator: &BTreeMap<String, SocketAddr>,
+    ) -> Option<Service> {
+        self.service_to(environment, true, |name| match activator.get(name) {
             Some(SocketAddr::V4(at)) => vec![*at],
             _ => Vec::new(),
         })
     }
 
     /// The same address where these instances take its connections, healthy for long enough or not.
-    pub fn service_by(&self, instances: &BTreeSet<String>) -> Option<Service> {
-        self.service_to(|name| {
+    pub fn service_by(&self, environment: &PresentEnvironment, instances: &BTreeSet<String>) -> Option<Service> {
+        self.service_to(environment, false, |name| {
             let taking = self.instances.iter().filter(|instance| instances.contains(&instance.id));
             let at = taking.filter_map(|instance| self.endpoint(self.version(&instance.deployment_id)?, instance.slot, name));
             let mut at: Vec<_> = at.collect();
@@ -501,10 +714,51 @@ impl Run {
         })
     }
 
-    fn service_to(&self, to: impl Fn(&str) -> Vec<SocketAddrV4>) -> Option<Service> {
+    fn service_to(
+        &self,
+        environment: &PresentEnvironment,
+        held: bool,
+        to: impl Fn(&str) -> Vec<SocketAddrV4>,
+    ) -> Option<Service> {
         let subnet = self.subnet.filter(|_| !self.service_ports.is_empty())?;
-        let ports = self.service_ports.iter().map(|(name, port)| (*port, to(name)));
-        Some(Service { address: subnet.service(), ports: ports.collect() })
+        let (mut ports, mut claimed) = (BTreeMap::new(), BTreeMap::new());
+        for (name, port) in &self.service_ports {
+            // What became a provisioner's is the agent's alone, which calls it at the instances.
+            let leads = if self.provisioner_port(name) { Vec::new() } else { to(name) };
+            if let Some(udp) = self.claimed(environment, name) {
+                let activator = self.activator_for_claimants(name).filter(|_| !udp);
+                let to = match held {
+                    true => activator.filter(|_| !leads.is_empty()).into_iter().collect(),
+                    false => leads.clone(),
+                };
+                claimed.insert(*port, Claimed { udp, to, activator });
+            }
+            ports.insert(*port, leads);
+        }
+        Some(Service { address: subnet.service(), ports, claimed, claimants: BTreeSet::new() })
+    }
+
+    /// Where the activator listens for claimants at a port, once it has one: at the machine's own address in the
+    /// environment's range, by the number it has on loopback.
+    fn activator_for_claimants(&self, port: &str) -> Option<SocketAddrV4> {
+        Some(SocketAddrV4::new(self.subnet?.gateway(), *self.activator_ports.get(port)?))
+    }
+
+    /// Where it does at each of `ports` that claimants reach by TCP, by name.
+    pub fn held_for_claimants<'a>(
+        &self,
+        environment: &PresentEnvironment,
+        ports: impl Iterator<Item = &'a String>,
+    ) -> BTreeMap<String, SocketAddr> {
+        let claimed = ports.filter(|name| self.claimed(environment, name) == Some(false));
+        let at = claimed.filter_map(|name| Some((name.clone(), SocketAddr::V4(self.activator_for_claimants(name)?))));
+        at.collect()
+    }
+
+    /// The same, by the port of the service address that leads there.
+    pub fn gate(&self, environment: &PresentEnvironment, port: u16) -> Option<SocketAddrV4> {
+        let (name, _) = self.service_ports.iter().find(|(_, of)| **of == port)?;
+        self.claimed(environment, name).filter(|udp| !udp).and_then(|_| self.activator_for_claimants(name))
     }
 
     /// Where a service leads, by the names of its ports: where the activator carries what it held.
@@ -577,9 +831,17 @@ impl Run {
         self.wanted().any(|version| self.shows(version, port))
     }
 
-    /// Its routes but those to a desktop app's window port.
+    /// Why nothing routes `port`; `None` for one that is.
+    pub fn unrouted(&self, port: &str) -> Option<&'static str> {
+        if self.window_port(port) {
+            return Some(WINDOW_PORT_UNROUTED);
+        }
+        self.provisioner_port(port).then_some(PROVISIONER_PORT_UNROUTED)
+    }
+
+    /// Its routes but those to a port nothing routes ([`Self::unrouted`]).
     pub fn routes(&self, environment: &PresentEnvironment, leads: Leads<'_>) -> Vec<EdgeRoute> {
-        let routed = environment.routes.iter().filter(|route| !self.window_port(&route.port));
+        let routed = environment.routes.iter().filter(|route| self.unrouted(&route.port).is_none());
         let routes = routed.map(|route| EdgeRoute {
             environment_id: environment.environment_id.clone(),
             need: route.need.clone(),
@@ -648,6 +910,7 @@ mod tests {
             main_port: Some("http".into()),
             environment: Vec::new(),
             inputs: None,
+            need_claim_ids: None,
             host_values: HostValues { public_url_template: None, public_url_secondary_template: None },
             mounts: match alone {
                 true => vec![VolumeMount {
@@ -676,6 +939,8 @@ mod tests {
             retained: Vec::new(),
             replicas: 1,
             suspended,
+            project_id: None,
+            need_offering_id: None,
             scale_to_zero: None,
             routes: Vec::new(),
             hold_seconds: 45,
@@ -761,6 +1026,90 @@ mod tests {
         assert_eq!(run.service_ports.keys().collect::<Vec<_>>(), ["http"]);
         let routes = run.routes(&present, Leads::Instances(&|_| true));
         assert_eq!(routes.iter().map(|route| route.port.as_str()).collect::<Vec<_>>(), ["http"]);
+    }
+
+    /// A version of a provisioner called on `api`, whose claimants reach `http`, `feed` by UDP, and not `debug`.
+    fn providing(alone: bool) -> Run {
+        let port = |name: &str, transport: &str, exposure: &str, protocol: Option<&str>| {
+            serde_json::json!({ "name": name, "transport": transport, "exposure": exposure, "protocol": protocol })
+        };
+        let inputs = serde_json::json!({ "ports": [
+            port("http", "tcp", "network", Some("http")),
+            port("feed", "udp", "network", None),
+            port("api", "tcp", "network", Some(PROVISIONER_PROTOCOL)),
+            port("debug", "tcp", "local", None),
+        ] });
+        let mut run = Run { service_ports: BTreeMap::new(), ..serving(alone) };
+        let Some(version) = &mut run.serving else { unreachable!() };
+        for (name, port) in [("feed", 8080), ("api", 8081), ("debug", 8082)] {
+            version.deployment.ports.push(ApplicationPort { name: name.into(), port, protocol: PortProtocol::Tcp });
+        }
+        let id = version.deployment.id.clone();
+        run.note_network_ports(&id, network_ports(inputs.as_object().unwrap()));
+        run
+    }
+
+    #[test]
+    fn an_offering_s_ports_have_addresses_but_for_its_provisioner_s_and_hold_no_load_of_the_edge() {
+        let mut run = providing(false);
+        assert!(!run.name_ports(&environment(false)), "of one that holds no offering none has");
+        let present = PresentEnvironment { need_offering_id: Some("off_aaaaaaaaaa".into()), ..environment(false) };
+        assert!(run.name_ports(&present));
+        // Two at one number are told apart by another.
+        assert_eq!(run.service_ports.keys().collect::<Vec<_>>(), ["feed", "http"]);
+        let service = run.service(&present, |_| true).unwrap();
+        let claimed: Vec<_> = service.claimed.values().map(|claimed| (claimed.udp, claimed.to[0].to_string())).collect();
+        assert_eq!(service.claimed.keys().collect::<BTreeSet<_>>(), run.service_ports.values().collect());
+        assert_eq!(claimed.iter().filter(|(udp, _)| *udp).count(), 1);
+        assert_eq!(run.service_addresses().unwrap()["http"].host, "10.231.45.30");
+        assert_eq!(run.provisioner(|_| true), Ok(Some("10.231.45.2:8081".parse().unwrap())));
+        assert_eq!(run.provisioner(|_| false), Ok(None), "of an instance that answers");
+        // Nobody waits at the edge for what claimants alone reach.
+        run.unanswered_since = Some(1000);
+        assert_eq!(run.holding_until(&present, 1100, None, WINDOW), None);
+    }
+
+    #[test]
+    fn a_relay_forwards_an_offering_s_tcp_ports_and_its_slot_is_no_instance_s() {
+        let mut run = providing(false);
+        run.name_ports(&PresentEnvironment { need_offering_id: Some("off_aaaaaaaaaa".into()), ..environment(false) });
+        let addresses = run.relayed_addresses("offering-a.internal").unwrap();
+        assert_eq!(addresses.keys().collect::<Vec<_>>(), ["http"], "neither the UDP one nor the provisioner's");
+        assert_eq!((addresses["http"].host.as_str(), addresses["http"].port), ("offering-a.internal", 8080));
+
+        // From the end of the range, so instances have the addresses they had.
+        assert_eq!((run.reserve_relay_slot("env_a", 4), run.reserve_relay_slot("env_b", 4)), (Some(true), Some(true)));
+        assert_eq!(run.reserve_relay_slot("env_a", 4), Some(false));
+        assert_eq!((&run.relay_slots["env_a"], &run.relay_slots["env_b"]), (&3, &2));
+        assert_eq!(run.relay_address("env_a").unwrap().to_string(), "10.231.45.5");
+        assert_eq!(run.free_slot(Some(4)), Some(1));
+        run.instances.push(InstanceRun { slot: 1, ..instance("second", 400, Some(500)) });
+        assert_eq!((run.free_slot(Some(4)), run.reserve_relay_slot("env_c", 4)), (None, None));
+        run.instances.clear();
+        run.instances.push(InstanceRun { slot: 1, ..instance("second", 400, Some(500)) });
+        assert_eq!(run.reserve_relay_slot("env_c", 4), None, "the first is kept for one that writes alone");
+    }
+
+    #[test]
+    fn on_loopback_an_offering_s_addresses_are_its_instance_s_ports_and_those_kept_between_two_that_write_alone() {
+        let mut run = Run { subnet: None, ..providing(true) };
+        assert_eq!(run.loopback_addresses(), None, "no instance was given any yet");
+        let id = run.serving.as_ref().unwrap().deployment.id.clone();
+        let ports = |http: u16| InstancePorts {
+            health: 20000,
+            ports: [("http", http), ("feed", 20002), ("api", 20003)].map(|(name, port)| (name.to_owned(), port)).into(),
+        };
+        run.ports.insert(ports_key(&id, 0), ports(20001));
+        let http = |run: &Run| run.loopback_addresses().map(|addresses| (addresses["http"].host.clone(), addresses["http"].port));
+        assert_eq!(http(&run), Some(("127.0.0.1".into(), 20001)));
+        assert_eq!(run.provisioner(|_| true), Ok(Some("127.0.0.1:20003".parse().unwrap())));
+        run.instances.clear();
+        run.prune_ports();
+        assert_eq!(http(&run), Some(("127.0.0.1".into(), 20001)));
+        // A number somebody else took is given up, and claimants are told the other.
+        run.instances = vec![instance("next", 600, Some(700))];
+        run.ports.insert(ports_key(&id, 0), ports(20009));
+        assert_eq!(http(&run), Some(("127.0.0.1".into(), 20009)));
     }
 
     #[test]

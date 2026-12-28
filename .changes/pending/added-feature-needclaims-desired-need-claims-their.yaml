@@ -1,0 +1,4 @@
+units:
+  packages/agent-protocol: Added
+body: "Feature needClaims: desired need claims, their sealed values and need offerings
+  in reports, and facts.suppliedNeeds."

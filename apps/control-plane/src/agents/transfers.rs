@@ -14,6 +14,7 @@ use telorun_deploy_protocol::{ProblemCode, ARCHIVE_MEDIA_TYPE, SOURCE_MEDIA_TYPE
 use telorun_http_transport::http::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE};
 use telorun_http_transport::IncomingBody;
 
+use super::observed::without_nul_in;
 use super::AgentRow;
 use crate::blobs::{BlobWriter, ByteRange};
 use crate::bounds::{ARCHIVE_KEPT, CLOSURE_DOCUMENT_BYTES};
@@ -443,14 +444,15 @@ fn recorded_document(bytes: &[u8], row: &DeploymentRow) -> Result<Document, Fail
         entry: &deployed.entry,
     };
     let document = document_of(bytes, &wanted)?;
-    let recorded = |json: Option<&str>| json.map(serde_json::from_str::<Value>).transpose();
+    // An adopted deployment recorded what its agent's report said, which holds no NUL.
+    let recorded = |json: Option<&str>| json.map(without_nul_in).transpose();
     let same = [
         (&document.application, row.application_json.as_deref()),
         (&document.inputs, row.inputs_json.as_deref()),
         (&document.needs, row.needs_json.as_deref()),
     ]
     .into_iter()
-    .map(|(told, was)| Ok::<_, Failure>(Some(serde_json::from_str::<Value>(told)?) == recorded(was)?))
+    .map(|(told, was)| Ok::<_, Failure>(Some(without_nul_in(told)?) == recorded(was)?))
     .collect::<Result<Vec<bool>, Failure>>()?;
     if same.contains(&false) {
         return Err(no_closure("its closure.json declares another application than its deployment recorded").into());
@@ -501,7 +503,7 @@ fn document_of(bytes: &[u8], wanted: &Wanted<'_>) -> Result<Document, Failure> {
     if !named {
         return Err(no_closure("its closure.json names no application").into());
     }
-    Application::read(document["inputs"].clone(), document["needs"].clone())
+    Application::read(wanted.entry, document["inputs"].clone(), document["needs"].clone())
         .map_err(|why| no_closure(&format!("in its closure.json, {why}")))?;
     let text = |member: &str| document[member].as_str().unwrap_or_default().to_owned();
     Ok(Document {

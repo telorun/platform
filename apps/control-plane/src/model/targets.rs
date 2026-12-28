@@ -10,7 +10,7 @@ use telorun_deploy_protocol::shapes::{
 use telorun_deploy_protocol::{IdKind, ProblemCode, SchemaNode};
 
 use super::drains::drain_views;
-use super::placements::{facts_of, Facts};
+use super::placements::{facts_of, Facts, FactsDriver};
 use super::rows::{ProjectRow, TargetRow};
 use crate::agents::adoption::Orphan;
 use crate::bounds::{AGENT_CONNECTED, BASE_DOMAINS};
@@ -57,25 +57,33 @@ record! {
     }
 }
 
-/// Every driver, with the settings the newest agent of it reported.
+/// Every driver a target may have, with the settings the newest agent of it reported: those the control plane installs
+/// the agent of, then every other an agent enrolled with, as that agent describes it.
 pub async fn drivers(tx: &Tx<'_>) -> Result<Vec<TargetDriver>, Failure> {
-    let mut schemas: BTreeMap<String, Option<Map<String, Value>>> = BTreeMap::new();
+    let mut reported: BTreeMap<String, FactsDriver> = BTreeMap::new();
     let newest = "WHERE facts_json IS NOT NULL ORDER BY updated_at DESC, id";
     for target in select::<TargetRow>(tx, newest, values![]).await? {
         if let Some(Facts { driver, .. }) = facts_of(&target)? {
-            schemas.entry(driver.name).or_insert(driver.settings_schema);
+            reported.entry(driver.name.clone()).or_insert(driver);
         }
     }
-    let driver = |driver: &Driver| TargetDriver {
-        name: driver.name.to_owned(),
-        label: driver.label.to_owned(),
+    let of = |name: String, label: String, requirements: Vec<String>, settings_schema| TargetDriver {
+        name,
+        label,
         connection: TargetDriverConnection::Agent,
-        settings_schema: schemas.get(driver.name).cloned().flatten(),
+        settings_schema,
         credentials_schema: None,
-        requirements: driver.requirements.iter().map(|text| (*text).to_owned()).collect(),
+        requirements,
         setup: None,
     };
-    Ok(DRIVERS.iter().map(driver).collect())
+    let mut drivers = Vec::new();
+    for Driver { name, label, requirements } in DRIVERS {
+        let settings_schema = reported.remove(*name).and_then(|driver| driver.settings_schema);
+        let requirements = requirements.iter().map(|text| (*text).to_owned()).collect();
+        drivers.push(of((*name).to_owned(), (*label).to_owned(), requirements, settings_schema));
+    }
+    drivers.extend(reported.into_values().map(|one| of(one.name, one.label, one.requirements, one.settings_schema)));
+    Ok(drivers)
 }
 
 pub async fn target_view(tx: &Tx<'_>, row: &TargetRow) -> Result<Target, Failure> {

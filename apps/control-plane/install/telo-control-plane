@@ -131,6 +131,13 @@ migrate_env() {
   fi
 }
 
+# A restored store may never have asked for the offerings .env names, and would make them unasked.
+forget_seeding() {
+  sed -e '/^TELO_CONTROL_PLANE_SEED_OFFERINGS=/d' "$ROOT$OPT/.env" > "$ROOT$OPT/.env.next"
+  chmod 0600 "$ROOT$OPT/.env.next"
+  mv "$ROOT$OPT/.env.next" "$ROOT$OPT/.env"
+}
+
 # The agent of the install before is stopped, and left to the one that takes its place on its state.
 retire_legacy_agent() {
   [ -n "$migrated" ] || return 0
@@ -184,6 +191,8 @@ restore_from() {
   chmod 0600 "$ROOT$STATE/$spooled"
   [ -n "$ROOT" ] || chown "$OWNER" "$ROOT$STATE/$spooled"
   compose stop relay control-plane
+  # Before the store changes: cut off after it, the next start would seed what the restored one never asked for.
+  forget_seeding
   restored=0
   said=$(compose run --rm --no-deps control-plane restore --input "$STATE/$spooled" 2>&1) || restored=$?
   rm -f "$ROOT$STATE/$spooled"

@@ -13,6 +13,7 @@ use telo_sessions::directory::{RETENTION_SECONDS, RUNNING_SECONDS};
 use crate::error::ConfigError;
 use crate::identity::client_address::TrustedProxies;
 use crate::mirror::registry::{is_registry, is_repository, is_tag};
+use crate::model::seeded_offerings::SeedOffering;
 
 pub struct Config {
     /// The one address clients and agents know it by.
@@ -58,6 +59,8 @@ pub struct Config {
     /// The machine's own target `serve` makes at start where no target is local
     /// (`TELO_CONTROL_PLANE_LOCAL_TARGET`, `…_LOCAL_TARGET_BASE_DOMAIN`).
     pub local_target: Option<LocalTarget>,
+    /// The need offerings a store is to make once (`TELO_CONTROL_PLANE_SEED_OFFERINGS`).
+    pub seed_offerings: Vec<SeedOffering>,
     /// Whether Studio's web build is served (`TELO_CONTROL_PLANE_STUDIO_ENABLED`, `true` unless `false`).
     pub studio_enabled: bool,
     /// The origin Studio is served at where it is another than the control plane's own
@@ -146,6 +149,7 @@ impl Config {
                 .transpose()?,
             package_upstream: read("PACKAGE_UPSTREAM").map(|text| package_upstream(&text)).transpose()?,
             local_target: local_target(read("LOCAL_TARGET"), read("LOCAL_TARGET_BASE_DOMAIN"))?,
+            seed_offerings: read("SEED_OFFERINGS").map(|text| seed_offerings(&text)).transpose()?.unwrap_or_default(),
             studio_enabled: match read("STUDIO_ENABLED").as_deref() {
                 None | Some("true") => true,
                 Some("false") => false,
@@ -182,6 +186,25 @@ impl Config {
 
 pub fn socket_file(state_dir: &Path) -> PathBuf {
     state_dir.join("run").join("control-plane.sock")
+}
+
+/// Comma-separated `<name>=<source>` pairs, each name once.
+fn seed_offerings(text: &str) -> Result<Vec<SeedOffering>, ConfigError> {
+    let mut offerings: Vec<SeedOffering> = Vec::new();
+    for pair in text.split(',').map(str::trim) {
+        let refused = |why: &str| ConfigError(format!("{PREFIX}SEED_OFFERINGS: {pair:?} {why}"));
+        let offering = SeedOffering::parse(pair).ok_or_else(|| {
+            refused(
+                "is not <name>=oci://<repository>@<version>#sha256-<digest>, the name a lowercase DNS label of at most \
+                 24 characters",
+            )
+        })?;
+        if offerings.iter().any(|other| other.name == offering.name) {
+            return Err(refused("names an offering a second time"));
+        }
+        offerings.push(offering);
+    }
+    Ok(offerings)
 }
 
 /// The local target's name (a DNS label) and its base domain (a lowercase host name), which needs a name.
@@ -500,4 +523,36 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn offerings_to_seed_are_pairs_of_a_name_and_a_pinned_source_and_a_bad_pair_refuses_the_start() {
+        let pin = "CExePjcX_0ZW9DICDcoMe-zy3v1SUh5qCc3s1HZRI6k";
+        let source = format!("oci://ghcr.io/telorun/provisioners/postgres@0.2.0#sha256-{pin}");
+        let read = |text: &str| config(&[("TELO_CONTROL_PLANE_SEED_OFFERINGS", text)]).map(|it| it.seed_offerings);
+        let two = read(&format!("postgres={source}, second={source}")).unwrap();
+        assert_eq!(two.iter().map(|offering| offering.name.as_str()).collect::<Vec<_>>(), ["postgres", "second"]);
+        assert_eq!(
+            (two[0].source.repository.as_str(), two[0].source.version.as_str(), two[0].source.integrity.as_str()),
+            (
+                "ghcr.io/telorun/provisioners/postgres",
+                "0.2.0",
+                "sha256-084c5e3e3717ff4656f432020dca0c7becf2defd52521e6a09cdecd4765123a9"
+            )
+        );
+        for bad in [
+            "postgres".to_owned(),
+            format!("Postgres={source}"),
+            "postgres=oci://ghcr.io/telorun/provisioners/postgres@0.2.0".to_owned(),
+            format!("postgres=oci://ghcr.io/telorun/provisioners/postgres#sha256-{pin}"),
+            format!("postgres=oci://postgres@0.2.0#sha256-{pin}"),
+            "postgres=oci://ghcr.io/telorun/provisioners/postgres@0.2.0#sha256-short".to_owned(),
+            format!("postgres={}", source.trim_start_matches("oci://")),
+        ] {
+            let error = read(&bad).err().unwrap_or_else(|| panic!("{bad} was taken"));
+            assert!(error.0.contains("TELO_CONTROL_PLANE_SEED_OFFERINGS") && error.0.contains(&format!("{bad:?}")), "{}", error.0);
+        }
+        assert!(read(&format!("postgres={source},")).is_err());
+        assert!(read(&format!("postgres={source},postgres={source}")).is_err());
+    }
+
 }

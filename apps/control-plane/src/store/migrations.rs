@@ -25,6 +25,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration { version: 9, sql: include_str!("migrations/0009_session_agent_state.sql") },
     Migration { version: 10, sql: include_str!("migrations/0010_identity_providers.sql") },
     Migration { version: 11, sql: include_str!("migrations/0011_scale_to_zero.sql") },
+    Migration { version: 12, sql: include_str!("migrations/0012_need_claims.sql") },
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].version;

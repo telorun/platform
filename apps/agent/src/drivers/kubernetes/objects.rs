@@ -13,6 +13,7 @@ use telo_agent_protocol::{ApplicationPort, EnvironmentNames, PortProtocol, Resou
 use super::api::{ApiError, Cluster, Resource};
 use super::closure_objects::{agent_peer, AgentPlace};
 use super::cluster_relay::{MANAGED_BY_LABEL, MANAGER, SERVICE_NAME_LABEL};
+use super::namespace_access::Access;
 use super::closure_store::{FETCH_TREE, READ_PORT};
 use super::routing::{route_objects, Layer, RoutedPort};
 use super::settings::Settings;
@@ -148,6 +149,12 @@ pub struct EnvironmentWorkload<'a> {
     /// instance reads at `/telo` (`closure_store::closure_init_container`).
     pub init_containers: &'a [Value],
     pub routes: &'a [RoutedPort],
+    /// The Service's entries for the claimants of its offering.
+    pub claimed: &'a [ServicePort],
+    /// What its instances reach beside what every one does, as egress rules.
+    pub egress: &'a [Value],
+    /// What it is given of its namespace.
+    pub access: Option<&'a Access>,
     pub copied: &'a [CopiedSecret],
     /// The runtime image's and, for the `closure` init container, the agent image's (`Settings::pull_secrets`).
     pub pull_secrets: &'a [String],
@@ -157,6 +164,15 @@ pub struct EnvironmentWorkload<'a> {
     pub withheld: &'a std::collections::BTreeSet<String>,
     /// The slice that leads its connections to the agent, while the activator holds them ([`activator_slice`]).
     pub activator: Option<&'a Value>,
+}
+
+/// An entry of an environment's Service for the claimants of its offering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ServicePort {
+    pub port: u16,
+    pub udp: bool,
+    /// Where an instance listens.
+    pub target: u16,
 }
 
 /// The slice beside an environment's Service that leads its connections to the agent.
@@ -305,9 +321,9 @@ pub fn values_secret(namespace: &str, deployment_id: &str, values: &[(String, St
     (name, secret)
 }
 
-/// The pod every instance is: no account token, nobody's rights, a read-only root, nothing to write but its state
+/// The pod every instance is: no account token and nobody's rights but for one given namespace access, a read-only root, nothing to write but its state
 /// directory, its volumes and `/tmp`, and the version at `/telo`, read-only.
-fn pod(settings: &Settings, workload: &EnvironmentWorkload, values: &str) -> Value {
+fn pod(settings: &Settings, workload: &EnvironmentWorkload, namespace: &str, values: &str) -> Value {
     let (resources, timeouts) = (workload.resources, workload.timeouts);
     let quantities = json!({
         "cpu": format!("{}m", resources.cpu_millicores),
@@ -394,6 +410,9 @@ fn pod(settings: &Settings, workload: &EnvironmentWorkload, values: &str) -> Val
         let secrets: Vec<Value> = workload.pull_secrets.iter().map(|name| json!({ "name": name })).collect();
         pod["imagePullSecrets"] = json!(secrets);
     }
+    if let Some(access) = workload.access {
+        access.give(namespace, &mut pod);
+    }
     pod
 }
 
@@ -411,7 +430,7 @@ fn workload(
             "labels": { WORKLOAD_LABEL: WORKLOAD, MACHINE_LABEL: machine },
             "annotations": { DEPLOYMENT_ANNOTATION: workload.deployment_id },
         },
-        "spec": pod(settings, workload, values),
+        "spec": pod(settings, workload, namespace, values),
     });
     let healthy_for = HEALTHY_FOR.as_secs();
     let selector = json!({ "matchLabels": { WORKLOAD_LABEL: WORKLOAD } });
@@ -452,7 +471,7 @@ fn workload(
     }
 }
 
-fn policy(namespace: &str, name: &str, spec: Value) -> Value {
+pub fn policy(namespace: &str, name: &str, spec: Value) -> Value {
     json!({
         "apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
         "metadata": { "name": name, "namespace": namespace },
@@ -478,7 +497,7 @@ pub fn copy_policies(namespace: &str, agent: &AgentPlace) -> Vec<(Resource, Valu
 
 /// The policies of an environment's namespace: nothing in or out but what follows. Out, from its instances: the
 /// cluster's DNS, the closure store's read port (`closure-store` of `<prefix>-closures`), and any address but
-/// link-local ones and `network.egressExcept`; from a copy Job, the agent's relay alone (`copy_policies`). In: its
+/// link-local ones and `network.egressExcept`, and what `EnvironmentWorkload::egress` adds; from a copy Job, the agent's relay alone (`copy_policies`). In: its
 /// routed ports, from the routing layer's data plane — the Gateway's namespaces where they are named, otherwise any
 /// namespace that is not one of the agent's; and from the agent, where a connection starts it, the ports it is
 /// started by and its sidecar's (`wakeable`).
@@ -490,26 +509,26 @@ fn network_policies(
     workload: &EnvironmentWorkload,
 ) -> Vec<Value> {
     let policy = |name: &str, spec: Value| policy(namespace, name, spec);
-    let mut policies = vec![
-        policy(
-            "egress",
-            json!({
-                "podSelector": { "matchLabels": { WORKLOAD_LABEL: WORKLOAD } },
-                "policyTypes": ["Egress"],
-                "egress": [
-                    dns(),
-                    {
-                        "to": [{
-                            "namespaceSelector": { "matchLabels": { "kubernetes.io/metadata.name": settings.closures_namespace() } },
-                            "podSelector": { "matchLabels": { ROLE_LABEL: STORE_ROLE } },
-                        }],
-                        "ports": [{ "protocol": "TCP", "port": READ_PORT }],
-                    },
-                    { "to": outside(settings) },
-                ],
-            }),
-        ),
+    let mut egress = vec![
+        dns(),
+        json!({
+            "to": [{
+                "namespaceSelector": { "matchLabels": { "kubernetes.io/metadata.name": settings.closures_namespace() } },
+                "podSelector": { "matchLabels": { ROLE_LABEL: STORE_ROLE } },
+            }],
+            "ports": [{ "protocol": "TCP", "port": READ_PORT }],
+        }),
+        json!({ "to": outside(settings) }),
     ];
+    egress.extend(workload.egress.iter().cloned());
+    let mut policies = vec![policy(
+        "egress",
+        json!({
+            "podSelector": { "matchLabels": { WORKLOAD_LABEL: WORKLOAD } },
+            "policyTypes": ["Egress"],
+            "egress": egress,
+        }),
+    )];
     if !routed_ports.is_empty() {
         let mut data_plane = data_plane(settings, layer);
         // The cluster's proxy answers here what a peer it believes forwards to an address it also forwards.
@@ -610,11 +629,21 @@ pub fn environment_objects(
     let mut routed_ports: Vec<u16> = workload_of.routes.iter().map(|route| route.port).collect();
     routed_ports.sort_unstable();
     routed_ports.dedup();
-    if !routed_ports.is_empty() {
-        let ports: Vec<Value> = routed_ports
-            .iter()
-            .map(|port| json!({ "name": port_name(*port), "port": port, "targetPort": port, "protocol": "TCP" }))
-            .collect();
+    let mut ports: Vec<Value> = routed_ports
+        .iter()
+        .map(|port| json!({ "name": port_name(*port), "port": port, "targetPort": port, "protocol": "TCP" }))
+        .collect();
+    let mut claimed = workload_of.claimed.to_vec();
+    claimed.sort_unstable();
+    for ServicePort { port, udp, target } in claimed {
+        let name = if udp { format!("{}-udp", port_name(port)) } else { port_name(port) };
+        let entry = json!({ "name": name, "port": port, "targetPort": target, "protocol": if udp { "UDP" } else { "TCP" } });
+        // One that is routed too is one entry.
+        if !ports.contains(&entry) {
+            ports.push(entry);
+        }
+    }
+    if !ports.is_empty() {
         objects.push((
             Resource::services(),
             json!({
@@ -701,6 +730,9 @@ mod tests {
                 volumes: &volumes,
                 init_containers: &init,
                 routes: &routes,
+                claimed: &[],
+                egress: &[],
+                access: None,
                 copied: &[],
                 pull_secrets: &pull,
                 agent: &AgentPlace { namespace: "telo-agent", relay_port: 8443, install: "acme" },

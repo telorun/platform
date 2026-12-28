@@ -1546,6 +1546,7 @@ dependencies = [
  "telorun-deploy-protocol",
  "telorun-http-transport",
  "telorun-oci-client",
+ "telorun-provisioner-protocol",
  "telorun-release-signature",
  "tempfile",
  "time",
@@ -1733,6 +1734,14 @@ dependencies = [
  "telorun-http-transport",
  "thiserror 1.0.69",
  "tokio",
+]
+
+[[package]]
+name = "telorun-provisioner-protocol"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

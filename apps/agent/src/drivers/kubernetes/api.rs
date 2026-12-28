@@ -103,6 +103,14 @@ impl Resource {
         Self::new("rbac.authorization.k8s.io/v1", "RoleBinding", "rolebindings", true)
     }
 
+    pub fn roles() -> Self {
+        Self::new("rbac.authorization.k8s.io/v1", "Role", "roles", true)
+    }
+
+    pub fn service_accounts() -> Self {
+        Self::new("v1", "ServiceAccount", "serviceaccounts", true)
+    }
+
     pub fn endpoint_slices() -> Self {
         Self::new("discovery.k8s.io/v1", "EndpointSlice", "endpointslices", true)
     }

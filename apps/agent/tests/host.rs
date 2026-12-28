@@ -32,6 +32,8 @@ use tokio::task::LocalSet;
 const CLOSURE: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 /// A desktop app's: its contract's needs report holds a `Telo.DesktopHost` need naming the port `window`.
 const DESKTOP: &str = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+/// A provisioner's: its claimants reach the port `http`, and it is called on `api`.
+const PROVISIONER: &str = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 const TELO: &str = "0.150.0";
 /// What the stand-in does, by the variable its deployment gives it.
 const DOES: &str = "STAND_IN_DOES";
@@ -210,6 +212,7 @@ fn deployment(id: &str, does: &str, single_writer: bool) -> Deployment {
             variable(DOES, VariableSource::Value(ValueSource { value: does.to_owned() })),
         ],
         inputs: None,
+        need_claim_ids: None,
         host_values: HostValues { public_url_template: None, public_url_secondary_template: None },
         mounts: match single_writer {
             true => vec![VolumeMount { volume_id: VOLUME.into(), at: "needs/data".into(), access: VolumeAccess::SingleWriter }],
@@ -234,6 +237,8 @@ fn environment(name: &str, generation: u64, deployment: Deployment) -> DesiredEn
         retained: Vec::new(),
         replicas: 1,
         suspended: false,
+        need_offering_id: None,
+        project_id: None,
         scale_to_zero: None,
         routes: vec![Route {
             need: "publicUrl".into(),
@@ -291,6 +296,7 @@ fn desired(generation: u64, deployments: Vec<DesiredEnvironment>, features: Vec<
         session_base_domain: None,
         sessions: None,
         shares: None,
+        need_claims: None,
         edge_intermediate: None,
         edge_host: None,
         control_plane_hosts: None,
@@ -415,12 +421,19 @@ impl Computer {
         // its contract says of its needs is what supplies a volume, and what makes a desktop app.
         let data = serde_json::json!({ "path": "data", "type": { "module": "Telo", "name": "DurableDirectory" }, "fields": { "path": { "env": "TELO_NEED_DATA__PATH" } } });
         let window = serde_json::json!({ "path": "window", "type": { "module": "Telo", "name": "DesktopHost" }, "parameters": { "identifier": "run.telo.shop", "productName": "Shop", "port": "window" } });
-        for (digest, needs) in [(CLOSURE, vec![data.clone()]), (DESKTOP, vec![data, window])] {
+        let port = |name: &str, protocol: &str| serde_json::json!({ "name": name, "transport": "tcp", "exposure": "network", "protocol": protocol });
+        let ports = serde_json::json!({ "ports": [port("http", "http"), port("api", "telo.run/provisioner+http")] });
+        let none = serde_json::json!({});
+        for (digest, needs, inputs) in [
+            (CLOSURE, vec![data.clone()], none.clone()),
+            (DESKTOP, vec![data, window], none),
+            (PROVISIONER, Vec::new(), ports),
+        ] {
             let closure = self.state.path().join("closures").join(&digest[7..]);
             if !closure.is_dir() {
                 std::fs::create_dir_all(&closure).unwrap();
                 let contract = serde_json::json!({
-                    "format": 1, "entry": "app/telo.yaml", "application": { "name": "Shop" }, "inputs": {},
+                    "format": 1, "entry": "app/telo.yaml", "application": { "name": "Shop" }, "inputs": inputs,
                     "needs": { "needs": needs },
                 });
                 std::fs::write(closure.join("closure.json"), contract.to_string()).unwrap();
@@ -629,6 +642,44 @@ fn a_port_another_program_took_while_its_instance_was_down_is_given_up_and_the_r
 }
 
 #[test]
+fn claimants_reach_an_offering_at_the_port_its_instance_has_and_are_told_another_once_it_has_one() {
+    on_thread(|| async {
+        let computer = Computer::open(false, nowhere(), 7713).await;
+        let offerings = computer.driver.offerings().expect("claimants reach an offering on this computer");
+        let mut first = deployment("1", "serve", false);
+        first.closure = ClosureReference { key: PROVISIONER.into(), digest: PROVISIONER.into(), bytes: 1, missing: false };
+        first.version = PreparedVersion::Archive(ArchiveVersion { digest: PROVISIONER.into() });
+        first.ports.push(ApplicationPort { name: "api".into(), port: 8081, protocol: PortProtocol::Tcp });
+        let item = environment("shop", 1, first.clone());
+        let item = changed(item, |present| present.need_offering_id = Some("off_aaaaaaaaaa".into()));
+        computer.ask(vec![item]).await;
+        computer.until(&id("shop"), "the first", serves(&first)).await;
+        let told = || {
+            let view = offerings.offering(&id("shop")).filter(|view| view.provisioner.is_ok())?;
+            let addresses = view.addresses.unwrap();
+            assert_eq!(addresses.keys().collect::<Vec<_>>(), ["http"]);
+            let at = SocketAddr::new(addresses["http"].host.parse().unwrap(), addresses["http"].port);
+            Some((at, view.provisioner.unwrap()))
+        };
+        until_so("told", || told().is_some()).await;
+        let (before, called) = told().unwrap();
+        assert!(called.ip().is_loopback() && called != before);
+        until_answered(before, "shop.localhost", "1").await;
+        // It ends by itself, and another program listens where it did before it is started again.
+        let _ = tokio::task::spawn_blocking(move || asked(before, "shop.localhost", "/exit")).await;
+        let foreign = loop {
+            match TcpListener::bind(before) {
+                Ok(listener) => break listener,
+                Err(_) => tokio::time::sleep(Duration::from_millis(5)).await,
+            }
+        };
+        until_so("told another", || told().is_some_and(|(at, _)| at != before)).await;
+        until_answered(told().unwrap().0, "shop.localhost", "1").await;
+        drop(foreign);
+    });
+}
+
+#[test]
 fn a_durable_directory_is_its_volume_by_the_variable_its_contract_names() {
     on_thread(|| async {
         let computer = Computer::open(false, nowhere(), 7704).await;
@@ -637,6 +688,29 @@ fn a_durable_directory_is_its_volume_by_the_variable_its_contract_names() {
         computer.until(&id("shop"), "the first", serves(&first)).await;
         let written = computer.state.path().join("volumes").join(VOLUME).join("written");
         assert_eq!(std::fs::read_to_string(written).unwrap(), "1");
+    });
+}
+
+#[test]
+fn one_that_writes_alone_keeps_its_port_number_from_one_version_to_the_next_and_across_a_restart() {
+    let [first, second, third] = ["1", "2", "3"].map(|version| deployment(version, "serve", true));
+    let (state, at) = on_thread(|| async {
+        let computer = Computer::open(false, nowhere(), 7710).await;
+        computer.ask(vec![environment("shop", 1, first.clone())]).await;
+        computer.until(&id("shop"), "the first", serves(&first)).await;
+        let [at] = computer.led(&id("shop"))[..] else { panic!() };
+        computer.ask(vec![environment("shop", 2, second.clone())]).await;
+        computer.until(&id("shop"), "the second", serves(&second)).await;
+        until_answered(at, "shop.localhost", "2").await;
+        computer.driver.quit(None).await;
+        (computer.state, at)
+    });
+    on_thread(|| async move {
+        let computer = Computer::open_at(state, false, nowhere(), 7710).await;
+        computer.ask(vec![environment("shop", 3, third.clone())]).await;
+        computer.until(&id("shop"), "the third", serves(&third)).await;
+        until_answered(at, "shop.localhost", "3").await;
+        computer.driver.quit(None).await;
     });
 }
 

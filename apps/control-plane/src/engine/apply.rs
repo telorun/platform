@@ -14,6 +14,7 @@ use telorun_deploy_protocol::shapes::{
 use telorun_deploy_protocol::OutcomeCode;
 
 use super::contract_check::{check_values, RecordedValues};
+use super::need_supply::{self, Claims};
 use super::seconds_since;
 use super::steps::prepared_version;
 use crate::bounds::{AGENT_CONNECTED, FIRST_PORT, LOWEST_OWN_PORT, TARGET_WAIT_SECONDS};
@@ -23,6 +24,7 @@ use crate::model::addresses::{route_of, wanted_addresses, GivenAddress};
 use crate::model::application::{Application, Inputs};
 use crate::model::deployments::{outcome, parsed, set_status};
 use crate::model::environments::environment_by_id;
+use crate::model::need_claims::{values_for, UsedClaims};
 use crate::model::placements::{facts_of, target_by_id};
 use crate::model::publication::{access_of, publish_environment, sent_json, RecordedMount, SEED_VARIABLE};
 use crate::model::scale_to_zero;
@@ -96,17 +98,31 @@ pub async fn apply(tx: &Tx<'_>, host: &Host, row: &DeploymentRow, closure: &Clos
     }
     // Known from here on, whatever becomes of the deployment: what it declares can be answered to.
     tx.run(
-        "UPDATE deployments SET application_json = ?, inputs_json = ?, needs_json = ?, closure_digest = ? WHERE id = ?",
-        values![&closure.application_json, &closure.inputs_json, &closure.needs_json, &closure.digest, &row.id],
+        "UPDATE deployments SET application_json = ?, inputs_json = ?, needs_json = ?, entry = ?, closure_digest = ? \
+         WHERE id = ?",
+        values![
+            &closure.application_json,
+            &closure.inputs_json,
+            &closure.needs_json,
+            &closure.entry,
+            &closure.digest,
+            &row.id
+        ],
     )
     .await?;
     let inputs = serde_json::from_str(&closure.inputs_json)?;
     let report = serde_json::from_str(&closure.needs_json)?;
-    let application = Application::read(inputs, report).map_err(Failure::internal)?;
+    let application = Application::read(&closure.entry, inputs, report).map_err(Failure::internal)?;
     if let Some(error) = not_wakeable(tx, &environment, &target, row, &closure.inputs_json).await? {
         return Ok(Applied::Refused(error));
     }
-    if let Some(error) = check_values(&application, &recorded(tx, &host.keys, &environment, row).await?) {
+    let (values, named) = recorded(tx, &host.keys, &environment, row).await?;
+    let found = need_supply::find(tx, &environment, &target, row, &application, &values.needs, &named).await?;
+    let supply = match found {
+        Ok(supply) => supply,
+        Err(error) => return Ok(Applied::Refused(error)),
+    };
+    if let Some(error) = check_values(&application, &values, &named, &supply.supplied, &supply.clauses) {
         return Ok(Applied::Refused(error));
     }
     if let Some(error) = capacity(&environment, row, &target)? {
@@ -132,17 +148,27 @@ pub async fn apply(tx: &Tx<'_>, host: &Host, row: &DeploymentRow, closure: &Clos
         }
         addresses.push(address);
     }
+    let key = host.keys.open(tx, &environment.data_key_id).await?;
+    let claims = match need_supply::claimed(tx, host, &environment, &target, row, &key, supply).await? {
+        Claims::Ready(claims) => claims,
+        Claims::Waiting => return Ok(Applied::Waiting),
+        Claims::Refused(error) => return Ok(Applied::Refused(error)),
+    };
+    let row = &DeploymentRow { need_claims_json: Some(serde_json::to_string(&claims)?), ..row.clone() };
+    let supplied = values_for(tx, &key, row, &target.id).await?;
     let mounts = match attach_volumes(tx, &environment, &target, &application.directories()).await? {
         Ok(mounts) => mounts,
         Err(error) => return Ok(Applied::Refused(error)),
     };
     host.faults.reached("engine.applying")?;
     let ports = ports_of(&application.inputs);
-    let deployed = deployed(tx, row, closure, &application, &addresses, &mounts, &ports).await?;
+    let given = Given { addresses: &addresses, mounts: &mounts, ports: &ports, claims: &claims, supplied: &supplied };
+    let deployed = deployed(tx, row, closure, &application, &given).await?;
     let declared = DeploymentRow {
         application_json: Some(closure.application_json.clone()),
         inputs_json: Some(closure.inputs_json.clone()),
         needs_json: Some(closure.needs_json.clone()),
+        entry: Some(closure.entry.clone()),
         ..row.clone()
     };
     // Held to what its agent reads before anything is published: the version before serves meanwhile.
@@ -155,14 +181,15 @@ pub async fn apply(tx: &Tx<'_>, host: &Host, row: &DeploymentRow, closure: &Clos
     }
     let spec_ports: Vec<DeploymentSpecPort> = ports.iter().map(|(port, env)| spec_port(port, env)).collect();
     tx.run(
-        "UPDATE deployments SET ports_json = ?, mounts_json = ?, addresses_json = ?, deployed_json = ?, replicas = ? \
-         WHERE id = ?",
+        "UPDATE deployments SET ports_json = ?, mounts_json = ?, addresses_json = ?, deployed_json = ?, replicas = ?, \
+         need_claims_json = ? WHERE id = ?",
         values![
             serde_json::to_string(&spec_ports)?,
             serde_json::to_string(&mounts)?,
             serde_json::to_string(&addresses)?,
             serde_json::to_string(&deployed)?,
             environment.replicas,
+            &row.need_claims_json,
             &row.id,
         ],
     )
@@ -172,12 +199,13 @@ pub async fn apply(tx: &Tx<'_>, host: &Host, row: &DeploymentRow, closure: &Clos
     Ok(Applied::Done)
 }
 
+/// The values a deployment recorded, and by need the offerings named in place of values.
 async fn recorded(
     tx: &Tx<'_>,
     keys: &DataKeys,
     environment: &EnvironmentRow,
     row: &DeploymentRow,
-) -> Result<RecordedValues, Failure> {
+) -> Result<(RecordedValues, BTreeMap<String, String>), Failure> {
     let key = keys.open(tx, &environment.data_key_id).await?;
     let mut variables = BTreeMap::new();
     for variable in select::<RecordedVariableRow>(tx, "WHERE deployment_id = ?", values![&row.id]).await? {
@@ -185,11 +213,14 @@ async fn recorded(
         let value = variable.sealed_value.as_ref().map(|sealed| key.unseal(sealed, &field)).transpose()?;
         variables.insert(variable.name, value);
     }
-    let mut needs = BTreeMap::new();
+    let (mut needs, mut named) = (BTreeMap::new(), BTreeMap::new());
     for need in select::<RecordedNeedRow>(tx, "WHERE deployment_id = ?", values![&row.id]).await? {
-        needs.insert(need.need, serde_json::from_str(&need.fields_json)?);
+        match need.offering {
+            Some(offering) => drop(named.insert(need.need, offering)),
+            None => drop(needs.insert(need.need, serde_json::from_str(&need.fields_json)?)),
+        }
     }
-    Ok(RecordedValues { variables, needs })
+    Ok((RecordedValues { variables, needs }, named))
 }
 
 fn capacity(
@@ -245,16 +276,26 @@ fn count(number: i64) -> u64 {
     u64::try_from(number).unwrap_or(0)
 }
 
+/// What the host gives a version of its own.
+struct Given<'a> {
+    addresses: &'a [GivenAddress],
+    mounts: &'a [RecordedMount],
+    /// Each port with its variable.
+    ports: &'a [(ApplicationPort, String)],
+    claims: &'a UsedClaims,
+    /// By need, what its claim supplies.
+    supplied: &'a BTreeMap<String, BTreeMap<String, String>>,
+}
+
 /// What the target's agent is sent, but for the values, which are sealed as it is sent.
 async fn deployed(
     tx: &Tx<'_>,
     row: &DeploymentRow,
     closure: &ClosureRow,
     application: &Application,
-    addresses: &[GivenAddress],
-    mounts: &[RecordedMount],
-    ports: &[(ApplicationPort, String)],
+    given: &Given<'_>,
 ) -> Result<DeployedVersion, Failure> {
+    let Given { addresses, mounts, ports, claims, supplied } = *given;
     let runtime: Runtime = row
         .runtime_json
         .as_deref()
@@ -274,13 +315,17 @@ async fn deployed(
             add(&variable.name, VariableSource::Sealed, None);
         }
     }
-    for need in select::<RecordedNeedRow>(tx, "WHERE deployment_id = ?", values![&row.id]).await? {
-        let declared = application.report.needs.iter().find(|declared| declared.path == need.need);
-        let fields: Vec<String> = serde_json::from_str(&need.fields_json)?;
+    let mut needs: BTreeMap<String, Vec<String>> =
+        supplied.iter().map(|(need, values)| (need.clone(), values.keys().cloned().collect())).collect();
+    for need in select::<RecordedNeedRow>(tx, "WHERE deployment_id = ? AND offering IS NULL", values![&row.id]).await? {
+        needs.insert(need.need, serde_json::from_str(&need.fields_json)?);
+    }
+    for (need, fields) in &needs {
+        let declared = application.report.needs.iter().find(|declared| &declared.path == need);
         for field in
             declared.into_iter().flat_map(|declared| fields.iter().filter_map(|field| declared.fields.get(field)))
         {
-            add(&field.env, VariableSource::Sealed, Some(&need.need));
+            add(&field.env, VariableSource::Sealed, Some(need));
         }
     }
     for (port, env) in ports {
@@ -315,6 +360,8 @@ async fn deployed(
         main_port: application.main_port(),
         environment: environment.into_values().collect(),
         inputs: None,
+        need_claim_ids: (!claims.is_empty())
+            .then(|| claims.iter().map(|(need, claim)| (need.clone(), claim.claim_id.clone())).collect()),
         host_values: HostValues { public_url_template: None, public_url_secondary_template: None },
         mounts: mounts
             .iter()

@@ -116,6 +116,8 @@ record! {
         desired_generation: i64,
         address_change_by_json: Option<String>,
         address_error_json: Option<String>,
+        /// The values of a claim its current deployment uses changed: another deployment of it follows.
+        claims_changed: bool,
         health: String,
         health_checked_at: Option<i64>,
         ready_replicas: Option<i64>,
@@ -189,6 +191,8 @@ record! {
         application_json: Option<String>,
         inputs_json: Option<String>,
         needs_json: Option<String>,
+        /// The entry of the closure `needs_json` is of.
+        entry: Option<String>,
         ports_json: Option<String>,
         platform_json: Option<String>,
         closure_key: Option<String>,
@@ -217,6 +221,12 @@ record! {
         finished_at: Option<i64>,
         source_digest: Option<String>,
         runtime_digest: Option<String>,
+        /// Its values are those another deployment recorded, not the environment's as they were saved.
+        values_recorded: bool,
+        /// By need, the claim it takes its values from (`need_claims::UsedClaims`), once they were found.
+        need_claims_json: Option<String>,
+        /// When it began to wait for them.
+        claims_since: Option<i64>,
     }
 }
 

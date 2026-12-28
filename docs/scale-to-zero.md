@@ -223,19 +223,30 @@ to a directory, so a visitor waits and is answered once the agent is back.
 
 The Service of the environment and Kubernetes' own EndpointSlices of it never change. To idle, the
 agent adds the EndpointSlice `app-activator` beside them, leading to the pod of the agent that
-holds the Lease at a port from 20000 to 29999 that stays the port's own, then sets the workload to
+holds the Lease at a port from 20000 to 29999 that stays the port's own (from 10000 to 19999 for a
+port of a [need offering](need-offerings.md) without a public address), then sets the workload to
 0. To wake, it sets the workload's replicas, forwards what is held once a pod is ready, and deletes
 the slice. A connection to an environment that runs never passes through the agent.
 
 - **While no agent holds the Lease, a connection to a sleeping environment fails:** seconds during
   an update of the agent, up to about 15 after a crash. The agent that takes the Lease leads what
   sleeps to its own pod at once. A running environment never depends on the agent.
-- **The activator's ports are reached only by whoever reaches the app's own routed ports:** the
-  routing layer and the agent's edge, and no other environment, session or preparation. The agent
-  chart's NetworkPolicy admits them (its ports are the agent's `kubernetes.activatorPortRange`,
-  `20000-29999`, which the chart renders and has no value for), and each environment of a wakeable
-  version has a NetworkPolicy `wakeable` admitting the agent's pod, and only it, to the app's ports
-  and to the counter's `status`.
+- **The activator's ports are reached only by whoever reaches the app's own ports:** the routing
+  layer and the agent's edge for the routed ones and, for a [need offering](need-offerings.md), the
+  apps that claim from it, at that offering's ports alone. The agent chart's NetworkPolicy admits
+  the first (at the agent's `kubernetes.activatorPortRange`, `20000-29999`), and a NetworkPolicy
+  `<helm release>-offering-<16 hex digits>` that the agent keeps in its own namespace admits the
+  others (at ports of `kubernetes.claimantPortRange`, `10000-19999`, or of the first range where the
+  port has a public address too). The chart renders both ranges and has no value for either. Each
+  environment of a wakeable version has a NetworkPolicy `wakeable` admitting the agent's pod, and
+  only it, to the app's ports and to the counter's `status`.
+- **An environment holding a need offering idles like any other,** and a connection of an app that
+  claims from it starts it. That policy is there for as long as somebody claims from the offering
+  and it scales to zero, so going to sleep and waking change none. Where it cannot be written, the
+  offering runs on, and an app that claims anew waits.
+- **A connection held during a wake is carried by the agent until it closes,** one of an app to an
+  offering included: a pooled database connection that started the offering may live for hours, and
+  an update of the agent cuts it. The app connects again as after any lost connection.
 - **A TCP app sees the agent's pod as the peer of a connection held during a wake,** and its real
   peer otherwise. `X-Forwarded-For` is unchanged.
 - **The routing layer's data plane must run as pods of the cluster** (see
@@ -267,7 +278,9 @@ the slice. A connection to an environment that runs never passes through the age
 - **The agent that updated itself under a chart from before this one** keeps that chart's rights and
   policies. It offers scale to zero only where its configuration holds `kubernetes.activatorPortRange`,
   which the chart renders, so until `helm upgrade` the placement answers `unavailable`. After it,
-  the placement answers `optional` with no other step.
+  the placement answers `optional` with no other step. A chart that renders
+  `kubernetes.activatorPortRange` and no `kubernetes.claimantPortRange` scales everything to zero but
+  a need offering with a port other apps connect to, which stays awake until `helm upgrade`.
 - **Before going back to an older chart or agent, wake what sleeps:** turn the setting off on every
   environment, and lift the limit where there is one. An older agent knows nothing of the slice
   `app-activator`, and would keep leading connections to an agent that does not answer.

@@ -21,6 +21,9 @@
 //       it also checks the share relay at the pod's IPv6 address.
 //   node scripts/chart-e2e.mjs uninstall
 //       Removes every release this script made and every namespace the agents made.
+//   node scripts/chart-e2e.mjs cnpg-provisioner
+//       No chart: on the current kube context, installs CloudNativePG and runs the provisioner test manifest of
+//       `provisioners/cnpg` with a namespace of its own and a service account holding exactly the rules its need asks.
 //
 //   cluster shapes: ingress (ingress-nginx, no Gateway API), gateway (Gateway API and one
 //   implementation that programs routes), both (the two), unenforced (a CNI that does not enforce
@@ -72,6 +75,9 @@ const CHART = join(ROOT, "apps/agent/chart");
 const CONTROL_PLANE_CHART = join(ROOT, "apps/control-plane/chart");
 const CHARTS = { agent: CHART, "control-plane": CONTROL_PLANE_CHART };
 const APP = join(CHART, "ci/app");
+// An application that acts in its own namespace and supplies a need type, and one that needs it.
+const PROVISIONER_APP = join(CHART, "ci/provisioner");
+const CLAIMANT_APP = join(CHART, "ci/claimant");
 const KUBE_VERSION = "1.31.0";
 // The control plane the agent configurations enroll against: the `control-plane-only` configuration, a release
 // of its own beside the stack configurations' (`telo`).
@@ -95,6 +101,13 @@ const STUDIO_TLS_SECRET = "telo-studio-tls";
 const INGRESS_NGINX = "https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.12.1/deploy/static/provider/kind/deploy.yaml";
 // Envoy Gateway brings the Gateway API CRDs of its own release, so the pair is always one that was released together.
 const ENVOY_GATEWAY = { chart: "oci://docker.io/envoyproxy/gateway-helm", version: "v1.5.0", namespace: "envoy-gateway-system", class: "eg" };
+// The oldest CloudNativePG the cnpg provisioner works with: it makes a claim's role with `DatabaseRole`.
+const CLOUDNATIVE_PG = {
+  manifest: "https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v1.30.3/cnpg-1.30.3.yaml",
+  sha256: "31b9ff24a7e69de6d2742ffc7f3bfb0363da0a98f5f1495bc625a2ee48177251",
+  namespace: "cnpg-system",
+  postgresql: "ghcr.io/cloudnative-pg/postgresql:18.7-standard-trixie@sha256:098d55e73d851849dc7eb0cc4d7f2c93c33c57696bcccccedbde746641e21b54",
+};
 const NFS_PROVISIONER = { repo: "https://kubernetes-sigs.github.io/nfs-ganesha-server-and-external-provisioner/", chart: "nfs-server-provisioner", version: "1.8.0" };
 const PULL_SECRET = "e2e-pull";
 const TLS_SECRET = "telo-wildcard";
@@ -169,12 +182,13 @@ function configurations() {
         certificates: { external: true },
         storage: { storageClass: "standard" },
         closures: { storageClass: "standard", size: "2Gi", accessMode: "ReadWriteOnce" },
-        limits: { memoryMiB: 4096, preparation },
+        // What its nodes hold: four applications at once, and then a session.
+        limits: { memoryMiB: 4096, instance: { cpuMillicores: 500 }, preparation },
         sessions: { size: "1Gi", containers: { max: 2 } },
         resources: { requests: { cpu: "50m", memory: "64Mi" } },
       }),
       prepare: () => selfSignedSecret("telo-agent", TLS_SECRET),
-      expect: { checks: "pass", route: "ingress", deploy: true, selfUpdate: true, sessionHosts: true, sessions: true },
+      expect: { checks: "pass", route: "ingress", deploy: true, offerings: true, selfUpdate: true, sessionHosts: true, sessions: true },
     },
     {
       // The plan's values-gateway.yaml: a Gateway of the operator's with an HTTPS listener for the base domain (the one
@@ -536,10 +550,20 @@ function assertRights(configuration, objects) {
   const problems = [];
   const role = objects.find((object) => object.kind === "ClusterRole" && object.metadata.name === `${release}-namespace`);
   if (!role) problems.push(`no ClusterRole ${release}-namespace`);
-  for (const rule of role?.rules ?? []) {
+  // What gives an application rights in its own namespace, held to objects named `app` there by the confinement.
+  const written = ["get", "list", "watch", "create", "patch", "delete"];
+  const rbac = "rbac.authorization.k8s.io";
+  const grants = [
+    { apiGroups: [""], resources: ["serviceaccounts"], verbs: written },
+    { apiGroups: [rbac], resources: ["roles", "rolebindings"], verbs: written },
+    { apiGroups: [rbac], resources: ["roles"], verbs: ["escalate", "bind"], resourceNames: ["app"] },
+  ];
+  const grant = (rule) => grants.some((of) => JSON.stringify(of) === JSON.stringify(rule));
+  if ((role?.rules ?? []).filter(grant).length !== grants.length) problems.push(`${release}-namespace does not hold what namespace access takes`);
+  for (const rule of (role?.rules ?? []).filter((rule) => !grant(rule))) {
     if (rule.verbs.some((verb) => FORBIDDEN_VERBS.includes(verb) || verb === "*")) problems.push(`${release}-namespace holds ${rule.verbs} on ${rule.resources}`);
     if (rule.resources.some((resource) => FORBIDDEN_RESOURCES.includes(resource) || resource === "*")) problems.push(`${release}-namespace reaches ${rule.resources}`);
-    if (rule.resources.includes("rolebindings") && rule.verbs.some((verb) => verb !== "get")) problems.push(`${release}-namespace writes rolebindings`);
+    if (rule.resources.some((resource) => ["serviceaccounts", "roles", "rolebindings"].includes(resource))) problems.push(`${release}-namespace holds ${rule.verbs} on ${rule.resources} beside what namespace access takes`);
   }
   for (const object of objects) {
     const bound = ["ClusterRoleBinding", "RoleBinding"].includes(object.kind) && object.roleRef.name === `${release}-namespace`;
@@ -547,6 +571,10 @@ function assertRights(configuration, objects) {
   }
   const bind = objects.find((object) => object.kind === "ClusterRole" && object.metadata.name === `${release}-cluster`)?.rules.find((rule) => rule.verbs.includes("bind"));
   if (JSON.stringify(bind?.resourceNames) !== JSON.stringify([`${release}-namespace`])) problems.push(`${release}-cluster binds more than ${release}-namespace`);
+  const across = objects.find((object) => object.kind === "ClusterRole" && object.metadata.name === `${release}-cluster`)?.rules ?? [];
+  const read = across.filter((rule) => rule.resources.includes("endpointslices"));
+  if (JSON.stringify(read) !== JSON.stringify([{ apiGroups: ["discovery.k8s.io"], resources: ["endpointslices"], verbs: ["get"], resourceNames: ["kubernetes"] }])) problems.push(`${release}-cluster holds ${JSON.stringify(read)} on endpointslices: only get of kubernetes`);
+  if (across.some((rule) => rule.resources.some((resource) => ["serviceaccounts", "roles"].includes(resource)))) problems.push(`${release}-cluster gives rights outside the namespaces the agent binds itself in`);
   const deployment = objects.find((object) => object.kind === "Deployment" && object.metadata.name === release);
   const annotations = deployment?.spec.template.metadata.annotations ?? {};
   if (!annotations["deploy.telo.run/image"] || !annotations["deploy.telo.run/release"]) problems.push("the pod template names no image and release");
@@ -568,15 +596,42 @@ function assertRights(configuration, objects) {
   const slices = role?.rules.find((rule) => rule.resources.includes("endpointslices"));
   if (JSON.stringify(slices) !== JSON.stringify({ apiGroups: ["discovery.k8s.io"], resources: ["endpointslices"], verbs: ["get", "list", "watch", "create", "patch", "delete"] })) problems.push(`${release}-namespace holds ${slices?.verbs ?? "nothing"} on endpointslices`);
   const policy = objects.find((object) => object.kind === "ValidatingAdmissionPolicy");
-  const sliceRule = policy?.spec.validations.find((validation) => validation.expression.includes("EndpointSlice"))?.expression ?? "";
+  const sliceRule = policy?.spec.validations.find((validation) => validation.expression.includes("request.kind.kind != 'EndpointSlice'"))?.expression ?? "";
   if (!sliceRule.includes("object.metadata.name == 'app-activator'") || !sliceRule.includes("size(object.endpoints) <= 1") || !sliceRule.includes(`endpoint.targetRef.namespace == '${release}'`)) problems.push("the confinement does not hold an application's slices to app-activator and one pod of the release namespace");
   if (policy?.spec.failurePolicy !== "Fail" || objects.find((object) => object.kind === "ValidatingAdmissionPolicyBinding")?.spec.validationActions?.join() !== "Deny") problems.push("the confinement does not deny and fail closed");
   const namespacesRule = policy?.spec.matchConstraints.resourceRules.find((rule) => rule.resources.includes("namespaces"));
   if (!namespacesRule?.operations.includes("DELETE")) problems.push("the confinement does not judge the deletion of a namespace");
   const routed = (kind) => policy?.spec.matchConstraints.resourceRules.find((rule) => rule.resources.includes(kind));
-  for (const kind of ["ingresses", "httproutes"]) {
+  const everyRoute = policy?.spec.matchConstraints.resourceRules.find((rule) => rule.apiGroups.includes("gateway.networking.k8s.io"));
+  if (everyRoute?.resources.join() !== "*" || everyRoute.operations.join() !== "CREATE,UPDATE,DELETE") problems.push("the confinement does not judge every object of the Gateway API");
+  for (const kind of ["ingresses", "networkpolicies"]) {
     if (!["CREATE", "UPDATE", "DELETE"].every((operation) => routed(kind)?.operations.includes(operation))) problems.push(`the confinement does not judge the creation, change and deletion of ${kind}`);
   }
+  for (const kind of ["persistentvolumeclaims", "services", "endpoints", "endpointslices"]) {
+    if (!["CREATE", "UPDATE", "DELETE"].every((operation) => routed(kind)?.operations.includes(operation))) problems.push(`the confinement does not judge the creation, change and deletion of ${kind}`);
+  }
+  for (const kind of ["namespaces/status", "namespaces/finalize", "persistentvolumeclaims/status", "services/status", "pods/status", "ingresses/status", "deployments/status", "deployments/scale"]) {
+    if (!routed(kind)?.operations.includes("UPDATE")) problems.push(`the confinement does not judge ${kind}`);
+  }
+  const statuses = policy?.spec.matchConstraints.resourceRules.find((rule) => rule.apiGroups.includes("gateway.networking.k8s.io") && rule.resources.includes("*/status"));
+  if (!statuses?.operations.includes("UPDATE")) problems.push("the confinement does not judge the status of the Gateway API's objects");
+  const prefix = (configuration.chart === "control-plane" ? configuration.values(renderEnv).agent : configuration.values(renderEnv))?.namespacePrefix ?? "telo";
+  const judges = policy?.spec.matchConditions.map((condition) => condition.expression).join(" ") ?? "";
+  if (!judges.includes(`'system:serviceaccount:${release}:${release}'`) || !judges.includes(`startsWith('system:serviceaccount:${prefix}-app-')`) || !judges.includes("endsWith(':app')")) problems.push("the confinement does not judge both the agent's account and an application's");
+  // One of those controllers binds a claim by an update of its volumeName, which the claim's rule refuses.
+  if (!judges.includes("request.kind.kind == 'PersistentVolumeClaim' && request.operation == 'CREATE'")) problems.push("the confinement judges what Kubernetes' controllers change of a claim");
+  const ofAccount = policy?.spec.validations.filter((validation) => validation.expression.startsWith("!variables.byApplication ||")).map((validation) => validation.expression) ?? [];
+  for (const text of ["'RoleBinding'", "'EndpointSlice'", "'Ingress'", "'Namespace'", "'deploy.telo.run/machine'", "'ExternalName'", "loadBalancerIP", "object.spec.egress"]) {
+    if (!ofAccount.some((expression) => expression.includes(text))) problems.push(`the confinement of an application's account says nothing of ${text}`);
+  }
+  for (const kind of ["serviceaccounts", "roles", "rolebindings"]) {
+    if (!["CREATE", "UPDATE", "DELETE"].every((operation) => routed(kind)?.operations.includes(operation))) problems.push(`the confinement does not judge the creation, change and deletion of ${kind}`);
+  }
+  const ofApplication = policy?.spec.variables.find((variable) => variable.name === "ofApplication")?.expression ?? "";
+  if (!ofApplication.includes("it.metadata.name == 'app'") || !ofApplication.includes("-app-')") || !ofApplication.includes("oldObject") || !ofApplication.includes("namespaceObject.metadata.labels['deploy.telo.run/install']")) problems.push("the confinement does not hold what gives rights to objects named app in an application's namespace of this install");
+  const judged = policy?.spec.validations.map((validation) => validation.expression) ?? [];
+  if (!judged.some((expression) => expression.includes("variables.ofApplication") && expression.includes("['ServiceAccount', 'Role', 'RoleBinding']"))) problems.push("the confinement does not judge what gives rights");
+  if (!judged.some((expression) => expression.includes("object.roleRef.kind == 'Role'") && expression.includes("object.roleRef.name == 'app'") && expression.includes("object.subjects[0].namespace == object.metadata.namespace"))) problems.push("the confinement does not hold the RoleBinding app to the Role and the account app of its namespace");
   const routeRule = policy?.spec.validations.find((validation) => validation.expression.includes("startsWith('control-plane-')"))?.expression ?? "";
   if (!routeRule.includes("request.namespace != '") || !routeRule.includes("path.backend.service.name ==") || !routeRule.includes("ref.name ==")) problems.push("the confinement does not hold the release namespace's routes to a name and a backend");
   const agentContainer = deployment?.spec.template.spec.containers[0];
@@ -598,6 +653,16 @@ function activatorProblems(configuration, objects, rule) {
   const config = rendered ? parse(rendered) : {};
   const [first, last] = (config.kubernetes?.activatorPortRange ?? "").split("-").map(Number);
   if (JSON.stringify(rule?.ports) !== JSON.stringify([{ port: first, endPort: last, protocol: "TCP" }]) || !(first < last)) problems.push(`the activator listens at ${config.kubernetes?.activatorPortRange}, and the NetworkPolicy admits ${JSON.stringify(rule?.ports)}`);
+  // An offering's claimants are admitted by the agent, at ports of either range: what the chart lets it write.
+  const [least, most] = (config.kubernetes?.claimantPortRange ?? "").split("-").map(Number);
+  if (!(least < most) || (least <= last && first <= most)) problems.push(`claimants reach the activator at ${config.kubernetes?.claimantPortRange}, which is no range apart from ${config.kubernetes?.activatorPortRange}`);
+  const policies = objects.find((object) => object.kind === "Role" && object.metadata.name === configuration.release)?.rules.filter((of) => of.resources.includes("networkpolicies"));
+  if (JSON.stringify(policies) !== JSON.stringify([{ apiGroups: ["networking.k8s.io"], resources: ["networkpolicies"], verbs: ["get", "list", "watch", "create", "patch", "delete"] }])) problems.push(`Role ${configuration.release} holds ${JSON.stringify(policies)} on networkpolicies`);
+  const confinement = objects.find((object) => object.kind === "ValidatingAdmissionPolicy")?.spec;
+  const held = confinement?.validations.find((validation) => validation.expression.includes("request.kind.kind != 'NetworkPolicy' || request.namespace != '"))?.expression ?? "";
+  const wanted = [`startsWith('${configuration.release}-offering-')`, "matches('^[0-9a-f]{16}$')", `ownerReferences[0].name == '${configuration.release}-relay'`, "!has(peer.ipBlock) && !has(peer.podSelector)", "size(rule.from) > 0", "!has(port.endPort)", `port.port >= ${first} && port.port <= ${last}`, `port.port >= ${least} && port.port <= ${most}`];
+  const missing = wanted.filter((text) => !held.includes(text));
+  if (missing.length > 0) problems.push(`the confinement does not hold the release namespace's NetworkPolicies to an offering's: it says nothing of ${missing.join(", ")}`);
   const gateway = values.routing?.mode === "gateway" || (values.gateway?.name && (values.routing?.mode ?? "auto") === "auto");
   const planes = gateway ? values.gateway.dataPlaneNamespaces ?? [] : [];
   const layer = planes.length > 0
@@ -1253,10 +1318,12 @@ async function verify(configuration, { target, env, ...images }) {
     await checkRelayUnreachable(prefix, release);
     await checkRelaySlices(release);
     await checkAnswers(host, expect.route);
+    checkAccessConfined(release, host.namespace);
+    if (expect.offerings) await checkOfferings(configuration, target, prefix, host.namespace);
     if (expect.sleeps) await checkSleepsAndWakes(host, expect.route, prefix, release);
     if (expect.sessionHosts) await checkSessionHosts(prefix);
     if (expect.sessions) await checkSessions({ name: configuration.name, plane: currentPlane, target, prefix, route: expect.route });
-    await checkUninstallKeepsApps(configuration, target, prefix, env);
+    await checkUninstallKeepsApps(configuration, target, host.namespace, env);
     if (expect.selfUpdate) await checkSelfUpdate(configuration, images);
   } else {
     await checkNothingScheduled(configuration, target, prefix);
@@ -1276,18 +1343,126 @@ async function checkTarget(target, mode) {
   });
 }
 
+/** What an account tried has to be refused, by one of `says` where any is named. */
+function mustBeRefused(name, result, ...says) {
+  if (result.ok) throw new Error(`the dry run of ${name} succeeded; it must be refused`);
+  if (says.length > 0 && !says.some((by) => result.output.includes(by))) throw new Error(`${name} is refused, but not by ${says.join(" or ")}:\n${result.output}`);
+  console.log(`refused: ${name}`);
+}
+
+const RBAC = "rbac.authorization.k8s.io";
+const accountOf = (namespace, name = "app") => ({ apiVersion: "v1", kind: "ServiceAccount", metadata: { name, namespace } });
+const roleOf = (namespace, name = "app") => ({ apiVersion: `${RBAC}/v1`, kind: "Role", metadata: { name, namespace }, rules: [{ apiGroups: ["acme.example"], resources: ["queues"], verbs: ["get"] }] });
+const roleBindingOf = (namespace, roleRef = { kind: "Role", name: "app" }, subject = { name: "app", namespace }) => ({
+  apiVersion: `${RBAC}/v1`, kind: "RoleBinding", metadata: { name: "app", namespace },
+  roleRef: { apiGroup: RBAC, ...roleRef }, subjects: [{ kind: "ServiceAccount", ...subject }],
+});
+
+/**
+ * The agent gives rights by the account, the Role and the RoleBinding `app` of an application's own namespace alone.
+ * Applied server-side, as the agent writes: its `escalate` and `bind` are on a name, which a create does not carry.
+ */
+function checkAccessConfined(release, namespace) {
+  const as = `--as=${agentAccount(release)}`;
+  const tried = (manifest) => tryRun("kubectl", ["apply", "--server-side", "--dry-run=server", as, "-f", "-"], { input: JSON.stringify(manifest) });
+  for (const manifest of [accountOf(namespace), roleOf(namespace), roleBindingOf(namespace)]) {
+    const result = tried(manifest);
+    if (!result.ok) throw new Error(`the agent may not make the ${manifest.kind} app in ${namespace}: ${result.output}`);
+  }
+  const policy = `ValidatingAdmissionPolicy '${release}-confinement'`;
+  // RBAC refuses what the agent holds no `escalate` or `bind` on before any admission policy is asked.
+  const unheld = "attempting to grant RBAC permissions not currently held";
+  mustBeRefused("another account in an application's namespace", tried(accountOf(namespace, "other")), policy);
+  mustBeRefused("another Role in an application's namespace", tried(roleOf(namespace, "other")), policy, unheld);
+  mustBeRefused("a RoleBinding app to another Role", tried(roleBindingOf(namespace, { kind: "Role", name: "other" })), policy, unheld, "not found");
+  mustBeRefused("a RoleBinding app to a ClusterRole", tried(roleBindingOf(namespace, { kind: "ClusterRole", name: "cluster-admin" })), policy, unheld);
+  mustBeRefused("a RoleBinding app to an account of another namespace", tried(roleBindingOf(namespace, undefined, { name: "app", namespace: "default" })), policy);
+  for (const manifest of [accountOf(release), roleOf(release), roleBindingOf(release)]) mustBeRefused(`a ${manifest.kind} app in the release namespace`, tried(manifest));
+  mustBeRefused("deleting the RoleBinding agent", tryRun("kubectl", ["-n", namespace, "delete", "rolebinding", "agent", "--dry-run=server", as]), policy);
+}
+
+const confinedClaim = (namespace, spec = {}) => ({ apiVersion: "v1", kind: "PersistentVolumeClaim", metadata: { name: "e2e", namespace }, spec: { accessModes: ["ReadWriteOnce"], resources: { requests: { storage: "1Gi" } }, ...spec } });
+
+/**
+ * What the account `app` of an application may do of its namespace is what its Role says, and nothing that reaches beyond
+ * it, though it held every right there: which it is given for as long as this looks. (A claim's data source in another
+ * namespace is not tried: an API server without that feature drops the field before the policy is asked.)
+ */
+function checkApplicationConfined(release, namespace) {
+  const policy = `ValidatingAdmissionPolicy '${release}-confinement'`;
+  const as = `--as=system:serviceaccount:${namespace}:app`;
+  const tried = (manifest, account = as) => tryRun("kubectl", ["create", "--dry-run=server", account, "-f", "-"], { input: JSON.stringify({ ...manifest, metadata: { name: "e2e", namespace, ...manifest.metadata } }) });
+  const service = (spec, metadata = {}) => ({ apiVersion: "v1", kind: "Service", metadata, spec: { ports: [{ port: 80 }], ...spec } });
+  const networkPolicy = (spec) => ({ apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy", spec: { podSelector: { matchLabels: { "cnpg.io/cluster": "postgres" } }, ...spec } });
+  // What the agent would have made: a claim that waits for a volume, and an Ingress.
+  const agents = { name: "e2e-agents", namespace, labels: { "deploy.telo.run/machine": "e2e" } };
+  const pending = confinedClaim(namespace, { storageClassName: "" });
+  const routedHere = { apiVersion: "networking.k8s.io/v1", kind: "Ingress", metadata: agents, spec: { defaultBackend: { service: { name: "app", port: { number: 80 } } } } };
+  kubectl(["create", "-f", "-"], { input: JSON.stringify({ ...pending, metadata: agents }) });
+  kubectl(["create", "-f", "-"], { input: JSON.stringify(routedHere) });
+  kubectl(["-n", namespace, "create", "rolebinding", "e2e", "--clusterrole=cluster-admin", `--serviceaccount=${namespace}:app`]);
+  try {
+    const admitted = {
+      "a LoadBalancer Service": service({ type: "LoadBalancer", externalTrafficPolicy: "Local", loadBalancerSourceRanges: ["192.0.2.0/24"] }),
+      "a claim": confinedClaim(namespace),
+      "a NetworkPolicy letting others in": networkPolicy({ policyTypes: ["Ingress"], ingress: [{ from: [{ ipBlock: { cidr: "192.0.2.0/24" } }], ports: [{ port: 5432 }] }] }),
+    };
+    for (const [name, manifest] of Object.entries(admitted)) {
+      const result = tried(manifest);
+      if (!result.ok) throw new Error(`the account app of ${namespace} may not make ${name}: ${result.output}`);
+    }
+    const ingress = (annotations) => ({ apiVersion: "networking.k8s.io/v1", kind: "Ingress", metadata: { annotations }, spec: { rules: [{ host: "x.example.com", http: { paths: [{ path: "/", pathType: "Prefix", backend: { service: { name: "x", port: { number: 80 } } } }] } }] } });
+    const refused = {
+      "a Service with an external address": service({ externalIPs: ["192.0.2.1"] }),
+      "a Service naming a host": { apiVersion: "v1", kind: "Service", spec: { type: "ExternalName", externalName: "kubernetes.default.svc" } },
+      "a Service asking for a load balancer's address": service({ type: "LoadBalancer", loadBalancerIP: "192.0.2.1" }),
+      "a Service a DNS controller follows": service({}, { annotations: { "external-dns.alpha.kubernetes.io/hostname": "x.example.com" } }),
+      "a claim naming a volume": confinedClaim(namespace, { volumeName: "some-volume" }),
+      "an Ingress": ingress({}),
+      "an Ingress that configures the controller": ingress({ "nginx.ingress.kubernetes.io/server-snippet": "location /x { return 200; }" }),
+      "an EndpointSlice": { apiVersion: "discovery.k8s.io/v1", kind: "EndpointSlice", addressType: "IPv4", endpoints: [{ addresses: ["192.0.2.1"] }], ports: [{ port: 80 }] },
+      Endpoints: { apiVersion: "v1", kind: "Endpoints", subsets: [{ addresses: [{ ip: "192.0.2.1" }], ports: [{ port: 80 }] }] },
+      "a NetworkPolicy opening a way out": networkPolicy({ policyTypes: ["Egress"], egress: [{ to: [{ ipBlock: { cidr: "169.254.169.254/32" } }] }] }),
+      "a ServiceAccount": accountOf(namespace, "e2e"),
+      "a Role": roleOf(namespace, "e2e"),
+      "a RoleBinding": { ...roleBindingOf(namespace), metadata: { name: "e2e-other", namespace } },
+    };
+    for (const [name, manifest] of Object.entries(refused)) mustBeRefused(`${name} of the account app`, tried(manifest), policy);
+    const dry = ["--dry-run=server", as];
+    mustBeRefused("the account app relabelling its namespace", tryRun("kubectl", ["label", "namespace", namespace, "pod-security.kubernetes.io/enforce=privileged", "--overwrite", ...dry]), policy);
+    const relabel = { metadata: { labels: { "pod-security.kubernetes.io/enforce": "privileged" } } };
+    mustBeRefused("the account app relabelling its namespace through its status", tryRun("kubectl", ["patch", "namespace", namespace, "--subresource=status", "--type=merge", "-p", JSON.stringify(relabel), ...dry]), policy);
+    const relabelled = JSON.parse(kubectl(["get", "namespace", namespace, "-o", "json"]));
+    Object.assign(relabelled.metadata.labels, relabel.metadata.labels);
+    mustBeRefused("the account app relabelling its namespace through finalize", tryRun("kubectl", ["replace", "--raw", `/api/v1/namespaces/${namespace}/finalize?dryRun=All`, "-f", "-", as], { input: JSON.stringify(relabelled) }), policy);
+    const annotate = { metadata: { annotations: { "nginx.ingress.kubernetes.io/server-snippet": "location /x { return 200; }" } } };
+    mustBeRefused("the account app annotating an Ingress through its status", tryRun("kubectl", ["-n", namespace, "patch", "ingress", agents.name, "--subresource=status", "--type=merge", "-p", JSON.stringify(annotate), ...dry]), policy);
+    mustBeRefused("the account app deleting the agent's NetworkPolicy", tryRun("kubectl", ["-n", namespace, "delete", "networkpolicy", "deny-all", ...dry]), policy);
+    mustBeRefused("the account app deleting the agent's Service", tryRun("kubectl", ["-n", namespace, "delete", "service", "app", ...dry]), policy);
+    mustBeRefused("the account app deleting the agent's claim", tryRun("kubectl", ["-n", namespace, "delete", "persistentvolumeclaim", agents.name, ...dry]), policy);
+    mustBeRefused("the account app deleting a Service's endpoints", tryRun("kubectl", ["-n", namespace, "delete", "endpointslice", "-l", "kubernetes.io/service-name=app", ...dry]), policy);
+    // Where the controller manager runs under one identity, it is that user which binds a volume to a claim.
+    const binds = tryRun("kubectl", ["-n", namespace, "patch", "persistentvolumeclaim", agents.name, "--type=merge", "-p", JSON.stringify({ spec: { volumeName: "some-volume" } }), "--dry-run=server", "--as=system:kube-controller-manager", "--as-group=system:masters"]);
+    if (!binds.ok) throw new Error(`the controller manager may not bind a claim of ${namespace} to a volume: ${binds.output}`);
+    mustBeRefused("the account app saying where a Service is reached", tryRun("kubectl", ["-n", namespace, "patch", "service", "app", "--subresource=status", "--type=merge", "-p", JSON.stringify({ status: { loadBalancer: { ingress: [{ ip: "192.0.2.1" }] } } }), ...dry]), policy);
+    // What a StatefulSet of it asks for is made by Kubernetes' controller.
+    mustBeRefused("a StatefulSet's claim naming a volume", tried(confinedClaim(namespace, { volumeName: "some-volume" }), "--as=system:serviceaccount:kube-system:statefulset-controller"), policy);
+  } finally {
+    kubectl(["-n", namespace, "delete", "rolebinding", "e2e"]);
+    kubectl(["-n", namespace, "delete", `persistentvolumeclaim/${agents.name}`, `ingress/${agents.name}`]);
+  }
+}
+
 /** The agent's account as the cluster sees it: nothing beyond its confinement. */
 function checkRights(release, prefix) {
   const as = `--as=${agentAccount(release)}`;
-  for (const [verb, what, ...where] of [["get", "secrets", "-n", "kube-system"], ["list", "secrets", "-A"], ["create", "pods", "-n", "kube-system"], ["bind", "clusterroles"]]) {
+  for (const [verb, what, ...where] of [["get", "secrets", "-n", "kube-system"], ["list", "secrets", "-A"], ["create", "pods", "-n", "kube-system"], ["bind", "clusterroles"], ["create", "serviceaccounts", "-n", "kube-system"], ["create", "roles", "-n", "kube-system"], ["escalate", "roles/app", "-n", "kube-system"], ["bind", "roles/app", "-n", "kube-system"]]) {
     const answer = tryRun("kubectl", ["auth", "can-i", verb, what, as, ...where]).output.trim();
     if (!answer.startsWith("no")) throw new Error(`${as} can ${verb} ${what} ${where.join(" ")}: ${answer}`);
   }
   const refused = (name, manifest, ...says) => {
     const result = tryRun("kubectl", ["create", "--dry-run=server", as, "-f", "-"], { input: JSON.stringify(manifest) });
-    if (result.ok) throw new Error(`the dry run of ${name} as the agent succeeded; it must be refused`);
-    if (says.length > 0 && !says.some((by) => result.output.includes(by))) throw new Error(`${name} is refused, but not by ${says.join(" or ")}:\n${result.output}`);
-    console.log(`refused as the agent: ${name}`);
+    mustBeRefused(name, result, ...says);
   };
   const policy = `ValidatingAdmissionPolicy '${release}-confinement'`;
   const binding = (namespace, roleName, subject) => ({
@@ -1312,6 +1487,31 @@ function checkRights(release, prefix) {
   refused("an EndpointSlice of another Service in the release namespace", slice("x", release, "x"), policy);
   refused("an EndpointSlice where no application runs", slice("app-activator", state, "app"), policy);
   refused("a Service with an external address", { apiVersion: "v1", kind: "Service", metadata: { name: "s", namespace: state }, spec: { ports: [{ port: 80 }], externalIPs: ["192.0.2.1"] } }, policy);
+  // Who reaches its pod is the chart's to say, but for the claimants of an offering at the activator's ports.
+  const labels = (name) => ({ "kubernetes.io/metadata.name": name, "deploy.telo.run/install": release });
+  const admitting = (change = () => {}) => {
+    const peer = { namespaceSelector: { matchLabels: labels(`${prefix}-app-e2e`) } };
+    const manifest = {
+      apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy",
+      metadata: { name: `${release}-offering-0123456789abcdef`, namespace: release, ownerReferences: [{ apiVersion: "v1", kind: "Service", name: `${release}-relay`, uid: "e2e" }] },
+      spec: { podSelector: { matchLabels: { "deploy.telo.run/role": "agent", "deploy.telo.run/install": release } }, policyTypes: ["Ingress"], ingress: [{ from: [peer], ports: [{ protocol: "TCP", port: 10000 }, { protocol: "TCP", port: 20000 }] }] },
+    };
+    change(manifest, manifest.spec.ingress[0], peer);
+    return manifest;
+  };
+  const written = tryRun("kubectl", ["create", "--dry-run=server", as, "-f", "-"], { input: JSON.stringify(admitting()) });
+  if (!written.ok) throw new Error(`the agent may not admit an offering's claimants to its activator: ${written.output}`);
+  refused("a NetworkPolicy x in the release namespace", admitting((policy) => { policy.metadata.name = "x"; }), policy);
+  refused("one the relay Service does not own", admitting((policy) => { delete policy.metadata.ownerReferences; }), policy);
+  refused("one selecting every pod", admitting((policy) => { policy.spec.podSelector = {}; }), policy);
+  refused("one opening a way out", admitting((policy) => { policy.spec.policyTypes.push("Egress"); policy.spec.egress = [{}]; }), policy);
+  refused("one admitting everybody", admitting((_, rule) => { delete rule.from; }), policy);
+  refused("one admitting an address", admitting((_, rule) => { rule.from = [{ ipBlock: { cidr: "0.0.0.0/0" } }]; }), policy);
+  refused("one admitting a session", admitting((_, rule, peer) => { peer.namespaceSelector.matchLabels = labels(`${prefix}-session-e2e`); }), policy);
+  refused("one admitting another install", admitting((_, rule, peer) => { peer.namespaceSelector.matchLabels["deploy.telo.run/install"] = "other"; }), policy);
+  refused("one admitting to the relay", admitting((_, rule) => { rule.ports = [{ protocol: "TCP", port: 8443 }]; }), policy);
+  refused("one admitting to a range", admitting((_, rule) => { rule.ports = [{ protocol: "TCP", port: 10000, endPort: 19999 }]; }), policy);
+  mustBeRefused("deleting the chart's NetworkPolicy", tryRun("kubectl", ["-n", release, "delete", "networkpolicy", release, "--dry-run=server", as]), policy);
   // A namespace the agent did not make, which its rights alone let it delete: the release's own. (`default` would prove
   // nothing: the API server keeps it from deletion itself, before the policy is asked.)
   const deleted = tryRun("kubectl", ["delete", "namespace", release, "--dry-run=server", as]);
@@ -1334,25 +1534,186 @@ async function deployApp(configuration, target, prefix) {
   return { namespace: space, host: `${space.slice(`${prefix}-app-`.length)}.${configuration.baseDomain ?? BASE_DOMAIN}` };
 }
 
-/** A pod of an application cannot connect to `what`: each of the `addresses` (host:port) is refused or dropped. */
-async function checkUnreachable(prefix, what, addresses) {
-  await until("an application namespace", 30, () => ({ ok: releaseNamespaces(prefix).length > 0 }));
-  const namespace = releaseNamespaces(prefix)[0];
+/** What a pod with these labels says of a shell command it runs in `namespace`, ended within `seconds`. */
+async function saidIn(namespace, command, labels = {}, seconds = 120) {
   const probe = {
-    apiVersion: "v1", kind: "Pod", metadata: { name: "reach-probe", namespace },
+    apiVersion: "v1", kind: "Pod", metadata: { name: "reach-probe", namespace, labels },
     spec: {
       restartPolicy: "Never",
       securityContext: { runAsNonRoot: true, runAsUser: 1000, seccompProfile: { type: "RuntimeDefault" } },
-      containers: [{ name: "probe", image: BUSYBOX_IMAGE, command: ["sh", "-c", addresses.map((address) => `nc -z -w 3 ${address.replace(/:(?=[^:]*$)/, " ")} && echo "REACHED ${address}" || echo "BLOCKED ${address}"`).join("; ")], securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } } }],
+      containers: [{ name: "probe", image: BUSYBOX_IMAGE, command: ["sh", "-c", command], securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } } }],
     },
   };
   kubectl(["create", "-f", "-"], { input: JSON.stringify(probe) });
-  await until("the reach probe ends", 120, () => ({ ok: /Succeeded|Failed/.test(kubectl(["-n", namespace, "get", "pod", "reach-probe", "-o", "jsonpath={.status.phase}"])) }));
+  await until(`the probe of ${namespace} ends`, seconds, () => ({ ok: /Succeeded|Failed/.test(kubectl(["-n", namespace, "get", "pod", "reach-probe", "-o", "jsonpath={.status.phase}"])) }));
   const said = kubectl(["-n", namespace, "logs", "reach-probe"]);
-  kubectl(["-n", namespace, "delete", "pod", "reach-probe", "--wait=false"]);
-  const blocked = said.split("\n").filter((line) => line.startsWith("BLOCKED")).length;
-  if (blocked !== addresses.length) throw new Error(`an application pod reached ${what}: ${said}`);
+  // Waited for: the next of the namespace has its name.
+  kubectl(["-n", namespace, "delete", "pod", "reach-probe", "--grace-period=0", "--force"]);
+  return said;
+}
+
+/** Which of the `addresses` (host:port) a pod with these labels connects to from `namespace`. */
+async function reachedFrom(namespace, addresses, labels = {}) {
+  const said = await saidIn(namespace, addresses.map((address) => `nc -z -w 3 ${address.replace(/:(?=[^:]*$)/, " ")} && echo "REACHED ${address}" || echo "BLOCKED ${address}"`).join("; "), labels);
+  const lines = said.split("\n");
+  const unsaid = addresses.filter((address) => !lines.includes(`REACHED ${address}`) && !lines.includes(`BLOCKED ${address}`));
+  if (unsaid.length > 0) throw new Error(`the reach probe of ${namespace} says nothing of ${unsaid.join()}: ${said}`);
+  return addresses.filter((address) => lines.includes(`REACHED ${address}`));
+}
+
+/** A pod of an application cannot connect to `what`: each of the `addresses` (host:port) is refused or dropped. */
+async function checkUnreachable(prefix, what, addresses) {
+  await until("an application namespace", 30, () => ({ ok: releaseNamespaces(prefix).length > 0 }));
+  const reached = await reachedFrom(releaseNamespaces(prefix)[0], addresses);
+  if (reached.length > 0) throw new Error(`an application pod reached ${what}: ${reached.join()}`);
   console.log(`an application pod cannot reach ${what}`);
+}
+
+/**
+ * An application of a listed project acts in its own namespace, and may no more once the project is off the list, its
+ * pods running on; an offering of it is claimed from; and who claims reaches its port and not its provisioner's, while
+ * an application that claims nothing (`bystander`) reaches neither.
+ */
+async function checkOfferings(configuration, target, prefix, bystander) {
+  const project = `e2e-${configuration.name}`;
+  const deploy = (path) => telo(["deploy", path, "--create", "--project", project, "-s", "production", "--target", target, "--telo", thisTelo()]);
+  const madeSince = (before) => releaseNamespaces(prefix).find((name) => !before.includes(name)) ?? (() => { throw new Error(`no application namespace was made beside ${before.join()}`); })();
+  const allow = (ids) => teloCli(["deploy", "targets", "update", target, "--set", `namespaceAccess.allowedProjectIds=${JSON.stringify(ids)}`]);
+  const podOf = (namespace) => JSON.parse(kubectl(["-n", namespace, "get", "pods", "-l", "deploy.telo.run/workload=app", "-o", "json"])).items[0];
+
+  // Before the refused deployment, whose environment may have its namespace already.
+  const before = releaseNamespaces(prefix);
+  const unlisted = deploy(PROVISIONER_APP);
+  if (unlisted.ok || !unlisted.output.includes(`does not allow namespace access for project ${project}`)) throw new Error(`a project off the list is not refused namespace access: ${unlisted.output}`);
+  const listed = JSON.parse(teloCli(["deploy", "projects", "list", "-o", "json"]));
+  const id = listed.projects.find((one) => one.slug === project)?.id;
+  if (!id) throw new Error(`project ${project} is not among ${JSON.stringify(listed)}`);
+  allow([id]);
+  const deployed = deploy(PROVISIONER_APP);
+  if (!deployed.ok) throw new Error(`the provisioner is not deployed: ${deployed.output}`);
+  const provisioner = madeSince(before);
+  // Made by the application itself, as it started.
+  kubectl(["-n", provisioner, "get", "configmap", "made"]);
+  const plain = podOf(bystander).spec;
+  if (plain.serviceAccountName !== "default" || plain.automountServiceAccountToken !== false) throw new Error(`an application that asks for no namespace access runs as ${plain.serviceAccountName} in ${bystander}`);
+
+  teloCli(["deploy", "offerings", "create", "e2e", "provisioner", "-s", "production", "--project", project, "--allow-project", project]);
+  await until("the offering says what it supplies", 180, () => {
+    const result = telo(["deploy", "offerings", "list"]);
+    return { ok: result.ok && result.output.includes("postgres/DatabaseAccess"), detail: result.output };
+  });
+  const others = releaseNamespaces(prefix);
+  const claiming = deploy(CLAIMANT_APP);
+  if (!claiming.ok) throw new Error(`the claimant is not deployed: ${claiming.output}`);
+  const claimant = madeSince(others);
+  const pod = podOf(provisioner);
+  const [entry, ...entries] = JSON.parse(kubectl(["-n", provisioner, "get", "service", "app", "-o", "json"])).spec.ports;
+  const ports = pod.spec.containers.find((container) => container.name === "app").ports.map((port) => port.containerPort);
+  const called = ports.filter((port) => port !== entry.targetPort);
+  if (entries.length !== 0 || called.length !== 1) throw new Error(`Service app of ${provisioner} has ${entries.length + 1} entries for ports ${ports.join()}: one, and none for the provisioner's`);
+  const claimed = `app.${provisioner}.svc.cluster.local:${entry.port}`;
+  const addresses = [claimed, `${pod.status.podIP}:${called[0]}`];
+  // As the application's own pods are: under the policies that select them.
+  const asApplication = { "deploy.telo.run/workload": "app" };
+  // A network learns of a pod's address a moment after the pod runs, and lets it nowhere before.
+  await until(`${claimant} reaches ${claimed}`, 60, async () => {
+    const reached = await reachedFrom(claimant, addresses, asApplication);
+    if (reached.includes(addresses[1])) throw new Error(`the claimant reaches the provisioner's port ${addresses[1]}`);
+    return { ok: reached.join() === claimed, detail: reached.join() || "nothing" };
+  });
+  const elsewhere = await reachedFrom(bystander, addresses, asApplication);
+  if (elsewhere.length > 0) throw new Error(`an application that claims nothing reaches ${elsewhere.join()}`);
+  checkApplicationConfined(configuration.release, provisioner);
+  await checkOfferingSleeps(configuration, target, prefix, { project, madeSince, bystander, provisioner, claimant, claimed });
+
+  const woken = podOf(provisioner);
+  allow([]);
+  await until(`the rights in ${provisioner} are gone`, 60, () => {
+    const left = tryRun("kubectl", ["-n", provisioner, "get", "roles,rolebindings", "-o", "name"]);
+    return { ok: left.ok && !left.output.includes("/app"), detail: left.output };
+  });
+  const may = tryRun("kubectl", ["-n", provisioner, "auth", "can-i", "get", "configmaps", `--as=system:serviceaccount:${provisioner}:app`]).output.trim();
+  if (!may.startsWith("no")) throw new Error(`the application of ${provisioner} may still act there: ${may}`);
+  if (podOf(provisioner)?.metadata.uid !== woken.metadata.uid) throw new Error(`taking the project off the list remade the pod of ${provisioner}`);
+  // The nodes are the sessions' from here on.
+  for (const app of ["provisioner", "provisioner-beside", "claimant"]) teloCli(["deploy", "suspend", app, "-s", "production", "--project", project]);
+  console.log(`${claimant} claims from ${provisioner}, which acted in its namespace while its project was listed`);
+}
+
+/**
+ * An offering that scales to zero is stopped though somebody claims from it, and a connection of who claims starts it and
+ * is answered. Asleep, its port and the activator's are reached by nobody else: not by an application that claims
+ * nothing, nor from a namespace labelled as a session's, as another install's application's or as nobody's; and who
+ * claims from it reaches another offering that sleeps neither way. Its policy is one through all of it.
+ */
+async function checkOfferingSleeps(configuration, target, prefix, { project, madeSince, bystander, provisioner, claimant, claimed }) {
+  const { release } = configuration;
+  const asApplication = { "deploy.telo.run/workload": "app" };
+  const before = releaseNamespaces(prefix);
+  const beside = "provisioner-beside";
+  const deployed = telo(["deploy", PROVISIONER_APP, "--create", "--accept-source", "--name", beside, "--project", project, "-s", "production", "--target", target, "--telo", thisTelo()]);
+  if (!deployed.ok) throw new Error(`another provisioner is not deployed: ${deployed.output}`);
+  const another = madeSince(before);
+  teloCli(["deploy", "offerings", "create", "e2e-beside", beside, "-s", "production", "--project", project, "--allow-project", project]);
+  for (const app of ["provisioner", beside]) teloCli(["deploy", "scale", app, "-s", "production", "--project", project, "--scale-to-zero"]);
+
+  const admits = () => JSON.parse(kubectl(["-n", release, "get", "networkpolicies", "-l", "deploy.telo.run/machine", "-o", "json"])).items.map((policy) => ({ name: policy.metadata.name, uid: policy.metadata.uid, generation: policy.metadata.generation, spec: policy.spec }));
+  const instances = (namespace) => kubectl(["-n", namespace, "get", "pods", "-l", "deploy.telo.run/workload=app", "-o", "name"]).split("\n").filter(Boolean).length;
+  const activatorOf = (namespace) => {
+    const found = tryRun("kubectl", ["-n", namespace, "get", "endpointslice", "app-activator", "-o", "json"]);
+    return found.ok ? JSON.parse(found.stdout) : undefined;
+  };
+  for (const namespace of [provisioner, another]) {
+    await until(`the offering of ${namespace} is stopped once nobody uses it`, 900, () => ({ ok: instances(namespace) === 0 && activatorOf(namespace) !== undefined, detail: `${instances(namespace)} instances` }));
+  }
+  const held = (namespace) => {
+    const slice = activatorOf(namespace);
+    // A port with a public address is listened for among the routing layer's, any other among the claimants'.
+    const routed = kubectl(["-n", namespace, "get", "ingresses", "-o", "name"]).trim() !== "";
+    const [least, most] = routed ? [20000, 29999] : [10000, 19999];
+    if (slice.ports.length !== 1 || !(slice.ports[0].port >= least && slice.ports[0].port <= most)) throw new Error(`app-activator of ${namespace} names ports ${JSON.stringify(slice.ports)}: one from ${least} to ${most}`);
+    return `${slice.endpoints[0].addresses[0]}:${slice.ports[0].port}`;
+  };
+  const asleep = admits();
+  const [{ from, ports }] = asleep[0]?.spec.ingress ?? [{}];
+  const admitted = from?.map((peer) => peer.namespaceSelector.matchLabels["kubernetes.io/metadata.name"]).join();
+  if (asleep.length !== 1 || admitted !== claimant || ports.map((port) => port.port).join() !== held(provisioner).split(":").at(-1)) throw new Error(`the agent's pod admits ${JSON.stringify(asleep)}: ${claimant} at ${held(provisioner)} alone`);
+
+  const addresses = [claimed, held(provisioner)];
+  const theirs = [claimed.replace(provisioner, another), held(another)];
+  const nobody = async (who, namespace, tried, labels) => {
+    const reached = await reachedFrom(namespace, tried, labels);
+    if (reached.length > 0) throw new Error(`${who} reaches ${reached.join()} while the offering sleeps`);
+    console.log(`${who} reaches nothing of an offering that sleeps`);
+  };
+  await nobody("an application that claims nothing", bystander, addresses, asApplication);
+  await nobody("an application that claims from another offering", claimant, theirs, asApplication);
+  // Namespaces of nobody's network policies, so that what keeps them out is who the agent's pod and the offering admit.
+  const strangers = {
+    "a session": [`${prefix}-session-e2e-stranger`, { "deploy.telo.run/role": "session", "deploy.telo.run/install": release }],
+    "another install's application": [`${prefix}-app-e2e-stranger`, { "deploy.telo.run/role": "environment", "deploy.telo.run/install": "other" }],
+    "a namespace of nobody's": ["e2e-stranger", {}],
+  };
+  for (const [who, [namespace, labels]] of Object.entries(strangers)) {
+    apply(JSON.stringify({ apiVersion: "v1", kind: "Namespace", metadata: { name: namespace, labels } }));
+    try {
+      // Made by Kubernetes a moment after the namespace, and no pod is admitted before.
+      await until(`the account default of ${namespace}`, 60, () => ({ ok: tryRun("kubectl", ["-n", namespace, "get", "serviceaccount", "default"]).ok }));
+      await nobody(who, namespace, addresses, {});
+    } finally {
+      kubectl(["delete", "namespace", namespace, "--wait=true"]);
+    }
+  }
+  if (instances(provisioner) !== 0 || instances(another) !== 0) throw new Error("whoever claims nothing of an offering woke it");
+
+  const answered = await saidIn(claimant, `wget -T 180 -q -O - http://${claimed}/`, asApplication, 240);
+  if (!answered.includes("data")) throw new Error(`the connection that woke ${provisioner} is answered ${answered || "nothing"}`);
+  await until(`${provisioner} runs and nothing of it leads to the agent`, 60, () => ({ ok: instances(provisioner) === 1 && activatorOf(provisioner) === undefined, detail: `${instances(provisioner)} instances` }));
+  if (JSON.stringify(admits()) !== JSON.stringify(asleep)) throw new Error(`waking changed who the agent's pod admits: ${JSON.stringify(asleep)} is ${JSON.stringify(admits())}`);
+  // What the rest of the run looks at runs.
+  for (const app of ["provisioner", beside]) teloCli(["deploy", "scale", app, "-s", "production", "--project", project, "--no-scale-to-zero"]);
+  await until("both offerings run, and the agent's pod admits nobody of theirs", 180, () => ({ ok: instances(provisioner) === 1 && instances(another) === 1 && admits().length === 0, detail: `${instances(provisioner)} and ${instances(another)} instances, ${admits().length} policies` }));
+  console.log(`${claimant} woke ${provisioner}, which slept while nobody used it`);
 }
 
 const checkRelayUnreachable = (prefix, release) =>
@@ -1838,11 +2199,10 @@ async function checkSessions({ name, plane, target, prefix, route, maxSessions =
 }
 
 /** `helm uninstall` leaves applications able to restart, and installing again is the same target. */
-async function checkUninstallKeepsApps(configuration, target, prefix, env) {
+async function checkUninstallKeepsApps(configuration, target, space, env) {
   const { release } = configuration;
   const before = await targetId(target);
   run("helm", ["uninstall", release, "--namespace", release, "--wait", "--timeout", "3m"], { stdio: ["pipe", "inherit", "inherit"] });
-  const space = releaseNamespaces(prefix)[0];
   kubectl(["-n", space, "delete", "pod", "--all", "--wait=false"]);
   await until(`the application restarts in ${space} with no agent`, 240, () => ({ ok: tryRun("kubectl", ["-n", space, "wait", "--for=condition=available", "deploy", "--all", "--timeout=5s"]).ok }));
   if (configuration.values(env).enrollment.token === undefined) kubectl(["-n", release, "get", "secret", env.enrollmentSecret]);
@@ -2325,6 +2685,75 @@ function uninstallAll(configs) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The cnpg provisioner: an application, so no chart. Its test manifest plays what a host does.
+
+async function checkCnpgProvisioner() {
+  const provisioner = join(ROOT, "provisioners/cnpg");
+  const namespace = "cnpg-provisioner";
+  const operator = join(work, "cloudnative-pg.yaml");
+  download("curl", ["-fsSL", "-o", operator, CLOUDNATIVE_PG.manifest]);
+  const digest = createHash("sha256").update(readFileSync(operator)).digest("hex");
+  if (digest !== CLOUDNATIVE_PG.sha256) throw new Error(`${CLOUDNATIVE_PG.manifest} is ${digest}, pinned ${CLOUDNATIVE_PG.sha256}`);
+  // Server-side: its definitions are too large for the annotation a client-side apply records them in.
+  kubectl(["apply", "--server-side", "-f", operator], { stdio: ["pipe", "inherit", "inherit"] });
+  kubectl(["-n", CLOUDNATIVE_PG.namespace, "rollout", "status", "deploy/cnpg-controller-manager", "--timeout=300s"], { stdio: ["pipe", "inherit", "inherit"] });
+
+  // The rights a host gives for the need: the rules the manifest asks, on the service account `app`.
+  const [application] = parseAllDocuments(readFileSync(join(provisioner, "telo.yaml"), "utf8"), { logLevel: "error" });
+  const { rules } = application.toJSON().needs.access.parameters;
+  ensure("namespace", namespace);
+  apply(JSON.stringify({
+    apiVersion: "v1",
+    kind: "List",
+    items: [
+      { apiVersion: "v1", kind: "ServiceAccount", metadata: { name: "app", namespace } },
+      { apiVersion: "rbac.authorization.k8s.io/v1", kind: "Role", metadata: { name: "app", namespace }, rules },
+      {
+        apiVersion: "rbac.authorization.k8s.io/v1", kind: "RoleBinding", metadata: { name: "app", namespace },
+        roleRef: { apiGroup: "rbac.authorization.k8s.io", kind: "Role", name: "app" },
+        subjects: [{ kind: "ServiceAccount", name: "app", namespace }],
+      },
+    ],
+  }));
+  // The operator's webhooks answer some time after its pod is ready.
+  const probe = JSON.stringify({ apiVersion: "postgresql.cnpg.io/v1", kind: "Cluster", metadata: { name: "probe", namespace }, spec: { instances: 1, storage: { size: "1Gi" } } });
+  await until("CloudNativePG admits a Cluster", 180, () => {
+    const result = tryRun("kubectl", ["apply", "--dry-run=server", "-f", "-"], { input: probe });
+    return { ok: result.ok, detail: result.output };
+  });
+
+  const [{ cluster }] = JSON.parse(kubectl(["config", "view", "--raw", "--minify", "--flatten", "-o", "json"])).clusters;
+  const tokenFile = join(work, "cnpg-provisioner.token");
+  writeFileSync(tokenFile, kubectl(["-n", namespace, "create", "token", "app", "--duration", "1h"]), { mode: 0o600 });
+  try {
+    run("pnpm", ["run", "--silent", "telo", join(provisioner, "tests/provisioner.yaml")], {
+      cwd: ROOT,
+      stdio: ["ignore", "inherit", "inherit"],
+      env: {
+        ...process.env,
+        KUBERNETES_SERVER: cluster.server,
+        KUBERNETES_NAMESPACE: namespace,
+        KUBERNETES_CA_CERTIFICATE: Buffer.from(cluster["certificate-authority-data"], "base64").toString("utf8"),
+        KUBERNETES_TOKEN_FILE: tokenFile,
+        CNPG_IMAGE: CLOUDNATIVE_PG.postgresql,
+      },
+    });
+  } catch (error) {
+    for (const args of [
+      ["-n", namespace, "get", "clusters,databases,databaseroles,pods,pvc,networkpolicies", "-o", "wide"],
+      ["-n", namespace, "describe", "clusters,databases,databaseroles,pods"],
+      ["-n", namespace, "get", "events", "--sort-by=.lastTimestamp"],
+      ["-n", CLOUDNATIVE_PG.namespace, "logs", "deploy/cnpg-controller-manager", "--tail", "200"],
+    ]) {
+      console.log(`\n$ kubectl ${args.join(" ")}`);
+      console.log(tryRun("kubectl", args).output);
+    }
+    throw error;
+  }
+  console.log("cnpg-provisioner: verified");
+}
+
+// ---------------------------------------------------------------------------------------------
 
 const { positionals, values: options } = parseArgs({
   allowPositionals: true,
@@ -2381,7 +2810,9 @@ if (command === "render") {
   uninstallAll(all.filter((candidate) => candidate.shape === options.shape));
 } else if (command === "uninstall") {
   uninstallAll(all);
+} else if (command === "cnpg-provisioner") {
+  await checkCnpgProvisioner();
 } else {
-  throw new Error("usage: chart-e2e.mjs render | install <configuration> | all --shape <shape> [--skip <configuration>]... [--ipv6] | uninstall");
+  throw new Error("usage: chart-e2e.mjs render | install <configuration> | all --shape <shape> [--skip <configuration>]... [--ipv6] | uninstall | cnpg-provisioner");
 }
 process.exit(0);

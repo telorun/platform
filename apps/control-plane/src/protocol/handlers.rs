@@ -13,8 +13,8 @@ use super::message::Outgoing;
 use super::pages::Page;
 use super::refusal::Refusal;
 use super::requests::{
-    access, addresses, apps, archives, deployments, environments, events, identity, logs, operations, placements,
-    projects, stages, targets, telo_releases, values, volumes,
+    access, addresses, apps, archives, deployments, environments, events, identity, logs, need_claims, need_offerings,
+    operations, placements, projects, stages, targets, telo_releases, values, volumes,
 };
 use super::scope::Scope;
 use crate::error::Failure;
@@ -230,6 +230,10 @@ handlers! {
         ListVariables => values::list_variables,
         ListNeeds => values::list_needs,
         GetNeed => values::get_need,
+        ListNeedOfferings => need_offerings::list,
+        GetNeedOffering => need_offerings::get,
+        ListNeedClaims => need_claims::list,
+        ListProjectNeedClaims => need_claims::list_of_project,
         HeadArchive => archives::head,
         ListTeloVersions => telo_releases::list,
         ListTargets => targets::list,
@@ -286,6 +290,10 @@ handlers! {
         WriteVariables => values::write_variables;
         SetNeed => values::set_need;
         UnsetNeed => values::unset_need;
+        CreateNeedOffering => need_offerings::create, again need_offerings::again;
+        UpdateNeedOffering => need_offerings::update;
+        DeleteNeedOffering => need_offerings::delete;
+        DeleteNeedClaim => need_claims::delete;
         CreateTarget => targets::create, again targets::again;
         UpdateTarget => targets::update;
         DeleteTarget => targets::delete;

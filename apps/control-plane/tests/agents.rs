@@ -139,6 +139,27 @@ async fn an_enrollment_token_makes_one_machine_the_target_s_agent() {
 }
 
 #[tokio::test]
+async fn every_driver_an_agent_enrolled_with_is_listed_with_the_settings_it_takes() {
+    let running = started(Options::default()).await;
+    let admin = running.admin().await;
+    let drivers = async || admin.get("targets").await.ok()["drivers"].clone();
+    let before = drivers().await;
+    assert_eq!((before.as_array().unwrap().len(), &before[0]["name"]), (1, &json!("docker")));
+    let schema = json!({ "type": "object", "properties": { "projects": { "type": "array", "items": { "type": "string" } } } });
+    let mut options = FakeAgentOptions::default();
+    let driver = &mut options.facts.driver;
+    (driver.name, driver.label) = ("kubernetes".into(), "Kubernetes".into());
+    driver.requirements = vec!["A cluster.".into()];
+    driver.settings_schema = schema.as_object().cloned();
+    let _agent = enrolled_agent(&admin, "k8s-1", options).await;
+    let listed = json!({
+        "name": "kubernetes", "label": "Kubernetes", "connection": "agent", "settingsSchema": schema,
+        "credentialsSchema": null, "requirements": ["A cluster."], "setup": null,
+    });
+    assert_eq!(drivers().await, json!([before[0], listed]));
+}
+
+#[tokio::test]
 async fn a_poll_is_held_until_something_changes_and_another_takes_its_place() {
     for database in [None, postgres().await] {
         let running = started(Options::on(database)).await;
@@ -543,6 +564,8 @@ async fn a_closure_the_store_lacks_is_taken_back_from_its_agent_as_its_deploymen
     let running = started(options(None)).await;
     let port: u16 = running.address.rsplit(':').next().unwrap().parse().unwrap();
     let mut of = Stepped::start(&running, FakeAgentOptions::default()).await;
+    // A contract holding a NUL, which an agent's report is read without and `closure.json` keeps.
+    of.agent.script().lock().unwrap().contract.application.description = Some("A\0 shop".to_owned());
     of.deploy("one").await;
     let file = state.path().join("backup.sqlite");
     write_backup(&config(state.path(), &running.address), &file).await.unwrap_or_else(|refusal| panic!("{refusal}"));
@@ -601,6 +624,30 @@ async fn a_closure_the_store_lacks_is_taken_back_from_its_agent_as_its_deploymen
     // Stored, it is the key's.
     let again = of.agent.put_missing_closure(&closure.key, &closure.digest, vec![1]).await.unwrap();
     assert!(!again.stored);
+    drop(running);
+}
+
+#[tokio::test]
+async fn a_deployment_is_taken_beside_its_stored_closure_whatever_nul_its_contract_holds() {
+    let state = support::state_dir();
+    let options = |port| Options { state: Some(state.path().to_owned()), port, ..Options::default() };
+    let running = started(options(None)).await;
+    let port: u16 = running.address.rsplit(':').next().unwrap().parse().unwrap();
+    let mut of = Stepped::start(&running, FakeAgentOptions::default()).await;
+    of.agent.script().lock().unwrap().contract.application.description = Some("A\0 shop".to_owned());
+    of.deploy("one").await;
+    let file = state.path().join("backup.sqlite");
+    write_backup(&config(state.path(), &running.address), &file).await.unwrap_or_else(|refusal| panic!("{refusal}"));
+    let restarted = of.operate("restart", json!({})).await;
+    let two = of.settle(&restarted).await;
+    running.killed().await;
+    restore(&config(state.path(), "http://localhost:1"), &file).await.unwrap_or_else(|refusal| panic!("{refusal}"));
+    let running = started(options(Some(port))).await;
+    of.host = Arc::downgrade(&running.host);
+    of.agent.restarted().unwrap();
+    of.catch_up().await;
+    let path = format!("environments/{}", of.of.environment);
+    assert_eq!(of.admin.get(&path).await.ok()["currentDeploymentId"], two["id"]);
     drop(running);
 }
 

@@ -93,8 +93,10 @@ const TRANSPORT_HEADER: u32 = 2;
 const VERDICT: u32 = 0;
 const FIRST: u32 = 1;
 const SECOND: u32 = 2;
-/// The second four bytes of the first.
+/// The second four bytes of the first, its third and its fourth.
 const FIRST_BESIDE: u32 = 9;
+const FIRST_THIRD: u32 = 10;
+const FIRST_FOURTH: u32 = 11;
 const SET_IS_MAP: u32 = 0x8;
 const VERDICTS: u32 = 0xffff_ff00;
 /// How a comparison compares.
@@ -107,6 +109,12 @@ const META_IN_NAME: u32 = 6;
 const META_OUT_NAME: u32 = 7;
 const CT_STATE: u32 = 0;
 const CT_STATUS: u32 = 2;
+/// Of a direction of the connection: its source, its destination and the port there.
+const CT_SOURCE: u32 = 8;
+const CT_DESTINATION: u32 = 9;
+const CT_DESTINATION_PORT: u32 = 12;
+/// As its first packet was sent, before anything of it was translated.
+const ORIGINAL: u8 = 0;
 /// A connection's packets after its first, and those of a connection it opened.
 const ESTABLISHED_OR_RELATED: u32 = 1 << 1 | 1 << 2;
 /// A connection whose destination was translated.
@@ -119,6 +127,9 @@ const ICMP_PROHIBITED: u8 = 13;
 const TYPE_ADDRESS: u32 = 7;
 const TYPE_PORT: u32 = 13;
 const TYPE_ADDRESS_AND_PORT: u32 = 7 << 6 | 13;
+/// A claimant's range, an address, a port and a protocol (`inet_proto`), each as wide as a register.
+const TYPE_CLAIM: u32 = 7 << 18 | 7 << 12 | 13 << 6 | 12;
+const CLAIM_BYTES: u32 = 16;
 /// An interface's name, twice; each is 16 bytes, as a register holds them.
 const TYPE_INTERFACE_PAIR: u32 = 41 << 6 | 41;
 const INTERFACE_NAME: usize = 16;
@@ -229,6 +240,25 @@ impl Attributes {
     /// Where to go on, by an address and a port.
     pub fn verdicts() -> Self {
         Self::default().number(3, SET_IS_MAP).number(4, TYPE_ADDRESS_AND_PORT).number(5, 8).number(6, VERDICTS)
+    }
+
+    /// Addresses, each with a port.
+    pub fn addresses_with_ports() -> Self {
+        Self::default().number(4, TYPE_ADDRESS_AND_PORT).number(5, 8)
+    }
+
+    /// Who may reach what, as [`Self::claims`] and [`Self::claimed`] load it of a packet.
+    pub fn claims_set() -> Self {
+        Self::default().number(4, TYPE_CLAIM).number(5, CLAIM_BYTES)
+    }
+
+    /// Where to go on, by the same.
+    pub fn claims_map() -> Self {
+        Self::default().number(3, SET_IS_MAP).number(4, TYPE_CLAIM).number(5, CLAIM_BYTES).number(6, VERDICTS)
+    }
+
+    pub fn claim(range: &Subnet, address: Ipv4Addr, port: u16, protocol: u8) -> Vec<u8> {
+        [&range.network().octets()[..], &address.octets(), &port.to_be_bytes(), &[0, 0, protocol, 0, 0, 0]].concat()
     }
 
     /// Pairs of interface names.
@@ -346,6 +376,28 @@ impl Attributes {
         left.expression("lookup", &data)
     }
 
+    /// It came in by an interface whose name begins with `prefix`.
+    pub fn arrived_by(self, prefix: &str) -> Self {
+        self.meta(META_IN_NAME).equals(prefix.as_bytes())
+    }
+
+    /// It goes on where the map says, by the range of `ranges`' width its source is in, where it is to and its
+    /// protocol.
+    pub fn claims(self, ranges: &Subnet, map: &str) -> Self {
+        let loaded = self.masked(SOURCE, ranges).payload(FIRST_BESIDE, NETWORK_HEADER, DESTINATION, 4);
+        let loaded = loaded.payload(FIRST_THIRD, TRANSPORT_HEADER, 2, 2).meta_to(FIRST_FOURTH, META_PROTOCOL);
+        loaded.expression("lookup", &Self::default().text(1, map).number(2, FIRST).number(3, VERDICT))
+    }
+
+    /// Its connection was asked for as one of the set, by the same as [`Self::claims`], whatever was translated since.
+    pub fn claimed(self, ranges: &Subnet, set: &str) -> Self {
+        let of = |to: u32, key: u32| Self::default().number(1, to).number(2, key).put(3, &[ORIGINAL]);
+        let loaded = self.expression("ct", &of(FIRST, CT_SOURCE)).in_range(ranges);
+        let loaded = loaded.expression("ct", &of(FIRST_BESIDE, CT_DESTINATION));
+        let loaded = loaded.expression("ct", &of(FIRST_THIRD, CT_DESTINATION_PORT)).meta_to(FIRST_FOURTH, META_PROTOCOL);
+        loaded.expression("lookup", &Self::default().text(1, set).number(2, FIRST))
+    }
+
     /// Its source becomes the address of the interface it leaves by.
     pub fn masqueraded(self) -> Self {
         self.expression("masq", &Self::default())
@@ -358,14 +410,18 @@ impl Attributes {
     }
 
     fn masked(self, offset: u32, subnet: &Subnet) -> Self {
+        self.payload(FIRST, NETWORK_HEADER, offset, 4).in_range(subnet)
+    }
+
+    /// Of the address loaded, what is the same in all of a range as wide as `subnet`.
+    fn in_range(self, subnet: &Subnet) -> Self {
         let masked = Self::default()
             .number(1, FIRST)
             .number(2, FIRST)
             .number(3, 4)
             .nested(4, &Self::value(&subnet.mask().octets()))
             .nested(5, &Self::value(&[0; 4]));
-        let loaded = self.payload(FIRST, NETWORK_HEADER, offset, 4);
-        loaded.expression("bitwise", &masked)
+        self.expression("bitwise", &masked)
     }
 
     pub fn of_protocol(self, protocol: u8) -> Self {
@@ -393,6 +449,13 @@ impl Attributes {
     /// It is to a port of the set; of a protocol whose ports are where TCP's are.
     pub fn at_port_in(self, set: &str) -> Self {
         let loaded = self.payload(FIRST, TRANSPORT_HEADER, 2, 2);
+        loaded.expression("lookup", &Self::default().text(1, set).number(2, FIRST))
+    }
+
+    /// It is to an address and a port of it of the set.
+    pub fn is_at(self, set: &str) -> Self {
+        let loaded = self.payload(FIRST, NETWORK_HEADER, DESTINATION, 4);
+        let loaded = loaded.payload(FIRST_BESIDE, TRANSPORT_HEADER, 2, 2);
         loaded.expression("lookup", &Self::default().text(1, set).number(2, FIRST))
     }
 

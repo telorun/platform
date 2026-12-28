@@ -7,11 +7,12 @@ use telorun_deploy_protocol::SchemaNode;
 
 use crate::bounds::{
     CAPABILITIES, DETAILS_BYTES, GRANTS, HOSTS, REQUIREMENTS, ROUTING_ADDRESSES, SETTINGS_SCHEMA_BYTES,
-    STORAGE_OFFERINGS,
+    STORAGE_OFFERINGS, SUPPLIED_NEEDS,
 };
 use crate::common::{detail, endpoint, host_pattern, sha256, volume_access, EdgeEndpoint, Platform, VolumeAccess};
 use crate::desired::Grant;
 use crate::edge_intermediate::signing_request;
+use crate::need_claims::SuppliedNeed;
 use crate::public_listener::PublicListener;
 use crate::scale_to_zero::ScaleToZeroLimit;
 use crate::sessions::SessionFacts;
@@ -196,6 +197,10 @@ objects! {
         /// agent without the feature `publicListener`, which answers at `https` on 443.
         #[serde(skip_serializing_if = "Option::is_none")]
         public_listener: Option<PublicListener> = "publicListener", optional(of());
+        /// The need types its driver supplies itself, each to the projects a setting of the target lists; left out by an
+        /// agent without the feature `needClaims`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        supplied_needs: Option<Vec<SuppliedNeed>> = "suppliedNeeds", optional(list(SUPPLIED_NEEDS, of()));
     }
 }
 

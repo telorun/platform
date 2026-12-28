@@ -32,6 +32,12 @@ rules:
     verbs: [get]
     resourceNames: [{{ . }}]
   {{- end }}
+  # At which ports the API server is reached, for the applications given namespace access: the slice of the Service
+  # `kubernetes`, which is in `default`.
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get]
+    resourceNames: [kubernetes]
   - apiGroups: [admissionregistration.k8s.io]
     resources: [validatingadmissionpolicies]
     verbs: [get]
@@ -103,10 +109,19 @@ rules:
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
     verbs: [get, create, update]
+  # What an application given namespace access runs as, and its rights there, each named `app`: the confinement policy
+  # refuses any other name and any other namespace, and a binding of anything but that Role to that account.
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    verbs: [get, list, watch, create, patch, delete]
   - apiGroups: [rbac.authorization.k8s.io]
-    resources: [rolebindings]
-    verbs: [get]
-    resourceNames: [agent]
+    resources: [roles, rolebindings]
+    verbs: [get, list, watch, create, patch, delete]
+  # Its rules are ones the agent does not hold itself.
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles]
+    verbs: [escalate, bind]
+    resourceNames: [app]
 ---
 # What the agent reads in its own namespace.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -141,6 +156,11 @@ rules:
     verbs: [get, list, watch, create, patch, delete]
   - apiGroups: [gateway.networking.k8s.io]
     resources: [httproutes]
+    verbs: [get, list, watch, create, patch, delete]
+  # The NetworkPolicy {{ .Release.Name }}-offering-… of each need offering, which admits its claimants to the
+  # activator: the confinement policy holds them to that and to that name. They are watched, so no name is given.
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
     verbs: [get, list, watch, create, patch, delete]
   # The relay's EndpointSlices, which the agent holding the Lease makes and leads to its pod.
   - apiGroups: [discovery.k8s.io]

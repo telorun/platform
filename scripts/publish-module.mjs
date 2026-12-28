@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Publishes the module artifact of a unit's `telo` row of `telo release order` (the authoring agent),
+// Publishes the module artifact of a unit's `telo` row of `telo release order` (the authoring agent,
+// a provisioner),
 // to the destination the row names, when the registry does not hold its version yet. Idempotent: a
 // re-run pushes only what an earlier one did not. A registry that cannot answer fails, never reads
 // as "already published". The manifest is pushed without controllers, as every module is.

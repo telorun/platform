@@ -16,6 +16,7 @@ use crate::model::apps::{
 };
 use crate::model::deployments::deployment_summary;
 use crate::model::environments::{environment_views, environments_where};
+use crate::model::need_offerings::refuse_held;
 use crate::model::projects::stages_of;
 use crate::model::publication::publish_of;
 use crate::model::rows::{AppRow, DeploymentRow};
@@ -103,6 +104,7 @@ pub async fn delete(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
     if !purge && app.deleted_at.is_some() {
         return answer(app);
     }
+    refuse_held(tx, "app_id", &app.id, "An environment of the app holds the need offering").await?;
     let (row, action) = if purge {
         (destroy_app(tx, app).await?, "app.purged")
     } else {

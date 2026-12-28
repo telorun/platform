@@ -53,6 +53,10 @@ use crate::{
     ObservedShare, ObservedShareRoute, RunState, SealedInputs, SessionRouteState, SessionSealedFor, SessionState,
     FRONT_LIFETIME_SECONDS,
 };
+use crate::{
+    need_claim_standing, seal_need_claim_values, DesiredNeedClaim, HeldNeedClaim, NeedClaimBasis, NeedClaimSealedFor,
+    NeedClaimState, NeedClaimValuesError, NeedType, ObservedNeedClaim, ObservedNeedOffering, NEED_CLAIMS_FEATURE,
+};
 
 /// Between tries of something that may be tried again, where the control plane does not say.
 const RETRY_PAUSE: Duration = Duration::from_millis(50);
@@ -70,6 +74,23 @@ pub enum Scripted {
     Fails(Outcome),
     /// Stays in progress until the script says otherwise.
     Waits,
+}
+
+/// What a scripted provisioner answers a claim it made, by field of the need type.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct NeedClaimValues {
+    pub internal: BTreeMap<String, String>,
+    /// `None` for a provisioner that makes none.
+    pub external: Option<BTreeMap<String, String>>,
+}
+
+/// What a scripted provisioner answers to `GET /v1/offering`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NeedOfferingAnswer {
+    pub need_type: NeedType,
+    pub version: String,
+    pub features: Vec<String>,
+    pub external: bool,
 }
 
 /// What a fake agent does of what it is asked.
@@ -116,6 +137,20 @@ pub struct Script {
     pub scaling: BTreeMap<String, Outcome>,
     /// How many instances of an environment are ready, by its id, in place of all it wants.
     pub ready: BTreeMap<String, u64>,
+    /// What the provisioner answers every present need claim, but those named: `Succeeds` is ready with its values,
+    /// `Fails` refuses it with the outcome's message until it is called again, `Waits` is still being made.
+    pub need_claims: Scripted,
+    /// By the claim's id.
+    pub need_claim: BTreeMap<String, Scripted>,
+    /// The values of a claim, by its id, in place of an `internal` `url` naming the claim and no `external`.
+    pub need_claim_values: BTreeMap<String, NeedClaimValues>,
+    /// What the provisioner answers every deletion: `Succeeds` is gone, `Fails` is not yet, with the outcome's message,
+    /// `Waits` has not answered.
+    pub need_claim_deletions: Scripted,
+    /// What every environment holding an offering answers that it supplies, or why it cannot be read, but those named.
+    pub need_offerings: Result<NeedOfferingAnswer, String>,
+    /// By the environment's id.
+    pub need_offering: BTreeMap<String, Result<NeedOfferingAnswer, String>>,
 }
 
 impl Default for Script {
@@ -146,6 +181,17 @@ impl Default for Script {
             asleep: BTreeSet::new(),
             scaling: BTreeMap::new(),
             ready: BTreeMap::new(),
+            need_claims: Scripted::Succeeds,
+            need_claim: BTreeMap::new(),
+            need_claim_values: BTreeMap::new(),
+            need_claim_deletions: Scripted::Succeeds,
+            need_offerings: Ok(NeedOfferingAnswer {
+                need_type: NeedType { module: "oci://ghcr.io/telorun/postgres".into(), name: "DatabaseAccess".into() },
+                version: "18.7.0".into(),
+                features: Vec::new(),
+                external: false,
+            }),
+            need_offering: BTreeMap::new(),
         }
     }
 }
@@ -196,6 +242,7 @@ impl Default for FakeAgentOptions {
             sessions: None,
             edge_intermediate_csr: None,
             public_listener: None,
+            supplied_needs: None,
         };
         Self { version: "0.1.0".into(), features: Vec::new(), facts, previous_agent_id: None }
     }
@@ -296,6 +343,28 @@ enum Reported {
     Forward(ObservedForward),
     Session(Box<ObservedSession>),
     Share(ObservedShare),
+    NeedClaim(Box<ObservedNeedClaim>),
+    NeedOffering(ObservedNeedOffering),
+}
+
+/// One need claim as the ledger holds it.
+struct LedgerNeedClaim {
+    item: DesiredNeedClaim,
+    relation: Relation,
+    state: NeedClaimState,
+    message: Option<String>,
+    /// What the last call was made for; nothing where the claim is to be called whatever it was.
+    last: Option<NeedClaimBasis>,
+    /// Of that call, the sealed values, until a report carrying them is answered.
+    values: Option<(SealedInputs, Option<SealedInputs>)>,
+    /// What the values the control plane last answered a report of were made for.
+    recorded: Option<NeedClaimBasis>,
+    /// Its item was read at a higher generation since it was last judged.
+    asked_again: bool,
+    /// Its provisioner is to be called whatever wait was left.
+    due: bool,
+    /// Reported `absent`, and unlisted since: nothing more is said of it.
+    let_go: bool,
 }
 
 /// One session as the ledger holds it, with its front: a new front (another `instance`, its events from 1)
@@ -400,6 +469,8 @@ pub struct FakeAgent {
     sessions: BTreeMap<String, HeldSession>,
     /// By the share's id; an absent one is remembered and never told.
     shares: BTreeMap<String, DesiredShare>,
+    /// By the claim's id.
+    need_claims: BTreeMap<String, LedgerNeedClaim>,
     /// The teardown the desired state asked for, once it read one: it applies nothing more of it.
     teardown: Option<Teardown>,
     /// Its identity forgotten after the teardown's report was answered, or refused as no agent's.
@@ -422,7 +493,8 @@ impl FakeAgent {
         let request = EnrollRequest {
             agent: software.clone(),
             sealing_key: keys.sealing_key(),
-            facts: facts.clone(),
+            // No answer said yet that the control plane reads them.
+            facts: Facts { supplied_needs: None, ..facts.clone() },
             previous_agent_id,
         };
         let url = agent_url(&content.address, AgentRequestId::Enroll, &[], &[])?;
@@ -458,6 +530,7 @@ impl FakeAgent {
             sent_missing: BTreeMap::new(),
             sessions: BTreeMap::new(),
             shares: BTreeMap::new(),
+            need_claims: BTreeMap::new(),
             teardown: None,
             gone: false,
             built: Arc::default(),
@@ -520,6 +593,12 @@ impl FakeAgent {
         self.sequence = 0;
         self.cursor = None;
         self.listing = None;
+        // What was not recorded is lost with the run, so only a ready claim whose values were answered still stands.
+        for held in self.need_claims.values_mut().filter(|held| matches!(held.item, DesiredNeedClaim::Present(_))) {
+            held.last.clone_from(&held.recorded);
+            held.state = if held.last.is_some() { NeedClaimState::Ready } else { NeedClaimState::Pending };
+            (held.message, held.values, held.due) = (None, None, false);
+        }
         self.begin_pass();
         Ok(())
     }
@@ -566,6 +645,11 @@ impl FakeAgent {
         self.shares.get(share_id)
     }
 
+    /// The need claim's item as the ledger holds it.
+    pub fn need_claim(&self, need_claim_id: &str) -> Option<&DesiredNeedClaim> {
+        self.need_claims.get(need_claim_id).map(|held| &held.item)
+    }
+
     /// A session's values sealed to this agent: a run's environment, or the session agent's secrets and token.
     pub fn opened_session_inputs(&self, sealed_for: &SessionSealedFor<'_>, envelope: &SealedInputs) -> Done<Inputs> {
         Ok(self.keys.open_session_inputs(sealed_for, envelope)?)
@@ -605,6 +689,7 @@ impl FakeAgent {
         self.send_missing().await?;
         self.copy_volumes().await?;
         self.advance();
+        self.call_need_claims()?;
         self.send_output().await?;
         self.report().await
     }
@@ -627,6 +712,9 @@ impl FakeAgent {
         self.pass_since.is_some()
             || self.teardown.is_some()
             || self.environments.values().any(deploying)
+            || self.need_claims.values().any(|held| {
+                held.due || matches!(held.state, NeedClaimState::Pending | NeedClaimState::Deleting)
+            })
             || self.preparations.values().any(|held| held.status == PreparationStatus::Running && held.ended.is_none())
     }
 
@@ -774,10 +862,21 @@ impl FakeAgent {
             };
             held.events.retain(|event| event.seq > last.seq);
         }
+        for claim in observed.need_claims.iter().flatten().filter(|claim| claim.internal.is_some()) {
+            if let Some(held) = self.need_claims.get_mut(&claim.need_claim_id) {
+                held.values = None;
+                held.recorded.clone_from(&held.last);
+            }
+        }
         if self.pass_since.is_some() && observed.complete_since == self.pass_since {
             (self.complete_since, self.pass_since) = (self.pass_since, None);
         }
         if answer.resend_all && self.pass_since.is_none() {
+            // It asks for the values again too: nothing of a present claim stands, so each is called once more.
+            for held in self.need_claims.values_mut().filter(|held| matches!(held.item, DesiredNeedClaim::Present(_))) {
+                (held.last, held.recorded, held.values) = (None, None, None);
+            }
+            self.judge_need_claims();
             self.begin_pass();
         }
         Ok(answer)
@@ -790,7 +889,7 @@ impl FakeAgent {
 
     /// What a full pass says: every item it holds.
     pub fn observed(&self) -> Done<Observed> {
-        let mut observed = self.report_of(self.items()?.into_iter().map(|(_, _, item)| item).collect())?;
+        let mut observed = self.report_of(self.items()?.into_iter().map(|(_, _, _, item)| item).collect())?;
         observed.complete_since = self.complete_since;
         Ok(observed)
     }
@@ -799,11 +898,11 @@ impl FakeAgent {
     /// each.
     fn delta(&self) -> Done<(Observed, Vec<((&'static str, String), u64)>)> {
         let changed: Vec<_> =
-            self.items()?.into_iter().filter(|(key, hash, _)| self.reported.get(key) != Some(hash)).collect();
+            self.items()?.into_iter().filter(|(key, hash, ..)| self.reported.get(key) != Some(hash)).collect();
         let whole = changed.len() <= OBSERVED_ITEMS;
         let changed: Vec<_> = changed.into_iter().take(OBSERVED_ITEMS).collect();
-        let carried = changed.iter().map(|(key, hash, _)| (key.clone(), *hash)).collect();
-        let mut observed = self.report_of(changed.into_iter().map(|(_, _, item)| item).collect())?;
+        let carried = changed.iter().map(|(key, _, kept, _)| (key.clone(), *kept)).collect();
+        let mut observed = self.report_of(changed.into_iter().map(|(_, _, _, item)| item).collect())?;
         observed.complete_since = match self.pass_since {
             Some(since) if whole => Some(since),
             _ => self.complete_since,
@@ -820,7 +919,10 @@ impl FakeAgent {
             revision: self.complete.clone(),
             complete_since: None,
             agent: self.software.clone(),
-            facts: self.facts.clone(),
+            facts: match self.speaks_need_claims() {
+                true => self.facts.clone(),
+                false => Facts { supplied_needs: None, ..self.facts.clone() },
+            },
             update: None,
             teardown: None,
             environments: Vec::new(),
@@ -830,6 +932,8 @@ impl FakeAgent {
             forwards: Vec::new(),
             sessions: None,
             shares: None,
+            need_claims: None,
+            need_offerings: None,
         };
         for item in items {
             match item {
@@ -848,18 +952,23 @@ impl FakeAgent {
                 Reported::Forward(forward) => observed.forwards.push(forward),
                 Reported::Session(session) => observed.sessions.get_or_insert_with(Vec::new).push(*session),
                 Reported::Share(share) => observed.shares.get_or_insert_with(Vec::new).push(share),
+                Reported::NeedClaim(claim) => observed.need_claims.get_or_insert_with(Vec::new).push(*claim),
+                Reported::NeedOffering(offering) => {
+                    observed.need_offerings.get_or_insert_with(Vec::new).push(offering);
+                }
             }
         }
         Ok(observed)
     }
 
     /// Every item it holds as a report says it, but for what it holds of an environment to adopt, by kind and
-    /// id, with a fingerprint of what it says.
-    fn items(&self) -> Done<Vec<((&'static str, String), u64, Reported)>> {
+    /// id, with a fingerprint of what it says, and one of what is remembered of it once the report is answered: a need
+    /// claim's without the values, which are let go of then.
+    fn items(&self) -> Done<Vec<((&'static str, String), u64, u64, Reported)>> {
         let contract = self.scripted().contract.clone();
         let mut items = Vec::new();
-        let mut add = |kind: &'static str, id: &str, item: Reported| -> Done<()> {
-            let json = match &item {
+        let fingerprint = |item: &Reported| -> Done<u64> {
+            let json = match item {
                 Reported::Environment(environment) => serde_json::to_vec(environment),
                 Reported::Volume(volume) => serde_json::to_vec(volume),
                 Reported::Preparation(preparation) => serde_json::to_vec(preparation),
@@ -867,11 +976,24 @@ impl FakeAgent {
                 Reported::Forward(forward) => serde_json::to_vec(forward),
                 Reported::Session(session) => serde_json::to_vec(session),
                 Reported::Share(share) => serde_json::to_vec(share),
+                Reported::NeedClaim(claim) => serde_json::to_vec(claim),
+                Reported::NeedOffering(offering) => serde_json::to_vec(offering),
             };
             let json = json.map_err(|error| FakeAgentError::Request(error.to_string()))?;
             let mut hasher = DefaultHasher::new();
             json.hash(&mut hasher);
-            items.push(((kind, id.to_owned()), hasher.finish(), item));
+            Ok(hasher.finish())
+        };
+        let mut add = |kind: &'static str, id: &str, item: Reported| -> Done<()> {
+            let hash = fingerprint(&item)?;
+            let kept = match &item {
+                Reported::NeedClaim(claim) if claim.internal.is_some() => {
+                    let without = ObservedNeedClaim { internal: None, external: None, ..(**claim).clone() };
+                    fingerprint(&Reported::NeedClaim(Box::new(without)))?
+                }
+                _ => hash,
+            };
+            items.push(((kind, id.to_owned()), hash, kept, item));
             Ok(())
         };
         let certificates_ready = self.scripted().certificates_ready;
@@ -940,7 +1062,43 @@ impl FakeAgent {
             let observed = ObservedShare { share_id: id.clone(), generation: share.generation, routes: routes.collect() };
             add("share", id, Reported::Share(observed))?;
         }
+        if self.speaks_need_claims() {
+            for (id, held) in self.need_claims.iter().filter(|(_, held)| !held.let_go) {
+                add("needClaim", id, Reported::NeedClaim(Box::new(held.observed())))?;
+            }
+            for (id, held) in &self.environments {
+                if let Some(offering) = self.observed_need_offering(id, held) {
+                    add("needOffering", id, Reported::NeedOffering(offering))?;
+                }
+            }
+        }
         Ok(items)
+    }
+
+    /// What the provisioner of an environment holding an offering answers by the script, once the environment serves.
+    fn observed_need_offering(&self, environment_id: &str, held: &Held) -> Option<ObservedNeedOffering> {
+        let need_offering_id = present(&held.item)?.need_offering_id.clone()?;
+        held.serving.as_ref()?;
+        let script = self.scripted();
+        let observed = match script.need_offering.get(environment_id).unwrap_or(&script.need_offerings).clone() {
+            Ok(answer) => ObservedNeedOffering {
+                need_offering_id,
+                r#type: Some(answer.need_type),
+                version: Some(answer.version),
+                features: Some(answer.features),
+                external: Some(answer.external),
+                message: None,
+            },
+            Err(message) => ObservedNeedOffering {
+                need_offering_id,
+                r#type: None,
+                version: None,
+                features: None,
+                external: None,
+                message: Some(message),
+            },
+        };
+        Some(observed)
     }
 
     /// What a report says of a forward: a present one as its script says, an absent one nothing.
@@ -967,6 +1125,11 @@ impl FakeAgent {
     /// Whether the control plane's last answer holds a word in its features.
     fn holds(&self, word: &str) -> bool {
         self.desired.as_ref().is_some_and(|desired| desired.features.iter().any(|feature| feature == word))
+    }
+
+    /// Whether need claims are spoken of: it lists the feature, and the control plane's last answer holds it.
+    fn speaks_need_claims(&self) -> bool {
+        self.holds(NEED_CLAIMS_FEATURE) && self.software.features.iter().any(|word| word == NEED_CLAIMS_FEATURE)
     }
 
     /// What the script says of scale to zero, added to an environment's report: the failure of a start in
@@ -1022,7 +1185,8 @@ impl FakeAgent {
                     Some(kept) => kept.contract.clone(),
                     None => ApplicationContract { entry: deployment.entry.clone(), ..scripted.clone() },
                 };
-                Some(HeldDeployment::new(deployment.clone(), sealed, contract))
+                let held = HeldDeployment::new(deployment.clone(), sealed, contract);
+                Some(if self.speaks_need_claims() { held } else { held.without_need_claims() })
             }
         };
         let mounts = environment.deployment.iter().flat_map(|deployment| &deployment.mounts);
@@ -1078,6 +1242,9 @@ impl FakeAgent {
         for item in answer.shares.iter().flatten() {
             named("share", item.id());
         }
+        for item in answer.need_claims.iter().flatten() {
+            named("needClaim", item.id());
+        }
         for item in &answer.volumes {
             self.take_volume(item);
             listed(&mut snapshot.volumes, item.clone(), |one| volume_id(one).0);
@@ -1117,6 +1284,10 @@ impl FakeAgent {
             }
             listed(snapshot.shares.get_or_insert_with(Vec::new), item.clone(), DesiredShare::id);
         }
+        for item in answer.need_claims.iter().flatten() {
+            self.take_need_claim(item);
+            listed(snapshot.need_claims.get_or_insert_with(Vec::new), item.clone(), DesiredNeedClaim::id);
+        }
         for removed in &answer.removed {
             self.unlist(&mut snapshot, removed.kind.as_str(), &removed.id);
         }
@@ -1132,6 +1303,7 @@ impl FakeAgent {
                 ("forward", snapshot.forwards.iter().map(|one| forward_id(one).0).collect()),
                 ("session", snapshot.sessions.iter().flatten().map(DesiredSession::id).collect()),
                 ("share", snapshot.shares.iter().flatten().map(DesiredShare::id).collect()),
+                ("needClaim", snapshot.need_claims.iter().flatten().map(DesiredNeedClaim::id).collect()),
             ];
             for (kind, ids) in kinds {
                 unnamed.extend(
@@ -1175,6 +1347,13 @@ impl FakeAgent {
                 .cloned()
                 .collect();
             unnamed.extend(held.into_iter().map(|id| ("share", id)));
+            let held: Vec<_> = self
+                .need_claims
+                .keys()
+                .filter(|id| !named.contains(&("needClaim".to_owned(), (*id).clone())))
+                .cloned()
+                .collect();
+            unnamed.extend(held.into_iter().map(|id| ("needClaim", id)));
             for (kind, id) in unnamed {
                 self.unlist(&mut snapshot, kind, &id);
             }
@@ -1219,6 +1398,7 @@ impl FakeAgent {
             control_plane_hosts,
             ..snapshot
         });
+        self.judge_need_claims();
     }
 
     /// Stops and removes everything, volumes only with `purge`, and keeps only that it did so to report.
@@ -1230,6 +1410,7 @@ impl FakeAgent {
         self.forwards.clear();
         self.sessions.clear();
         self.shares.clear();
+        self.need_claims.clear();
         if teardown.purge {
             self.volumes.clear();
             self.files().clear();
@@ -1278,6 +1459,15 @@ impl FakeAgent {
                 self.shares.remove(id);
                 if let Some(shares) = &mut snapshot.shares {
                     shares.retain(|one| one.id() != id);
+                }
+            }
+            "needClaim" => {
+                if let Some(held) = self.need_claims.get_mut(id) {
+                    held.relation = Relation::Unlisted;
+                    held.let_go = held.state == NeedClaimState::Absent;
+                }
+                if let Some(claims) = &mut snapshot.need_claims {
+                    claims.retain(|one| one.id() != id);
                 }
             }
             _ => {
@@ -1364,6 +1554,128 @@ impl FakeAgent {
             }
         }
         held.runs.retain(|name, _| present.apps.iter().any(|app| app.name == *name));
+    }
+
+    /// A claim of a higher generation: a present one is judged once the whole answer is taken, an absent one is being
+    /// deleted from now on, whatever was known of it.
+    fn take_need_claim(&mut self, item: &DesiredNeedClaim) {
+        let first = !self.need_claims.contains_key(item.id());
+        let held = self.need_claims.entry(item.id().to_owned()).or_insert_with(|| LedgerNeedClaim {
+            item: item.clone(),
+            relation: Relation::Current,
+            state: NeedClaimState::Pending,
+            message: None,
+            last: None,
+            values: None,
+            recorded: None,
+            asked_again: false,
+            due: false,
+            let_go: false,
+        });
+        held.relation = relation(held.item.generation(), item.generation(), held.item == *item);
+        held.let_go = false;
+        if !first && item.generation() <= held.item.generation() {
+            return;
+        }
+        let was_present = matches!(held.item, DesiredNeedClaim::Present(_));
+        held.item = item.clone();
+        match item {
+            DesiredNeedClaim::Present(_) => {
+                if !was_present {
+                    (held.state, held.message) = (NeedClaimState::Pending, None);
+                }
+                held.asked_again = true;
+            }
+            DesiredNeedClaim::Absent(_) => {
+                (held.state, held.message) = (NeedClaimState::Deleting, None);
+                (held.last, held.values, held.recorded, held.due) = (None, None, None, false);
+            }
+        }
+    }
+
+    /// The deployment each environment serves, by its id.
+    fn serving_deployments(&self) -> BTreeMap<String, String> {
+        let serving = |(id, held): (&String, &Held)| Some((id.clone(), held.serving.as_ref()?.deployment_id.clone()));
+        self.environments.iter().filter_map(serving).collect()
+    }
+
+    /// Holds each present claim to what a call would be made for now (`need_claim_standing`).
+    fn judge_need_claims(&mut self) {
+        let serving = self.serving_deployments();
+        let Some(key) = self.desired.as_ref().map(|desired| desired.control_plane_sealing_key.x.clone()) else { return };
+        for held in self.need_claims.values_mut() {
+            let Some(now) = held.basis(&key, &serving) else { continue };
+            let last = held.last.as_ref().map(|last| (&held.state, last));
+            let standing = need_claim_standing(last, std::mem::take(&mut held.asked_again), &now);
+            if standing.call && standing.state == NeedClaimState::Pending {
+                (held.message, held.values) = (None, None);
+            }
+            held.state = standing.state;
+            held.due |= standing.call;
+        }
+    }
+
+    /// Calls the provisioner of each claim that is to be: one that is due, one still being made, one being deleted. One
+    /// whose offering's environment serves nothing here waits for it.
+    fn call_need_claims(&mut self) -> Done<()> {
+        self.judge_need_claims();
+        let serving = self.serving_deployments();
+        let Some(key) = self.desired.as_ref().map(|desired| desired.control_plane_sealing_key.clone()) else {
+            return Ok(());
+        };
+        let script = self.scripted().clone();
+        let target_id = self.target_id().to_owned();
+        for (id, held) in &mut self.need_claims {
+            let offering = match &held.item {
+                DesiredNeedClaim::Present(item) => &item.offering_environment_id,
+                DesiredNeedClaim::Absent(item) => &item.offering_environment_id,
+            };
+            if !serving.contains_key(offering) {
+                if matches!(held.state, NeedClaimState::Pending | NeedClaimState::Deleting) {
+                    held.message = Some("The offering's environment serves nothing here.".into());
+                }
+                continue;
+            }
+            let Some(now) = held.basis(&key.x, &serving) else {
+                if held.state == NeedClaimState::Deleting {
+                    (held.state, held.message) = match &script.need_claim_deletions {
+                        Scripted::Succeeds => (NeedClaimState::Absent, None),
+                        Scripted::Fails(outcome) => (NeedClaimState::Deleting, Some(outcome.message.clone())),
+                        Scripted::Waits => (NeedClaimState::Deleting, None),
+                    };
+                }
+                continue;
+            };
+            if !held.due && held.state != NeedClaimState::Pending {
+                continue;
+            }
+            (held.due, held.last, held.values) = (false, Some(now), None);
+            (held.state, held.message) = match script.need_claim.get(id).unwrap_or(&script.need_claims) {
+                Scripted::Waits => (NeedClaimState::Pending, None),
+                Scripted::Fails(outcome) => (NeedClaimState::Failing, Some(outcome.message.clone())),
+                Scripted::Succeeds => {
+                    let values = script.need_claim_values.get(id).cloned().unwrap_or_else(|| NeedClaimValues {
+                        internal: [("url".to_owned(), format!("postgresql://{id}@offering.internal:5432/{id}"))].into(),
+                        external: None,
+                    });
+                    let sealed_for = NeedClaimSealedFor::internal(&target_id, id);
+                    let internal = seal_need_claim_values(&key, &sealed_for, &values.internal);
+                    let sealed_for = NeedClaimSealedFor::external(&target_id, id);
+                    let external = values.external.as_ref().map(|set| seal_need_claim_values(&key, &sealed_for, set));
+                    match (internal, external.transpose()) {
+                        (Ok(internal), Ok(external)) => {
+                            held.values = Some((internal, external));
+                            (NeedClaimState::Ready, None)
+                        }
+                        (Err(NeedClaimValuesError::Sealing(error)), _) | (_, Err(NeedClaimValuesError::Sealing(error))) => {
+                            return Err(error.into());
+                        }
+                        (Err(field), _) | (_, Err(field)) => (NeedClaimState::Failing, Some(field.to_string())),
+                    }
+                }
+            };
+        }
+        Ok(())
     }
 
     fn take_forward(&mut self, item: &DesiredForward) {
@@ -2003,6 +2315,46 @@ impl Held {
     }
 }
 
+impl LedgerNeedClaim {
+    /// What a call of a present claim would be made for now; an environment serving nothing leaves the deployment the
+    /// last one was made to, or none.
+    fn basis(&self, sealing_key: &str, serving: &BTreeMap<String, String>) -> Option<NeedClaimBasis> {
+        let DesiredNeedClaim::Present(item) = &self.item else { return None };
+        let last = || self.last.as_ref().map(|last| last.offering_deployment_id.clone()).unwrap_or_default();
+        Some(NeedClaimBasis {
+            request: json!([item.offering_environment_id, item.need]).to_string(),
+            attempt: item.attempt,
+            sealing_key: sealing_key.to_owned(),
+            offering_deployment_id: serving.get(&item.offering_environment_id).cloned().unwrap_or_else(last),
+        })
+    }
+
+    fn observed(&self) -> ObservedNeedClaim {
+        let (internal, external) = match &self.values {
+            Some((internal, external)) => (Some(internal.clone()), external.clone()),
+            None => (None, None),
+        };
+        let held = match &self.item {
+            DesiredNeedClaim::Present(item) if self.relation != Relation::Current => Some(HeldNeedClaim {
+                offering_environment_id: item.offering_environment_id.clone(),
+                claimant_environment_id: item.claimant_environment_id.clone(),
+                need: item.need.clone(),
+            }),
+            _ => None,
+        };
+        ObservedNeedClaim {
+            need_claim_id: self.item.id().to_owned(),
+            generation: self.item.generation(),
+            relation: self.relation.clone(),
+            state: self.state.clone(),
+            message: self.message.clone(),
+            internal,
+            external,
+            held,
+        }
+    }
+}
+
 impl HeldPreparation {
     fn observed(&self, contract: &ApplicationContract) -> ObservedPreparation {
         ObservedPreparation {
@@ -2047,7 +2399,6 @@ fn observed_volume((item, relation): &(DesiredVolume, Relation)) -> ObservedVolu
     }
 }
 
-/// How the ledger's generation stands to the desired state's.
 /// What a report says of a session: its state by the script, its front while it runs, every host as routed, and
 /// `agent` of a running one naming an agent.
 fn observed_session(
@@ -2119,6 +2470,7 @@ fn hex_instance() -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// How the ledger's generation stands to the desired state's.
 fn relation(held: u64, given: u64, same: bool) -> Relation {
     if given > held || (given == held && same) {
         Relation::Current

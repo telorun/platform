@@ -47,6 +47,10 @@ pub struct Settings {
     /// admits. A chart from before scale to zero renders none, and there nothing scales to zero.
     #[serde(deserialize_with = "port_range")]
     pub activator_port_range: Option<RangeInclusive<u16>>,
+    /// The same for the ports only an offering's claimants reach, which the agent admits them to by a policy of its own.
+    /// Under a chart from before it, which renders none, an offering they reach stays awake.
+    #[serde(deserialize_with = "port_range")]
+    pub claimant_port_range: Option<RangeInclusive<u16>>,
 }
 
 /// `20000-29999`.
@@ -55,7 +59,7 @@ fn port_range<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Optio
     let ends = text.split_once('-').and_then(|(first, last)| Some((first.parse().ok()?, last.parse().ok()?)));
     match ends {
         Some((first, last)) if 0 < first && first <= last => Ok(Some(first..=last)),
-        _ => Err(serde::de::Error::custom(format!("activatorPortRange {text} is no range of ports"))),
+        _ => Err(serde::de::Error::custom(format!("{text} is no range of ports"))),
     }
 }
 
@@ -78,6 +82,7 @@ impl Default for Settings {
             network: Network::default(),
             relay_service: None,
             activator_port_range: None,
+            claimant_port_range: None,
         }
     }
 }
@@ -225,6 +230,15 @@ impl Settings {
                     .to_owned(),
             );
         }
+        if let (Some(activator), Some(claimants)) = (&self.activator_port_range, &self.claimant_port_range) {
+            if activator.start() <= claimants.end() && claimants.start() <= activator.end() {
+                return Err(
+                    "/kubernetes/claimantPortRange and /kubernetes/activatorPortRange share ports: each is admitted to \
+                            others"
+                        .to_owned(),
+                );
+            }
+        }
         Ok(())
     }
 
@@ -362,8 +376,8 @@ mod tests {
         assert_eq!(images.pull_secrets(true, false), ["agent-pull", "both"]);
         assert_eq!(images.relay_service.as_deref(), Some("telo-agent-relay"));
         assert_eq!(images.activator_port_range, None);
-        let range = of("kubernetes: { activatorPortRange: 20000-29999 }").unwrap();
-        assert_eq!(range.activator_port_range, Some(20_000..=29_999));
+        let ranges = of("kubernetes: { activatorPortRange: 20000-29999, claimantPortRange: 10000-19999 }").unwrap();
+        assert_eq!((ranges.activator_port_range, ranges.claimant_port_range), (Some(20_000..=29_999), Some(10_000..=19_999)));
         images.namespace_role = None;
         assert!(images.required().unwrap_err().contains("kubernetes.namespaceRole"));
         images.install.clear();
@@ -390,6 +404,7 @@ mod tests {
             ("kubernetes: { closures: { size: 50GB } }", "/kubernetes/closures/size"),
             ("kubernetes: { activatorPortRange: 20000 }", "/kubernetes/activatorPortRange"),
             ("kubernetes: { activatorPortRange: 29999-20000 }", "is no range of ports"),
+            ("kubernetes: { activatorPortRange: 20000-29999, claimantPortRange: 10000-20000 }", "share ports"),
             ("kubernetes: { image: \"registry.example.com/telo-agent@sha256:1\" }", "/kubernetes/image"),
             ("kubernetes: { image: { reference: \"registry.example.com/telo-agent@sha256:1\" } }", "/kubernetes/image"),
             (

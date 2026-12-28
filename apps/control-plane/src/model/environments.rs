@@ -14,6 +14,7 @@ use telorun_secret_seed::{encode_secret_seed, SecretSeed};
 use super::addresses::GivenAddress;
 use super::deployments::finish_unfinished;
 use super::desired_items::{drop_item, put_item, Item, ItemKind};
+use super::need_offerings::{agent_makes_claims, every_offering, open_to};
 use super::placements::{defaults_of, limits_of, placement_of, storage_of, DRAIN_SECONDS, START_SECONDS, STOP_SECONDS};
 use super::publication::publish_environment;
 use super::scale_to_zero::{limit_of as limit_of_scale, served, wakeable_of};
@@ -86,6 +87,7 @@ pub async fn insert_environment(
         desired_generation: 0,
         address_change_by_json: None,
         address_error_json: None,
+        claims_changed: false,
         health: EnvironmentHealth::Unknown.as_str().to_owned(),
         health_checked_at: None,
         ready_replicas: None,
@@ -147,7 +149,8 @@ pub async fn environment_by_id(tx: &Tx<'_>, id: &str) -> Result<EnvironmentRow, 
     by_id(tx, id).await?.ok_or_else(|| Failure::internal(format!("there is no environment {id}")))
 }
 
-/// Stops an environment and keeps what it holds for 30 days.
+/// Stops an environment and keeps what it holds for 30 days. Whoever asks for it was refused while it holds an
+/// offering.
 pub async fn delete_environment(
     tx: &Tx<'_>,
     keys: &DataKeys,
@@ -168,6 +171,7 @@ pub async fn delete_environment(
     let of_environment = "DELETE FROM deployment_seals WHERE deployment_id IN \
                           (SELECT id FROM deployments WHERE environment_id = ?)";
     tx.run(of_environment, values![&row.id]).await?;
+    super::need_claims::detach_all(tx, &row.id).await?;
     publish_environment(tx, keys, &row.id).await
 }
 
@@ -196,6 +200,8 @@ pub async fn destroy_environment(tx: &Tx<'_>, row: &EnvironmentRow) -> Result<()
         }
     }
     tx.run("DELETE FROM volumes WHERE environment_id = ?", values![&row.id]).await?;
+    super::need_claims::delete_all(tx, &row.id).await?;
+    super::need_claims::remove_offering(tx, &row.id).await?;
     for forward in super::forwards::forwards_of(tx, &row.id).await? {
         super::forwards::remove(tx, &forward.target_id, &row.id).await?;
     }
@@ -257,6 +263,9 @@ pub async fn restore_environment(tx: &Tx<'_>, keys: &DataKeys, row: &Environment
                desired_items d WHERE d.kind = 'volume' AND d.id = volumes.id AND d.listed = 1)";
     tx.run(sql, values![&row.id]).await?;
     tx.run("UPDATE volumes SET unheld_at = NULL WHERE environment_id = ?", values![&row.id]).await?;
+    if let Some(deleted_at) = row.deleted_at {
+        super::need_claims::attach_restored(tx, &row.id, deleted_at).await?;
+    }
     publish_environment(tx, keys, &row.id).await
 }
 
@@ -282,11 +291,21 @@ pub async fn environment_views(tx: &Tx<'_>, rows: &[EnvironmentRow]) -> Result<V
     let urls = main_urls(tx, rows).await?;
     let connected = connected_targets(tx, rows.iter().map(|row| &row.target_id)).await?;
     let mut wakeable = wakeable_of(tx, rows).await?;
+    let offerings = every_offering(tx).await?;
+    let mut claiming = BTreeMap::new();
     let mut views = Vec::with_capacity(rows.len());
     for row in rows {
         let target = targets.get(&row.target_id);
         let target = target.ok_or_else(|| Failure::internal("an environment's target is not there"))?;
         let served = served(row, &limit_of_scale(target), wakeable.remove(&row.id));
+        let makes_claims = match claiming.get(&row.target_id) {
+            Some(known) => *known,
+            None => {
+                let found = agent_makes_claims(tx, &row.target_id).await?;
+                claiming.insert(row.target_id.clone(), found);
+                found
+            }
+        };
         views.push(Environment {
             id: row.id.clone(),
             project_id: row.project_id.clone(),
@@ -296,7 +315,7 @@ pub async fn environment_views(tx: &Tx<'_>, rows: &[EnvironmentRow]) -> Result<V
             placement: placement_of(target),
             limits: limits_of(target)?,
             storage: storage_of(target)?,
-            need_offerings: Vec::new(),
+            need_offerings: open_to(&offerings, row, makes_claims),
             label: Some(row.label.clone()),
             url: urls.get(&row.id).cloned(),
             replicas: row.replicas,

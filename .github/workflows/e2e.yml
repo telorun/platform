@@ -1,8 +1,9 @@
 name: E2E Tests
 
 # The Helm charts of the agent and the control plane, every configuration of them installed on a kind
-# cluster (`scripts/chart-e2e.mjs`). Pull requests and manual runs only: it is the expensive suite, and the
-# merge commit would re-pay for a result the pull request already gave.
+# cluster (`scripts/chart-e2e.mjs`), and `cnpg-provisioner`'s test manifest run against CloudNativePG on one.
+# Pull requests and manual runs only: it is the expensive suite, and the merge commit would re-pay for a
+# result the pull request already gave.
 #
 # The images come from this run and are handed over as run artifacts, so no job holds a registry credential
 # and a pull request from a fork passes too. The agent and the control plane are built from this tree; the
@@ -30,6 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       charts: ${{ steps.charts.outputs.run }}
+      provisioners: ${{ steps.provisioners.outputs.run }}
 
     steps:
       - name: Checkout code
@@ -57,6 +59,23 @@ jobs:
           if grep -qE '^(apps/(agent|control-plane|router|studio)/|packages/(sessions|agent-protocol|process-containment)/|telo$|Cargo\.(toml|lock)$|pnpm-lock\.yaml$|scripts/(chart-e2e|forward-relay|release-[a-z]+|repository-root)\.mjs$|\.github/(workflows/e2e\.yml|actions/.*))' <<<"$changed"; then run; fi
           echo "run=false" >> "$GITHUB_OUTPUT"
           echo "No agent or control plane changes — skipping the agent chart installs." >> "$GITHUB_STEP_SUMMARY"
+
+      # The provisioner tests read the provisioners, the CLI of the pinned `telo/` and the script.
+      - name: Decide whether the provisioners changed
+        id: provisioners
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          run() { echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; }
+          [ "$EVENT_NAME" = "pull_request" ] || run
+          git fetch --no-tags origin "$BASE_REF" || true
+          changed=$(git diff --name-only "origin/$BASE_REF...HEAD") || run
+          if grep -qE '^(provisioners/|telo$|pnpm-lock\.yaml$|scripts/chart-e2e\.mjs$|\.github/workflows/e2e\.yml$)' <<<"$changed"; then run; fi
+          echo "run=false" >> "$GITHUB_OUTPUT"
+          echo "No provisioner changes — skipping the provisioner tests." >> "$GITHUB_STEP_SUMMARY"
 
   # The images the chart jobs install, each set built once and handed over as a run artifact: `runtime` is the
   # kernel image built from the pinned `telo/`, which applications run on; `release-roots` the agent and the
@@ -435,3 +454,41 @@ jobs:
           for namespace in telo-agent acme-agent telo-e2e-cp telo; do
             kubectl -n "$namespace" describe pods || true
           done
+
+  # `cnpg-provisioner`'s test manifest against CloudNativePG on a kind cluster (`scripts/chart-e2e.mjs cnpg-provisioner`):
+  # the offering, a claim made, asked again and removed, under exactly the rights the provisioner's need asks.
+  cnpg-provisioner:
+    name: cnpg-provisioner (kind, CloudNativePG)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.provisioners != 'false' }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      # Installs and builds `telo/` first (the root `preinstall`), which holds the CLI that runs the test manifest.
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Create the kind cluster
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          version: v0.27.0
+          cluster_name: telo
+          wait: 120s
+
+      - name: Run the provisioner test
+        run: node scripts/chart-e2e.mjs cnpg-provisioner

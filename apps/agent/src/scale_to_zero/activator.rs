@@ -34,6 +34,8 @@ pub struct Activator {
 /// What listens for one environment.
 struct Door {
     listeners: BTreeMap<String, Listening>,
+    /// Another address of some of the ports.
+    beside: BTreeMap<String, Listening>,
     connections: Rc<Connections>,
 }
 
@@ -65,6 +67,8 @@ struct Connections {
     held: Cell<usize>,
     /// Held ones and those on their way to an instance.
     open: Cell<usize>,
+    /// How many were taken so far.
+    taken: Cell<u64>,
     room: Arc<Semaphore>,
     signal: watch::Sender<Signal>,
 }
@@ -97,26 +101,26 @@ impl Activator {
         let mut doors = self.doors.borrow_mut();
         let door = doors.entry(environment.to_owned()).or_insert_with(|| Door {
             listeners: BTreeMap::new(),
+            beside: BTreeMap::new(),
             connections: Rc::new(Connections {
                 environment: environment.to_owned(),
                 asked: Rc::clone(&self.asked),
                 came: Cell::new(false),
                 held: Cell::new(0),
                 open: Cell::new(0),
+                taken: Cell::new(0),
                 room: Arc::new(Semaphore::new(ACTIVATOR_HELD)),
                 signal: watch::Sender::default(),
             }),
         });
-        door.listeners.retain(|name, listening| at.get(name) == Some(&listening.at));
-        for (name, address) in at {
-            if door.listeners.contains_key(name) {
-                continue;
-            }
-            let listener = listener(*address)?;
-            let task = spawn_local(admit(listener, name.clone(), Rc::clone(&door.connections)));
-            door.listeners.insert(name.clone(), Listening { at: *address, task });
-        }
-        Ok(())
+        listen_at(&mut door.listeners, at, &door.connections)
+    }
+
+    /// The same at one more address of some of the ports of an environment it listens for ([`Self::listen`]), whose
+    /// connections are the port's as any other: these, and no more.
+    pub fn listen_beside(&self, environment: &str, at: &BTreeMap<String, SocketAddr>) -> io::Result<()> {
+        let mut doors = self.doors.borrow_mut();
+        doors.get_mut(environment).map_or(Ok(()), |door| listen_at(&mut door.beside, at, &door.connections))
     }
 
     /// Where it listens for an environment, by each port's name.
@@ -135,6 +139,11 @@ impl Activator {
     /// Whether it holds a connection of an environment, or carries one to an instance.
     pub fn carries(&self, environment: &str) -> bool {
         self.with(environment, |connections| connections.open.get() > 0).unwrap_or(false)
+    }
+
+    /// How many connections it took for an environment since it began to listen for it, whatever became of them.
+    pub fn taken(&self, environment: &str) -> u64 {
+        self.with(environment, |connections| connections.taken.get()).unwrap_or(0)
     }
 
     /// Holds an environment's connections from now on.
@@ -176,6 +185,23 @@ impl Activator {
     }
 }
 
+fn listen_at(
+    listeners: &mut BTreeMap<String, Listening>,
+    at: &BTreeMap<String, SocketAddr>,
+    connections: &Rc<Connections>,
+) -> io::Result<()> {
+    listeners.retain(|name, listening| at.get(name) == Some(&listening.at));
+    for (name, address) in at {
+        if listeners.contains_key(name) {
+            continue;
+        }
+        let listener = listener(*address)?;
+        let task = spawn_local(admit(listener, name.clone(), Rc::clone(connections)));
+        listeners.insert(name.clone(), Listening { at: *address, task });
+    }
+    Ok(())
+}
+
 fn listener(at: SocketAddr) -> io::Result<TcpListener> {
     let socket = if at.is_ipv4() { TcpSocket::new_v4()? } else { TcpSocket::new_v6()? };
     if cfg!(unix) {
@@ -205,6 +231,7 @@ async fn admit(listener: TcpListener, port: String, connections: Rc<Connections>
 impl Connections {
     /// Holds a connection. Noted before anything of it is awaited, so none is held unasked.
     fn take(self: &Rc<Self>, client: TcpStream, port: String, room: OwnedSemaphorePermit) {
+        self.taken.set(self.taken.get().wrapping_add(1));
         let mut signal = self.signal.subscribe();
         let closed = signal.borrow_and_update().closed;
         if signal.borrow().leads.is_none() {

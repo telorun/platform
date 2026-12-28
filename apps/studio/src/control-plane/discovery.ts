@@ -112,7 +112,7 @@ function deployApiOf(doc: Record<string, unknown>, origin: string): DeployApi | 
       typeof g === "object" && g !== null && (g as Record<string, unknown>).generation === 1,
   );
   const url = first?.url;
-  if (typeof url !== "string" || !url.endsWith("/") || !sameOrigin(url, origin)) return null;
+  if (typeof url !== "string" || !sameOrigin(url, origin)) return null;
   const strings = (value: unknown): string[] =>
     Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
   return { url, features: strings(doc.features), versionTypes: strings(doc.versionTypes) };

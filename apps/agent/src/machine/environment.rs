@@ -2,6 +2,8 @@
 //! is there, and what it decides is in the ledger before it is done, so a kill anywhere is the same step
 //! again. No Node twin.
 
+mod relay;
+
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::SocketAddr;
@@ -9,20 +11,25 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use telo_agent_protocol::{
-    ApplicationContract, Deployment, DeploymentProgress, DesiredEnvironment, DesiredVolume, EnvironmentHealth, EnvironmentState, ExitReason,
+    ClosureReference, Deployment, DeploymentProgress, DesiredEnvironment, DesiredVolume, EnvironmentHealth, EnvironmentState, ExitReason,
     Instance, InstanceExit, InstanceHealth, InstanceState, ObservedDeployment, ObservedReplicas, ObservedRoute,
-    Outcome, PresentEnvironment, RoutingState, RuntimeArtifact, SealedFor, Serving, TlsState, VariableSource,
+    Outcome, PresentEnvironment, RouteUse, RoutingState, RuntimeArtifact, SealedFor, Serving, TlsState, VariableSource,
 };
 use telorun_deploy_protocol::OutcomeCode;
 use tokio::sync::Notify;
 use tokio::time::{sleep, timeout, Instant};
 
 use super::admission::Claim;
+use super::claim_relay::wire::Table;
 use super::closures::MaterialError;
 use super::edge::EdgeError;
 use super::instances::{End, EngineError, InstanceSpec, Mount, Names, OutputRange, RawOutput, Seen, SeenState};
 use super::ports::LOOPBACK;
-use super::run::{desktop, fingerprint, health_port, ports_key, released, Desktop, InstanceRun, Leads, Run, Version};
+use super::run::{
+    desktop, fingerprint, health_port, network_ports, ports_key, released, Desktop, InstanceRun, Leads, NetworkPorts, Run,
+    Version, LASTING_PORTS, PROVISIONER_PORT_UNROUTED,
+};
+use super::user_database;
 use super::tree::give;
 use super::owners::Workload;
 use super::Machine;
@@ -31,10 +38,10 @@ use crate::bounds::{
     LOOPBACK_SLOTS, RESTARTS_FORGOTTEN, ROUTE_PAUSE, ROUTE_WITHIN,
 };
 use crate::control_plane::Backoff;
-use crate::driver::{outcome, EnvironmentView};
+use crate::driver::{outcome, EnvironmentView, OfferingView};
 use crate::files::{blocking, private_directory, remove_tree};
 use crate::instants::{instant, left, now};
-use crate::ledger::{contract_id, read_document, write_document, Kind, LedgerError};
+use crate::ledger::{read_document, write_document, Kind, LedgerError};
 use crate::random::random_hex;
 use crate::scale_to_zero::sleep::{Sleep, Standing, Turn};
 use crate::scale_to_zero::{start_failure, Asleep, Waking};
@@ -102,8 +109,7 @@ fn failed(code: OutcomeCode, message: &str, detail: impl Into<String>) -> Failur
 }
 
 const PUT_IN_PLACE: &str = "The version could not be put in place.";
-/// Why a route to the port a desktop app's windows show is not answered.
-pub const WINDOW_PORT_UNROUTED: &str = "The port a desktop app's windows show is its own, and is never routed.";
+const NO_ADDRESSES: &str = "There are no addresses for that many instances.";
 
 pub struct Environment {
     id: String,
@@ -263,6 +269,11 @@ impl Environment {
             DesiredEnvironment::Absent(absent) => self.absent(&mut run, absent.purge).await,
             DesiredEnvironment::Present(present) => self.present(present, &mut run, &seen).await,
         };
+        let offering = match &item {
+            DesiredEnvironment::Present(present) => self.offering(present, &run, &seen),
+            DesiredEnvironment::Absent(_) => None,
+        };
+        self.machine.note_offered(&self.id, offering);
         if let DesiredEnvironment::Present(present) = &item {
             self.show(present, &run, &seen);
             // Woken when a request it holds has reached an instance for the edge's retry window.
@@ -338,13 +349,15 @@ impl Environment {
         });
         self.end(id, seconds.unwrap_or(0)).await?;
         run.instances.retain(|instance| instance.id != id);
+        // While its version is still known.
+        let given_up = run.prune_ports();
         let Run { instances, leaving, .. } = run;
         leaving.retain(|version| instances.iter().any(|of| of.deployment_id == version.deployment.id));
-        let given_up = run.prune_ports();
+        let forgotten = run.forget_lasting_ports();
         self.keep(run).await?;
         let mut ports = self.machine.ports.borrow_mut();
-        for key in given_up {
-            ports.release(&self.holder(&key));
+        for key in given_up.iter().map(String::as_str).chain(forgotten.then_some(LASTING_PORTS)) {
+            ports.release(&self.holder(key));
         }
         Ok(())
     }
@@ -381,20 +394,27 @@ impl Environment {
         self.faults("absent.unrouted").await;
         self.machine.filtering.lead(&self.id, None).await.map_err(Stopped)?;
         self.faults("absent.unserved").await;
+        self.machine.note_offered(&self.id, None);
         self.machine.activator.shut(&self.id);
+        self.machine.callers.forget(&self.id);
         self.machine.activator_ports.borrow_mut().release(&self.id);
         let ids: Vec<_> = run.instances.iter().map(|instance| instance.id.clone()).collect();
         for id in ids {
             self.end_recorded(run, &id).await?;
         }
+        self.machine.ports.borrow_mut().release(&self.holder(LASTING_PORTS));
         self.faults("absent.ended").await;
         // A copy of a volume it mounted may be sent now.
         self.machine.wake_copies();
+        self.end_relay(run).await?;
+        // Its range is another's soon, who claims nothing by it.
+        self.machine.admit_claimants(Some(&self.id)).await?;
         self.machine.instances.remove_network(&self.id).await?;
         self.faults("network.removed").await;
         // Its network is no network of the machine's any more.
         self.machine.close_addresses().await?;
         self.machine.allocator.borrow_mut().release(&self.id);
+        self.machine.relay_slots.borrow_mut().remove(&self.id);
         self.machine.admission.borrow_mut().release(&self.id);
         if purge {
             self.machine.purge(&self.id).await?;
@@ -420,9 +440,21 @@ impl Environment {
             // Another deployment opens what its user closed.
             run.finished = None;
         }
-        if opened | self.choose(environment, run) | run.name_ports(environment) {
+        let chosen = opened | self.choose(environment, run);
+        // A record of an earlier agent says nothing of what serves.
+        let unnoted = run.unnoted().map(|deployment| (deployment.id.clone(), deployment.closure.clone()));
+        let noted = match unnoted {
+            Some((id, closure)) => {
+                let ports = self.network_ports_of(&closure).await?;
+                run.note_network_ports(&id, ports);
+                true
+            }
+            None => false,
+        };
+        if chosen | noted | run.name_ports(environment) {
             self.keep(run).await?;
         }
+        self.keep_admitted(run, seen).await?;
         if environment.suspended || run.finished.is_some() {
             return self.suspend(environment, run).await;
         }
@@ -434,6 +466,10 @@ impl Environment {
             }
         }
         let rolling = run.rolling.is_some();
+        if let Some(why) = self.names_provisioner(environment, run) {
+            // Before anything of what serves is led otherwise.
+            return self.unrouted(environment, run, EdgeError::Refused(why.to_owned())).await;
+        }
         if !self.machine.filtering.knows_closed() {
             self.machine.close_addresses().await?;
         }
@@ -501,7 +537,7 @@ impl Environment {
         seen: &BTreeMap<String, Seen>,
     ) -> Result<Turn, Stopped> {
         let wakeable = match &run.serving {
-            Some(serving) => self.machine.wakeable_ports(&serving.deployment.closure.digest).await?,
+            Some(serving) => Some(self.machine.wakeable_ports(&serving.deployment.closure).await.map_err(Stopped)?),
             None => None,
         };
         let standing = Standing {
@@ -511,7 +547,9 @@ impl Environment {
             asleep: run.asleep.is_some(),
             rolling: run.rolling.is_some(),
             remains: !run.instances.is_empty(),
-            asked: self.machine.activator.asked(&self.id),
+            asked: self.machine.activator.asked(&self.id)
+                || self.machine.callers.calls(&self.id)
+                || self.machine.relays().is_some_and(|relays| relays.asked(&self.id)),
         };
         let mut turn = self.sleep.turn(standing, Instant::now());
         if turn == Turn::Starts {
@@ -537,7 +575,7 @@ impl Environment {
         }
         if turn == Turn::Stops && self.stopping.borrow().is_empty() {
             // Nothing is told to stop before its connections can be held.
-            match self.machine.activate(&self.id, run).await {
+            match self.activate(environment, run).await {
                 Ok(_) => {
                     run.instances.iter_mut().for_each(|instance| instance.leaves = true);
                     *self.stopping.borrow_mut() = run.instances.iter().map(|instance| instance.id.clone()).collect();
@@ -574,7 +612,7 @@ impl Environment {
             _ => true,
         };
         let at = match held {
-            true => Some(self.machine.activate(&self.id, run).await.map_err(Stopped)?),
+            true => Some(self.activate(environment, run).await.map_err(Stopped)?),
             false => None,
         };
         *self.held_at.borrow_mut() = at;
@@ -583,6 +621,17 @@ impl Environment {
             _ => BTreeSet::new(),
         };
         Ok(turn)
+    }
+
+    /// Has the activator listen for its connections, its claimants' included. Where it does, by its ports' names.
+    async fn activate(
+        &self,
+        environment: &PresentEnvironment,
+        run: &mut Run,
+    ) -> Result<BTreeMap<String, SocketAddr>, String> {
+        let at = self.machine.activate(environment, run).await?;
+        self.machine.activate_for_claimants(environment, run, &at).await?;
+        Ok(at)
     }
 
     /// Takes back what serves where every instance of it was marked to leave and nothing replaces it: an agent ended
@@ -673,7 +722,7 @@ impl Environment {
         self.keep(run).await?;
         self.sleep.failed(Instant::now());
         // Whoever finds its connection closed finds why told.
-        self.machine.activator.close(&self.id);
+        self.close_held().await;
         self.faults("wake.failed").await;
         Ok(Next::Now)
     }
@@ -733,23 +782,29 @@ impl Environment {
         let ids = run.instances.iter().map(|instance| instance.id.clone()).filter(|id| up(id)).collect();
         *self.up.borrow_mut() = ids;
         let (held, taking) = (self.held_at.borrow().clone(), self.taking.borrow().clone());
+        let holds = held.is_some() && taking.is_empty();
         let service = match &held {
-            Some(at) if taking.is_empty() => {
+            Some(at) if holds => {
                 self.machine.activator.hold(&self.id);
-                run.service_held(at)
+                run.service_held(environment, at)
             }
             held => {
-                let service = if held.is_some() { run.service_by(&taking) } else { run.service(environment, up) };
+                let service = if held.is_some() { run.service_by(environment, &taking) } else { run.service(environment, up) };
                 // What was held goes where every other will, and so does what still comes before the switch.
                 self.machine.activator.lead(&self.id, run.leads_of(service.as_ref()));
                 service
             }
         };
+        let (service, claimed) = service.map(|service| self.machine.apart(service)).unzip();
         if !self.machine.filtering.leads(&self.id, service.as_ref()) {
             self.faults("service.switching").await;
             self.machine.filtering.lead(&self.id, service).await?;
             self.faults("service.switched").await;
         }
+        let claimed = claimed.unwrap_or_default().into_iter().filter(|(_, claimed)| !claimed.udp);
+        // What it holds leads nowhere until it is led again.
+        let ports = claimed.map(|(port, claimed)| (port, if holds { Vec::new() } else { claimed.to })).collect();
+        self.relay(environment, run, Table { held: holds, ports }).await.map_err(|Stopped(why)| why)?;
         if self.machine.host {
             return Ok(());
         }
@@ -988,7 +1043,7 @@ impl Environment {
         self.keep(run).await?;
         if run.asleep.is_some() {
             // They waited for this version. It sleeps on, and the next connection starts what serves.
-            self.machine.activator.close(&self.id);
+            self.close_held().await;
         }
         Ok(Next::Now)
     }
@@ -1013,6 +1068,7 @@ impl Environment {
                 return Err(failed(OutcomeCode::DesktopHostUnavailable, message, why));
             }
             run.note_desktop(&deployment.id, desktop);
+            run.note_network_ports(&deployment.id, self.network_ports_of(&deployment.closure).await?);
             if let Some(last) = &mut run.last {
                 last.status = DeploymentProgress::Progressing;
             }
@@ -1026,6 +1082,20 @@ impl Environment {
         // healthy counts from then.
         if mine.is_empty() && self.machine.waits_for_copy(deployment).await.map_err(Stopped)? {
             return Ok(Next::After(RECONCILE));
+        }
+        if mine.is_empty() {
+            // What runs goes on; no instance of the version is made before what it claims from admits it.
+            if let Some(offering) = self.unadmitted(deployment).await.map_err(Failure::Stopped)? {
+                // Who is admitted is known from this start on only, so the wait counts from no earlier.
+                return match left(rolling.since.max(self.began), FETCH_WITHIN) {
+                    Some(left) => Ok(Next::After(left.min(ROUTE_PAUSE))),
+                    None => {
+                        let detail =
+                            format!("the environment {offering}, whose offering it claims from, does not admit it yet");
+                        Err(failed(OutcomeCode::ApplyFailed, PUT_IN_PLACE, detail))
+                    }
+                };
+            }
         }
         for instance in &mine {
             let state = seen.get(&instance.id).map(|seen| &seen.state);
@@ -1188,6 +1258,8 @@ impl Environment {
         }
         if state.is_none() {
             self.machine.close_addresses().await.map_err(not_started)?;
+            // What it claims from finds it admitted when it starts.
+            self.be_admitted(run, deployment, not_started).await?;
             let recorded = run.instances.iter().find(|instance| instance.id == id).cloned();
             let user = match recorded.as_ref().and_then(|instance| instance.user) {
                 Some(user) => user,
@@ -1228,8 +1300,7 @@ impl Environment {
         let deployment = &version.deployment;
         let slot = if run.alone(version) { Some(0) } else { run.free_slot(self.slots(run)) };
         let Some(slot) = slot else {
-            let message = "There are no addresses for that many instances.";
-            return Err(Failure::Final(outcome(OutcomeCode::CapacityExceeded, message, None)));
+            return Err(Failure::Final(outcome(OutcomeCode::CapacityExceeded, NO_ADDRESSES, None)));
         };
         let id = random_hex::<6>().map_err(|refusal| Stopped(refusal.message))?;
         run.instances.push(InstanceRun {
@@ -1259,13 +1330,16 @@ impl Environment {
 
     /// The loopback ports of an instance about to start, each looked at first: kept where nothing else listens,
     /// another for each that a program of somebody else's holds, kept in the record before it is used; whether
-    /// any moved from what the instance was made with.
+    /// any moved from what the instance was made with. One that writes alone starts from what the one before it
+    /// had, by name.
     async fn ports(&self, run: &mut Run, deployment: &Deployment, id: &str) -> Result<bool, Failure> {
         let Some(slot) = run.instances.iter().find(|instance| instance.id == id).map(|instance| instance.slot) else {
             return Err(Failure::Interrupted);
         };
         let key = ports_key(&deployment.id, slot);
-        let had = run.ports.get(&key).cloned().unwrap_or_default();
+        let made = run.ports.get(&key).cloned();
+        let lasting = run.lasting_ports.as_ref().filter(|_| run.port_holder(&key) == LASTING_PORTS);
+        let had = made.as_ref().or(lasting).cloned().unwrap_or_default();
         let shows = |port: &str| run.version(&deployment.id).is_some_and(|version| run.shows(version, port));
         let named = deployment.ports.iter().filter(|port| !shows(&port.name));
         let mut names: Vec<String> = named.map(|port| port.name.clone()).collect();
@@ -1274,7 +1348,7 @@ impl Environment {
         if had.health != 0 {
             before.insert(String::new(), had.health);
         }
-        let holder = self.holder(&key);
+        let holder = self.holder(run.port_holder(&key));
         let start = super::ports::start();
         let kept = self.machine.ports.borrow_mut().keep(&holder, &before, &names, start, super::ports::free);
         let Some(mut kept) = kept else {
@@ -1283,10 +1357,10 @@ impl Environment {
         };
         let health = kept.remove("").unwrap_or_default();
         let now = super::run::InstancePorts { health, ports: kept };
-        if now == had {
+        if made.as_ref() == Some(&now) {
             return Ok(false);
         }
-        let moved = had.health != 0;
+        let moved = made.is_some();
         run.ports.insert(key, now);
         self.keep(run).await?;
         self.faults("ports.given").await;
@@ -1386,6 +1460,7 @@ impl Environment {
         self.faults("network.made").await;
         // What passes within its network is told from what passes between networks before anything is in it.
         self.machine.close_addresses().await.map_err(of_engine)?;
+        self.be_admitted(run, deployment, of_engine).await?;
         Ok(())
     }
 
@@ -1415,12 +1490,52 @@ impl Environment {
         Ok(())
     }
 
-    /// What its contract says of a desktop app: none for one that opens no windows, or whose contract is not kept.
-    async fn desktop_of(&self, deployment: &Deployment) -> Result<Option<Desktop>, Failure> {
-        let holdings = self.machine.holdings()?;
-        let Some(id) = contract_id(&deployment.closure.digest) else { return Ok(None) };
-        let contract = read_document::<ApplicationContract>(holdings.ledger(), Kind::Contract, &id).await?;
-        Ok(contract.and_then(|contract| desktop(&contract.needs)))
+    /// What its contract says of a desktop app: none for one that opens no windows.
+    async fn desktop_of(&self, deployment: &Deployment) -> Result<Option<Desktop>, Stopped> {
+        let contract = self.machine.contract(&deployment.closure).await.map_err(Stopped)?;
+        Ok(desktop(&contract.needs))
+    }
+
+    /// The ports the contract of a closure lets a network reach.
+    async fn network_ports_of(&self, closure: &ClosureReference) -> Result<NetworkPorts, Stopped> {
+        let contract = self.machine.contract(closure).await.map_err(Stopped)?;
+        Ok(network_ports(&contract.inputs))
+    }
+
+    /// Why the version being made to serve cannot: a public address of it leads to a provisioner's port.
+    fn names_provisioner(&self, environment: &PresentEnvironment, run: &Run) -> Option<&'static str> {
+        let provisioners = &run.network_ports.get(&run.rolling.as_ref()?.deployment.id)?.provisioners;
+        let mut public = environment.routes.iter().filter(|route| route.r#use == RouteUse::Address);
+        public.any(|route| provisioners.contains(&route.port)).then_some(PROVISIONER_PORT_UNROUTED)
+    }
+
+    /// How its offering stands, where the version that serves has a provisioner or its item names an offering.
+    fn offering(
+        &self,
+        environment: &PresentEnvironment,
+        run: &Run,
+        seen: &BTreeMap<String, Seen>,
+    ) -> Option<OfferingView> {
+        let claimants = self.machine.claimants.as_ref()?;
+        let serving = run.serving.as_ref()?;
+        let provides = run.network_ports.get(&serving.deployment.id).is_some_and(|ports| !ports.provisioners.is_empty());
+        if !provides && environment.need_offering_id.is_none() {
+            return None;
+        }
+        let provisioner = match run.provisioner(|id| self.runs(seen, id)) {
+            _ if environment.suspended => Err("The offering's environment is suspended.".to_owned()),
+            Ok(Some(at)) => Ok(SocketAddr::V4(at)),
+            Ok(None) => Err(match run.asleep.as_ref().map(|asleep| &asleep.failure) {
+                Some(Some(failure)) => {
+                    format!("The offering's environment is asleep, and could not be started: {}", failure.message)
+                }
+                Some(None) => "The offering's environment is asleep, and is started for this.".to_owned(),
+                None => "No instance of the offering's environment is ready.".to_owned(),
+            }),
+            Err(why) => Err(why),
+        };
+        let addresses = claimants.addresses(&self.id, run);
+        Some(OfferingView { deployment_id: serving.deployment.id.clone(), addresses, provisioner })
     }
 
     /// Where its desktop app keeps the desktop host's own files across its instances: gone with the environment.
@@ -1646,18 +1761,17 @@ impl Environment {
         }
         if host {
             // No link reaches a volume: each is its need's own directory, by the variable the needs report names.
-            let contract = match contract_id(&deployment.closure.digest) {
-                Some(of) => read_document::<ApplicationContract>(holdings.ledger(), Kind::Contract, &of).await?,
-                None => None,
-            };
+            let contract = machine.contract(&deployment.closure).await.map_err(Stopped)?;
             for mount in &deployment.mounts {
-                let named = contract.as_ref().and_then(|contract| need_variable(&contract.needs, &mount.at));
+                let named = need_variable(&contract.needs, &mount.at);
                 let name = named.ok_or_else(|| refused(&format!("the needs report names no variable for {}", mount.at)))?;
                 variables.insert(name, machine.volumes.path(&mount.volume_id).display().to_string());
             }
         } else {
             mounts.push(Mount { from: closure, at: CLOSURE_ROOT.to_owned(), writable: false });
             mounts.push(Mount { from: state, at: STATE_ROOT.to_owned(), writable: true });
+            let directory = machine.state.join("instances").join(id);
+            mounts.extend(blocking(move || user_database::write(&directory, user)).await?);
             for mount in &deployment.mounts {
                 let at = format!("{STATE_ROOT}/{}", mount.at);
                 mounts.push(Mount { from: machine.volumes.path(&mount.volume_id), at, writable: true });
@@ -1956,16 +2070,16 @@ impl Environment {
         // Started at once for want of the setting, it lacks what its start could not do, and nothing else.
         let scaling = run.waking.as_ref().filter(|_| run.rolling.is_none()).map_or(scaling, |waking| waking.failure.clone());
         let routes = environment.routes.iter().map(|route| {
-            let window = run.window_port(&route.port);
+            let unrouted = run.unrouted(&route.port);
             ObservedRoute {
                 need: route.need.clone(),
                 port: route.port.clone(),
                 at: route.at.clone(),
                 r#use: route.r#use.clone(),
-                routing: if window { RoutingState::Refused } else { RoutingState::Pending },
+                routing: if unrouted.is_some() { RoutingState::Refused } else { RoutingState::Pending },
                 tls: TlsState::Unknown,
                 certificate: None,
-                message: window.then(|| WINDOW_PORT_UNROUTED.to_owned()),
+                message: unrouted.map(str::to_owned),
                 checked_at: None,
             }
         });
@@ -2025,7 +2139,7 @@ fn need_variable(report: &serde_json::Map<String, serde_json::Value>, at: &str) 
     }
 }
 
-fn names(environment: &PresentEnvironment) -> Names {
+pub(super) fn names(environment: &PresentEnvironment) -> Names {
     Names {
         environment_id: environment.environment_id.clone(),
         project: environment.names.project.clone(),

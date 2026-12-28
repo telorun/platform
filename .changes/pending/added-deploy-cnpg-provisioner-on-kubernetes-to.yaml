@@ -1,0 +1,4 @@
+units:
+  provisioners/cnpg: Added
+body: Deploy cnpg-provisioner on Kubernetes to give applications their own PostgreSQL
+  databases on a CloudNativePG cluster it makes, registered as a need offering.

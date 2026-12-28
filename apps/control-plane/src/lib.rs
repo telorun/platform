@@ -36,6 +36,7 @@ pub mod relay;
 pub mod release_files;
 pub mod release_index;
 pub mod sealing;
+pub mod seeding;
 pub mod runner;
 pub mod server;
 pub mod session_agent;

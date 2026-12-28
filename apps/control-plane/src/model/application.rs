@@ -5,12 +5,16 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
+use telo_agent_protocol::with_module_locations;
 
 use super::rows::DeploymentRow;
 use crate::error::Failure;
 
 /// The module of the need types a telo host answers, as a needs report spells it.
 const HOST_MODULE: &str = "Telo";
+
+/// What the port a provisioner is called on speaks (`telorun-provisioner-protocol`).
+pub const PROVISIONER_PROTOCOL: &str = "telo.run/provisioner+http";
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -76,6 +80,11 @@ pub struct NeedsReport {
 pub struct Need {
     pub path: String,
     pub r#type: NeedType,
+    /// The version range asked for.
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub features: Vec<String>,
     #[serde(default)]
     pub parameters: Value,
     #[serde(default)]
@@ -166,6 +175,8 @@ pub struct PublicNeed {
     pub custom_domains: bool,
     /// The variable it is read from.
     pub env: String,
+    /// It names the port a provisioner is called on, which nothing is routed to.
+    pub of_provisioner: bool,
 }
 
 /// A durable directory of the application, or of one it runs.
@@ -186,12 +197,14 @@ pub struct Application {
 }
 
 impl Application {
-    /// Reads the two documents; why one does not read, with nothing of it.
-    pub fn read(inputs: Value, report: Value) -> Result<Self, String> {
+    /// Reads the two documents, the needs report's modules by where they are published as `entry`, the closure's,
+    /// places them; why one does not read, with nothing of it.
+    pub fn read(entry: &str, inputs: Value, report: Value) -> Result<Self, String> {
         let refused = |what: &str, error: serde_json::Error| format!("{what} does not read: {error}");
         Ok(Self {
             inputs: serde_json::from_value(inputs).map_err(|error| refused("inputs", error))?,
-            report: serde_json::from_value(report).map_err(|error| refused("needs", error))?,
+            report: serde_json::from_value(with_module_locations(entry, report))
+                .map_err(|error| refused("needs", error))?,
         })
     }
 
@@ -199,11 +212,18 @@ impl Application {
     pub fn of(row: &DeploymentRow) -> Result<Option<Self>, Failure> {
         match (&row.inputs_json, &row.needs_json) {
             (Some(inputs), Some(needs)) => {
-                let read = Self::read(serde_json::from_str(inputs)?, serde_json::from_str(needs)?);
+                let entry = entry_of(row)?;
+                let read = Self::read(&entry, serde_json::from_str(inputs)?, serde_json::from_str(needs)?);
                 read.map(Some).map_err(Failure::internal)
             }
             _ => Ok(None),
         }
+    }
+
+    /// The port its environment is called on as a provisioner: the only one it declares.
+    pub fn provisioner_port(&self) -> Option<&Port> {
+        let mut declared = self.inputs.ports.iter().filter(|port| port.is_provisioner());
+        declared.next().filter(|_| declared.next().is_none())
     }
 
     /// Its public needs, in the order they are declared; the main one alone is primary.
@@ -216,10 +236,12 @@ impl Application {
                 _ => continue,
             };
             let field = if pattern { "pattern" } else { "url" };
+            let port = need.parameter("port").unwrap_or_default();
             needs.push(PublicNeed {
                 need: need.path.clone(),
                 pattern,
-                port: need.parameter("port").unwrap_or_default().to_owned(),
+                of_provisioner: self.inputs.ports.iter().any(|one| one.name == port && one.is_provisioner()),
+                port: port.to_owned(),
                 primary: need.flag("primary") && !pattern,
                 custom_domains: need.flag("customDomains"),
                 env: need.fields.get(field).map(|field| field.env.clone()).unwrap_or_default(),
@@ -264,10 +286,29 @@ impl Port {
         self.transport == Transport::Tcp
     }
 
+    /// A port a provisioner is called on by its target's agent, and by nobody else.
+    pub fn is_provisioner(&self) -> bool {
+        self.protocol == PROVISIONER_PROTOCOL
+    }
+
     /// A tcp port a network may reach; a `local` one is never exposed.
     pub fn is_exposed(&self) -> bool {
         self.is_tcp() && self.exposure == Exposure::Network
     }
+}
+
+/// The entry of the closure a deployment's needs report is of: recorded with the report, and before it was, in what
+/// the deployment's target is sent. Empty where neither is, which leaves the report's paths as they are.
+pub fn entry_of(row: &DeploymentRow) -> Result<String, Failure> {
+    #[derive(Deserialize)]
+    struct Deployed {
+        entry: String,
+    }
+    if let Some(entry) = &row.entry {
+        return Ok(entry.clone());
+    }
+    let deployed: Option<Deployed> = row.deployed_json.as_deref().map(serde_json::from_str).transpose()?;
+    Ok(deployed.map(|deployed| deployed.entry).unwrap_or_default())
 }
 
 fn directories(needs: &[Need], named: &str, below: &str, found: &mut Vec<Directory>) {
@@ -322,7 +363,7 @@ mod tests {
                 "applications": [{ "path": "jobs", "needs": [directory("queue", "1Gi")] }],
             }],
         });
-        let application = Application::read(json!({}), report).unwrap();
+        let application = Application::read("app/telo.yaml", json!({}), report).unwrap();
         let found: Vec<_> = application.directories().into_iter().map(|one| (one.need, one.at, one.size_mib)).collect();
         let of = |need: &str, at: &str, size| (need.to_owned(), at.to_owned(), size);
         assert_eq!(
@@ -342,7 +383,7 @@ mod tests {
             json!({ "name": name, "env": name, "protocol": protocol, "transport": transport, "exposure": exposure })
         };
         let main = |ports: Vec<Value>| {
-            Application::read(json!({ "ports": ports }), json!({})).unwrap().main_port()
+            Application::read("app/telo.yaml", json!({ "ports": ports }), json!({})).unwrap().main_port()
         };
         let dns = port("dns", "dns", "udp", "network");
         assert_eq!(main(vec![dns.clone(), port("admin", "http", "tcp", "local"), port("web", "http", "tcp", "network")]), Some("web".into()));
@@ -352,7 +393,7 @@ mod tests {
     #[test]
     fn one_public_need_is_the_main_one() {
         let of = |needs: Vec<Value>| {
-            let application = Application::read(json!({}), json!({ "needs": needs })).unwrap();
+            let application = Application::read("app/telo.yaml", json!({}), json!({ "needs": needs })).unwrap();
             application.public_needs().into_iter().filter(|need| need.primary).map(|need| need.need).collect::<Vec<_>>()
         };
         let url = |path: &str, primary| need(path, "PublicUrl", json!({ "port": "http", "primary": primary }));

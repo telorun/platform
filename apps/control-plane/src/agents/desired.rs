@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use telo_agent_protocol::bounds::{DESIRED_BYTES, DESIRED_HOLD, DESIRED_ITEMS};
 use telo_agent_protocol::{
-    AgentRelease, Protocol, UpdatePolicy, CONTROL_PLANE_HOSTS_FEATURE, DESKTOP_HOST_FEATURE, DIAGNOSTIC_LOCATIONS_FEATURE, EDGE_INTERMEDIATE_FEATURE, GENERATION, PUBLIC_LISTENER_FEATURE, SCALE_TO_ZERO_FEATURE,
+    AgentRelease, Protocol, UpdatePolicy, CONTROL_PLANE_HOSTS_FEATURE, DESKTOP_HOST_FEATURE, DIAGNOSTIC_LOCATIONS_FEATURE, EDGE_INTERMEDIATE_FEATURE, GENERATION, NEED_CLAIMS_FEATURE, PUBLIC_LISTENER_FEATURE, SCALE_TO_ZERO_FEATURE,
     SESSIONS_FEATURE, SHARES_FEATURE,
 };
 use telorun_deploy_protocol::shapes::TargetUpdate;
@@ -109,10 +109,11 @@ fn items(of: ItemKind) -> &'static str {
         ItemKind::Forward => "forwards",
         ItemKind::Session => "sessions",
         ItemKind::Share => "shares",
+        ItemKind::NeedClaim => "needClaims",
     }
 }
 
-const KINDS: [ItemKind; 8] = [
+const KINDS: [ItemKind; 9] = [
     ItemKind::Environment,
     ItemKind::Volume,
     ItemKind::Preparation,
@@ -121,6 +122,7 @@ const KINDS: [ItemKind; 8] = [
     ItemKind::Forward,
     ItemKind::Session,
     ItemKind::Share,
+    ItemKind::NeedClaim,
 ];
 
 /// What a page is chosen by, before any content is read.
@@ -144,6 +146,7 @@ pub struct Spoken {
     pub diagnostic_locations: bool,
     pub control_plane_hosts: bool,
     pub scale_to_zero: bool,
+    pub need_claims: bool,
 }
 
 impl Spoken {
@@ -161,14 +164,16 @@ impl Spoken {
             diagnostic_locations: speaks(DIAGNOSTIC_LOCATIONS_FEATURE),
             control_plane_hosts: speaks(CONTROL_PLANE_HOSTS_FEATURE),
             scale_to_zero: speaks(SCALE_TO_ZERO_FEATURE),
+            need_claims: speaks(NEED_CLAIMS_FEATURE),
         }
     }
 
-    /// Whether an agent reads items of `kind`: sessions and shares only where it speaks their words.
+    /// Whether an agent reads items of `kind`: sessions, shares and need claims only where it speaks their words.
     fn reads(self, kind: ItemKind) -> bool {
         match kind {
             ItemKind::Session => self.sessions,
             ItemKind::Share => self.shares,
+            ItemKind::NeedClaim => self.need_claims,
             _ => true,
         }
     }
@@ -198,6 +203,9 @@ pub fn features_answered(spoken: Spoken) -> Vec<&'static str> {
     }
     if spoken.scale_to_zero {
         features.push(SCALE_TO_ZERO_FEATURE);
+    }
+    if spoken.need_claims {
+        features.push(NEED_CLAIMS_FEATURE);
     }
     features
 }
@@ -233,7 +241,7 @@ async fn answer(
     for mut row in rows {
         let kind: String = row.take("kind")?;
         let kind = ItemKind::from_str(&kind).ok_or_else(|| Failure::internal("a desired item of no kind"))?;
-        // An agent that reads no sessions or shares is never sent one, nor told one is gone.
+        // An agent that reads no sessions, shares or need claims is never sent one, nor told one is gone.
         if !spoken.reads(kind) {
             continue;
         }

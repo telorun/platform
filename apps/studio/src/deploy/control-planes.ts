@@ -48,7 +48,12 @@ export function noDeployWords(name: string, cloudHere: boolean): string {
   return `${name} runs your apps while you try them.${cloudHere ? " To deploy one, use Telo Cloud." : ""}`;
 }
 
-export type AccessVerdict = { kind: "granted" } | { kind: "none" } | { kind: "failed"; message: string };
+/** Whether a credential's access is the host's administrator's: an admin limited to nothing. */
+function accessAdministersHost(access: Pick<Access, "role" | "projects" | "stages">): boolean {
+  return access.role === "admin" && access.projects === null && access.stages === null;
+}
+
+export type AccessVerdict = { kind: "granted"; hostAdmin: boolean } | { kind: "none" } | { kind: "failed"; message: string };
 
 /** One `getAccess` per sign-in; a failure is asked again by the next reader. */
 const verdicts = new WeakMap<WorkspaceIdentity, Map<string, Promise<AccessVerdict>>>();
@@ -63,7 +68,7 @@ export function readDeployAccess(entry: DeployControlPlane, identity: WorkspaceI
   const known = byAddress.get(entry.address);
   if (known) return known;
   const asked = entry.client.call("getAccess").then(
-    ({ body }): AccessVerdict => (accessGrantsDeploy(body) ? { kind: "granted" } : { kind: "none" }),
+    ({ body }): AccessVerdict => (accessGrantsDeploy(body) ? { kind: "granted", hostAdmin: accessAdministersHost(body) } : { kind: "none" }),
     (error: unknown): AccessVerdict => {
       byAddress!.delete(entry.address);
       return { kind: "failed", message: `${entry.name}: ${deployRefusalWords(error)}` };
@@ -76,6 +81,8 @@ export function readDeployAccess(entry: DeployControlPlane, identity: WorkspaceI
 export interface DeployHosts {
   /** The signed-in control planes whose access lets the caller deploy. */
   controlPlanes: DeployControlPlane[];
+  /** Those of them that serve need offerings to a caller who is their host's admin. */
+  offeringHosts: DeployControlPlane[];
   /** Each signed-in one that lets the caller deploy nothing, and what to say of it. */
   withoutAccess: Array<{ address: string; words: string }>;
   /** Why a control plane's access could not be read. */
@@ -144,11 +151,14 @@ export function deployHostsOf(
   verdicts: ReadonlyMap<DeployControlPlane, AccessVerdict>,
   cloudHere: boolean,
 ): DeployHosts {
-  const hosts: DeployHosts = { controlPlanes: [], withoutAccess: [], failures: [], checking: false };
+  const hosts: DeployHosts = { controlPlanes: [], offeringHosts: [], withoutAccess: [], failures: [], checking: false };
   for (const entry of signedIn) {
     const verdict = verdicts.get(entry);
     if (!verdict) hosts.checking = true;
-    else if (verdict.kind === "granted") hosts.controlPlanes.push(entry);
+    else if (verdict.kind === "granted") {
+      hosts.controlPlanes.push(entry);
+      if (verdict.hostAdmin && entry.client.supports("needOfferings")) hosts.offeringHosts.push(entry);
+    }
     else if (verdict.kind === "none") hosts.withoutAccess.push({ address: entry.address, words: noDeployWords(entry.name, cloudHere) });
     else hosts.failures.push(verdict.message);
   }

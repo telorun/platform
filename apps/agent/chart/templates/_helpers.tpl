@@ -5,6 +5,20 @@
      no value, so that the two are always one. */}}
 {{- define "telo-agent.activatorPortRange" -}}20000-29999{{- end -}}
 
+{{/* The ones beside them that only the claimants of a need offering reach, which the agent admits them to by a
+     NetworkPolicy per offering: what the confinement policy holds those to, and no value either. */}}
+{{- define "telo-agent.claimantPortRange" -}}10000-19999{{- end -}}
+
+{{/* A CEL test that the number expression `var` is in one of those two ranges. */}}
+{{- define "telo-agent.activatorPort" -}}
+{{- $parts := list -}}
+{{- range $range := list (include "telo-agent.activatorPortRange" .root) (include "telo-agent.claimantPortRange" .root) -}}
+{{- $ends := splitList "-" $range -}}
+{{- $parts = append $parts (printf "(%s >= %s && %s <= %s)" $.var (first $ends) $.var (last $ends)) -}}
+{{- end -}}
+({{ join " || " $parts }})
+{{- end -}}
+
 {{/* Whether routes attach to a Gateway: no answer where `auto` is left to find the layer itself. */}}
 {{- define "telo-agent.gatewayLayer" -}}
 {{- if or (eq .Values.routing.mode "gateway") (and .Values.gateway.name (eq .Values.routing.mode "auto")) -}}true{{- end -}}
@@ -109,7 +123,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
      `controlPlane`. */}}
 {{- define "telo-agent.config" -}}
 {{- $v := .Values -}}
-{{- $kubernetes := dict "namespacePrefix" $v.namespacePrefix "install" .Release.Name "relayService" (printf "%s-relay" .Release.Name) "namespaceRole" (printf "%s-namespace" .Release.Name) "confinementPolicy" (printf "%s-confinement" .Release.Name) "activatorPortRange" (include "telo-agent.activatorPortRange" .) -}}
+{{- $kubernetes := dict "namespacePrefix" $v.namespacePrefix "install" .Release.Name "relayService" (printf "%s-relay" .Release.Name) "namespaceRole" (printf "%s-namespace" .Release.Name) "confinementPolicy" (printf "%s-confinement" .Release.Name) "activatorPortRange" (include "telo-agent.activatorPortRange" .) "claimantPortRange" (include "telo-agent.claimantPortRange" .) -}}
 {{- $sections := dict
   "image" (dict "pullSecrets" $v.image.pullSecrets)
   "instances" (dict "architecture" $v.instances.architecture "nodeSelector" $v.instances.nodeSelector "tolerations" $v.instances.tolerations "runtimeClassName" $v.instances.runtimeClassName)

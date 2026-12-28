@@ -3,13 +3,13 @@
 //! Only what every configuration of the application refuses is refused here: an input some configuration
 //! alone requires, and a value whose type says more than its text, are the application's to judge.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 use telorun_deploy_protocol::shapes::DeploymentError;
 use telorun_deploy_protocol::{OutcomeCode, SchemaNode};
 
-use crate::model::application::{Application, Input};
+use crate::model::application::{Application, Input, Need};
 use crate::model::contract::contract_of;
 use crate::model::deployments::outcome;
 
@@ -20,17 +20,26 @@ pub struct RecordedValues {
     pub needs: BTreeMap<String, Vec<String>>,
 }
 
-/// Why the application cannot be run with these values. Names alone are told.
-pub fn check_values(application: &Application, values: &RecordedValues) -> Option<DeploymentError> {
-    let invalid = invalid(application, values);
+/// Why the application cannot be run with these values. Names alone are told. `named` holds the needs an offering is
+/// named for. The needs of `supplied` have theirs from elsewhere, and `clauses` say why nothing supplies others.
+pub fn check_values(
+    application: &Application,
+    values: &RecordedValues,
+    named: &BTreeMap<String, String>,
+    supplied: &BTreeSet<String>,
+    clauses: &[String],
+) -> Option<DeploymentError> {
+    let invalid = invalid(application, values, named);
     if !invalid.is_empty() {
         return Some(outcome(OutcomeCode::InputsInvalid, invalid.join("; ")));
     }
-    let missing = missing(application, values);
-    (!missing.is_empty()).then(|| outcome(OutcomeCode::InputsMissing, format!("not set: {}", missing.join(", "))))
+    let missing = missing(application, values, supplied);
+    let told = std::iter::once(format!("not set: {}", missing.join(", "))).chain(clauses.iter().cloned());
+    (!missing.is_empty())
+        .then(|| outcome(OutcomeCode::InputsMissing, told.collect::<Vec<_>>().join("; ")))
 }
 
-fn missing(application: &Application, values: &RecordedValues) -> Vec<String> {
+fn missing(application: &Application, values: &RecordedValues, supplied: &BTreeSet<String>) -> Vec<String> {
     let inputs = &application.inputs;
     let mut missing = Vec::new();
     for input in inputs.variables.iter().chain(&inputs.secrets) {
@@ -39,7 +48,8 @@ fn missing(application: &Application, values: &RecordedValues) -> Vec<String> {
             missing.push(input.env.clone());
         }
     }
-    for need in application.report.needs.iter().filter(|need| need.host_need().is_none()) {
+    let left = |need: &&Need| need.host_need().is_none() && !supplied.contains(&need.path);
+    for need in application.report.needs.iter().filter(left) {
         let set = values.needs.get(&need.path);
         let wanted = need.required && !need.optional && need.required_when.is_none();
         if set.is_none() && !wanted {
@@ -53,16 +63,16 @@ fn missing(application: &Application, values: &RecordedValues) -> Vec<String> {
     missing
 }
 
-fn invalid(application: &Application, values: &RecordedValues) -> Vec<String> {
+fn invalid(application: &Application, values: &RecordedValues, named: &BTreeMap<String, String>) -> Vec<String> {
     let contract = contract_of(application);
     let mut invalid = Vec::new();
     for name in values.variables.keys().filter(|name| contract.reserved.contains(*name)) {
         invalid.push(format!("{name} is the host's to set"));
     }
+    for need in values.needs.keys().chain(named.keys()).filter(|need| contract.host_supplied.contains(*need)) {
+        invalid.push(format!("the need {need} is the host's to supply"));
+    }
     for (need, fields) in &values.needs {
-        if contract.host_supplied.contains(need) {
-            invalid.push(format!("the need {need} is the host's to supply"));
-        }
         if let Some(declared) = application.report.needs.iter().find(|declared| &declared.path == need) {
             for field in fields.iter().filter(|field| !declared.fields.contains_key(*field)) {
                 invalid.push(format!("the need {need} has no field {field}"));
@@ -153,7 +163,7 @@ mod tests {
             of("cache", "Sql", "Access", json!({ "url": { "env": "CACHE_URL", "required": true } }), false),
             of("site", "Telo", "PublicUrl", json!({ "url": { "env": "SITE" } }), true),
         ] });
-        Application::read(inputs, report).unwrap()
+        Application::read("app/telo.yaml", inputs, report).unwrap()
     }
 
     fn judged(variables: &[(&str, &str)], needs: &[(&str, &[&str])]) -> Option<(String, String)> {
@@ -164,7 +174,16 @@ mod tests {
                 .map(|(need, fields)| ((*need).to_owned(), fields.iter().map(|field| (*field).to_owned()).collect()))
                 .collect(),
         };
-        check_values(&application(), &values).map(|error| (error.code, error.detail.unwrap()))
+        check_values(&application(), &values, &BTreeMap::new(), &BTreeSet::new(), &[]).map(|error| (error.code, error.detail.unwrap()))
+    }
+
+    #[test]
+    fn an_offering_named_for_a_need_the_host_supplies_is_invalid() {
+        let values = RecordedValues { variables: BTreeMap::new(), needs: BTreeMap::new() };
+        let named = BTreeMap::from([("site".to_owned(), "queue".to_owned())]);
+        let error = check_values(&application(), &values, &named, &BTreeSet::new(), &[]).unwrap();
+        let told = (error.code.as_str(), error.detail.as_deref());
+        assert_eq!(told, ("inputs_invalid", Some("the need site is the host's to supply")));
     }
 
     #[test]

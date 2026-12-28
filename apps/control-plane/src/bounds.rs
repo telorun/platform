@@ -188,6 +188,8 @@ pub const ISSUER_KEYS: usize = 64;
 pub const MAINTENANCE_LEASE: i64 = 5 * MINUTE;
 pub const MAINTENANCE_EVERY: Duration = Duration::from_secs(10 * 60);
 pub const MAINTENANCE_BATCH: i64 = 100;
+/// How often the source of an offering still to be seeded is asked for.
+pub const SEED_SOURCE_ASKED_EVERY: i64 = MINUTE;
 /// What an upload that was cut off leaves behind, by age.
 pub const CUT_OFF: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -202,6 +204,8 @@ pub const ENGINE_FAILED_PAUSE: Duration = Duration::from_secs(2);
 pub const ENGINE_TASKS: usize = 4;
 /// How long a replica's claim of a deployment's network work holds, and how often it is kept.
 pub const RESOLVE_LEASE: i64 = MINUTE;
+/// How long a deployment waits for the need claims it takes values from, before its rollout begins.
+pub const NEED_CLAIM_WAIT: i64 = 15 * MINUTE;
 pub const RESOLVE_RENEW: Duration = Duration::from_secs(20);
 /// What a deployment waits, in seconds: for its target's agent and for one that prepares to come back; for
 /// an agent that is gone; and for one that reports no end, putting in place or rolling out.

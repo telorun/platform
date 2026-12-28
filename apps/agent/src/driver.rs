@@ -3,6 +3,8 @@
 //! a container. No Node twin.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -14,6 +16,7 @@ use telo_agent_protocol::{
     TargetSettings, VolumeState,
 };
 use telorun_deploy_protocol::OutcomeCode;
+use telorun_provisioner_protocol::Address;
 use telorun_release_signature::{ImageRole, ReleasePayload};
 use tokio::sync::{mpsc, Notify};
 
@@ -22,6 +25,7 @@ use crate::control_plane::ControlPlane;
 use crate::error::Refusal;
 use crate::holdings::{Changed, Holdings};
 use crate::ledger::Ledger;
+use crate::scale_to_zero::callers::Calling;
 use crate::Work;
 
 /// What a driver is opened with: the machine, before it is anybody's agent.
@@ -59,6 +63,8 @@ pub struct Replaced {
     pub supervisor: Option<PathBuf>,
     /// The image a docker session's front runs in, for a test whose supervisor needs files beside it.
     pub session_image: Option<String>,
+    /// The image docker's claim relays run the agent's program from, for a test whose own program is in none.
+    pub agent_image: Option<String>,
     /// How long a successor has to reach the control plane.
     pub update_within: Option<std::time::Duration>,
     /// Where the program keeps its state.
@@ -256,6 +262,34 @@ pub struct Prepared {
     pub contract: Option<ApplicationContract>,
 }
 
+/// An environment whose version declares a provisioner's port, as whoever calls the provisioner needs it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OfferingView {
+    /// The deployment that serves: another is asked and claimed from anew.
+    pub deployment_id: String,
+    /// Where claimants on this target reach each network port but the provisioner's, by its name, the same for the
+    /// environment's life unless the driver cannot keep one; `None` while they are not all known.
+    pub addresses: Option<BTreeMap<String, Address>>,
+    /// Where an instance of that deployment takes the provisioner's calls, or why none does now.
+    pub provisioner: Result<SocketAddr, String>,
+}
+
+/// What a driver does of need offerings: it keeps the ports of an environment holding one at addresses that stay, has
+/// exactly the claimants' environments the ledger's present claims name reach them ([`Driver::apply`] says when those
+/// are others), and says where its provisioner is called. Who is called, when, and what of it is reported is
+/// `need_claims`', for every driver alike.
+pub trait Offerings {
+    /// `changed` is told of an environment, by its id, whenever [`Self::offering`] says another thing of it.
+    fn watch(&self, changed: Rc<dyn Fn(&str)>);
+
+    /// `None` for an environment that is not here, serves nothing yet, or declares no provisioner's port.
+    fn offering(&self, environment_id: &str) -> Option<OfferingView>;
+
+    /// A call of the environment's provisioner is wanted: until what this answers is let go of, the environment is
+    /// started where it sleeps, and is used.
+    fn calling(&self, environment_id: &str) -> Calling;
+}
+
 pub trait Driver {
     fn facts(&self) -> Facts;
 
@@ -311,6 +345,12 @@ pub trait Driver {
     /// the agent neither lists the feature nor runs with a limit that requires it.
     fn scales_to_zero(&self) -> bool {
         false
+    }
+
+    /// What it does of need offerings, for a driver that lets claimants reach them; the agent lists the feature
+    /// `needClaims` with such a one alone.
+    fn offerings(&self) -> Option<&dyn Offerings> {
+        None
     }
 
     /// The features the control plane's last answer holds.

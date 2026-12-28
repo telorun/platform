@@ -132,6 +132,11 @@ pub async fn wanted_addresses(
     let base = base_domain_of(tx, environment, target).await?;
     let mut wanted = Vec::with_capacity(needs.len());
     for need in needs {
+        if need.of_provisioner {
+            let detail = format!("its port {} is a provisioner's, which is never routed", need.port);
+            wanted.push(Err(Unaddressed { need: need.need.clone(), detail, pending: false }));
+            continue;
+        }
         let named = assigned.iter().find(|one| one.need == need.need && one.use_as == AS_ADDRESS);
         let given = |value, host, machine_port| GivenAddress {
             need: need.need.clone(),
@@ -394,6 +399,7 @@ mod tests {
             primary,
             custom_domains: false,
             env: String::new(),
+            of_provisioner: false,
         }
     }
 

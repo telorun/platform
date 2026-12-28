@@ -37,6 +37,8 @@ telo-agent-protocol = { path = "../../packages/agent-protocol" }
 telorun-application-archive = { path = "../../telo/packages/application-archive/rust" }
 telorun-deploy-protocol = { path = "../../telo/packages/deploy-protocol/rust" }
 telorun-http-transport = { path = "../../telo/packages/http-transport" }
+# What the agent asks a need offering's provisioner, and what its answers mean.
+telorun-provisioner-protocol = { path = "../../telo/packages/provisioner-protocol" }
 telorun-release-signature = { path = "../../telo/packages/release-signature/rust" }
 telorun-oci-client = { path = "../../telo/packages/oci-client/rust", default-features = false, features = ["tokio"] }
 # The session supervisor this executable also is (`telo-agent supervisor …`), so each session's front is a signed

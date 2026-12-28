@@ -2,20 +2,19 @@
 
 use serde_json::json;
 use telorun_deploy_protocol::shapes::{CreateProject, PlacementOptionPage, ProjectPage, UpdateProject};
-use telorun_deploy_protocol::{IdKind, ProblemCode};
+use telorun_deploy_protocol::ProblemCode;
 
 use crate::error::Failure;
 use crate::model::environments::blocking_removal;
 use crate::model::placements::{chosen_target, default_target_id, implied_target, option_of, usable_targets};
-use crate::model::projects::{bump_project, destroy_project, list_projects, project_by_id, project_view};
+use crate::model::projects::{bump_project, destroy_project, insert_project, list_projects, project_by_id, project_view};
 use crate::model::publication::publish_of;
 use crate::model::rows::ProjectRow;
 use crate::model::slugs::slug_of;
 use crate::model::stages::{append_stage, NewStage};
 use crate::protocol::handlers::{Answer, Call};
 use crate::protocol::refusal::Refusal;
-use crate::random::new_id;
-use crate::store::records::{by_id, insert};
+use crate::store::records::by_id;
 use crate::store::Tx;
 use crate::values;
 
@@ -58,17 +57,7 @@ pub async fn create(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
         Some(placement) => Some(chosen_target(tx, placement, None).await?),
         None => implied_target(tx, None).await?,
     };
-    let row = ProjectRow {
-        id: new_id(IdKind::Project)?,
-        name: body.name,
-        slug,
-        default_stage_id: None,
-        had_stage: false,
-        version: 1,
-        created_at: tx.now,
-        updated_at: tx.now,
-    };
-    insert(tx, &row, "").await?;
+    let row = insert_project(tx, body.name, slug).await?;
     if let Some(target) = &target {
         let (name, slug) = match body.stage {
             Some(stage) => (stage.name, stage.slug),

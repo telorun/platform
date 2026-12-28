@@ -432,7 +432,7 @@ its line.
 The **Deployments** tab shows what runs in each environment of the marker:
 health, instances and address, **Resume** for a suspended one, **Roll back** to
 the previous healthy deployment, the history (commit, or not from git), the logs
-followed live, and the variables. A variable's value is typed to be set and is
+followed live, the variables, and the [needs](#needs) and [need claims](#need-claims). A variable's value is typed to be set and is
 never shown; a change takes effect with the next deployment. Targets, tokens and
 removing an app stay in the CLI and on the host. Where an environment runs on a
 target that is not isolated (the host target), Studio says that sessions and
@@ -447,3 +447,50 @@ scale an environment to zero". A control plane that serves nothing of the settin
 A refusal, such as `version_not_wakeable` for an app that declares no TCP port open to the network,
 appears at the switch. A sleeping environment reads **Scaled to zero** where the ready count would
 be, and one whose last start failed shows its message with what failed beneath it.
+
+#### Needs
+
+On a control plane that offers [need offerings](need-offerings.md), each environment has a **Needs** panel. It lists the
+needs the app declares, as its latest deployment there says them, so nothing is listed before the
+first deployment; a deployment that failed for missing values counts. Needs the server supplies
+itself, such as public addresses, durable directories and generated keys, are left out, as
+`telo deploy` leaves them out.
+
+**Supply** on a need chooses one of two:
+
+- **Values** — the need's fields, typed and never shown again. Saving replaces every field.
+- **Offering** — a need offering of the server that fits the need's type, version range and
+  features, each listed with its version and features.
+
+Either takes effect at the next deployment, and **Unset** removes what was saved. A required need
+that an offering will supply by itself says so and is not marked missing, and so does a required need
+that the running deployment runs with no values recorded and no claim: the host supplies it ("Supplied by the host"). Values saved over a need
+an offering supplies detach its claim once a deployment with them is healthy, and the claim's data
+is deleted 30 days later; naming another offering does the same and starts the need empty. Studio
+says so before you save.
+
+#### Need claims
+
+**Need claims** lists what offerings made for the environment: the need, the offering, its state and
+message, and, for a detached claim, when it is deleted. A project admin can **Delete** a detached
+claim at once, after a confirmation; its data and credentials are destroyed and cannot be restored.
+
+#### Need offerings
+
+The host's admin, signed in to a server that offers need offerings, has a **Need offerings** button
+at the top of the Deployments tab; **This computer** counts. Where several servers qualify, the
+dialog asks which one's offerings to show. It lists each [need offering](need-offerings.md) with its
+environment, target, type, version, features, the projects that may use it, whether it takes new
+claims, and whether it is available, with the server's message when something is wrong. An offering
+whose environment is deleted stays listed, with the ids of the environment and target.
+
+- **Register offering** picks a provisioner's environment by project, app and stage, gives it a
+  name, and opens it to every project, to some, or to none. The server refuses an environment that
+  runs no healthy provisioner, and says why.
+- **Change projects** opens an offering to every project or to some, or closes it to new claims.
+  A project deleted since it was allowed is dropped when you save.
+  Claims already made stay. Where two admins change it at once, the last change wins.
+- **Delete** removes an offering after a confirmation. One that still holds claims is not removed,
+  and the server names them.
+- **Refresh** reads the list again; a provisioner just registered takes a moment to say what it
+  supplies.

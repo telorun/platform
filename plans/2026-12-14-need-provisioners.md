@@ -1,9 +1,10 @@
 ---
-status: ready
+status: in-progress
 priority: high
 depends-on: []
 packages: [apps/agent, apps/control-plane, apps/studio-server, apps/studio, provisioners/postgres, provisioners/cnpg, packages/agent-protocol, docs]
 refinement: ready
+tracking: feat/need-offerings
 ---
 
 # Need offerings: hosts supply module-declared needs through provisioner applications
@@ -33,10 +34,10 @@ The setups to support with Telo's own provisioners:
 - `TELO_CONTROL_PLANE_SEED_OFFERINGS` — control-plane setting: comma-separated `<name>=<source>` pairs, `<source>` being `oci://<repository>@<version>#sha256-<digest>`; each name is seeded once per store. A new install writes it; an upgrade does not.
 - Project `default` with stage `production` — made by the seeding in a store that has no project.
 - Target setting `namespaceAccess.allowedProjectIds` of the `kubernetes` driver — the projects whose environments are given `Kubernetes.NamespaceAccess`; left out, none.
-- Agent protocol: environment item members `projectId`, `needOfferingId` (the offering registered on the environment) and, on its deployment, `needClaimIds` (need path to claim id); desired item kind `needClaim` (`needClaimId`, `generation`, `offeringEnvironmentId`, `claimantEnvironmentId`, `need`); observed `needClaims` (`state`, `message`, sealed value sets `internal` / `external`, and `relation` and `held` as other items have) and `needOfferings` (per offering environment, `needOfferingId`, `type`, `version`, `features`, `external`, `message`); `facts.suppliedNeeds` (`type`, `label`, `projectsSetting`); feature `needClaims`.
+- Agent protocol: environment item members `projectId`, `needOfferingId` (the offering registered on the environment) and, on its deployment, `needClaimIds` (need path to claim id); desired item kind `needClaim` (`needClaimId`, `generation`, `attempt`, `offeringEnvironmentId`, `claimantEnvironmentId`, `need`); observed `needClaims` (`state` being `pending`, `ready`, `failing`, `deleting` or `absent`, `message`, sealed value sets `internal` / `external`, and `relation` and `held` as other items have) and `needOfferings` (per offering environment, `needOfferingId`, `type`, `version`, `features`, `external`, `message`); `facts.suppliedNeeds` (`type`, `label`, `projectsSetting`); feature `needClaims`.
 - Docker: one container per offering environment, its name ending in `claim-relay`, and the host name `offering-<16 hex>.internal` it answers to in claimants' networks.
 - Kubernetes, in an environment's namespace: with namespace access, the ServiceAccount, Role and RoleBinding `app`, its pods running under it, and the NetworkPolicy `provisioned`; with an offering, the NetworkPolicy `offering`.
-- Studio: the need editor's choice **Values** / **Offering**; the environment panel's **Need claims** section; the host admin's **Need offerings** page.
+- Studio: the need editor's choice **Values** / **Offering**; the environment panel's **Need claims** section; the host admin's **Need offerings** dialog, opened in the Deployments tab.
 - `docs/need-offerings.md`.
 
 **Changed**
@@ -48,7 +49,8 @@ The setups to support with Telo's own provisioners:
 - Host driver — an environment that writes alone (one with a durable directory) keeps its port numbers from one version to the next, by port name.
 - Docker and systemd — every instance has a generated `/etc/passwd` and `/etc/group` naming its user `telo`.
 - An app namespace's NetworkPolicy `egress` — also admits the namespaces of the offerings on the same target it holds a claim on and, with namespace access, the API server's ports.
-- Chart role `<release>-namespace` — gains `serviceaccounts`, `roles` and `rolebindings`, with `escalate` and `bind` on `roles`; the agent also reads the EndpointSlices of the Service `kubernetes`; `<release>-confinement` admits those kinds only named `app` in an app namespace of this install; `cluster_rights` checks each.
+- Chart role `<release>-namespace` — gains `serviceaccounts`, `roles` and `rolebindings`, with `escalate` and `bind` on `roles`; the agent also reads the EndpointSlices of the Service `kubernetes`; `<release>-confinement` admits those kinds only named `app` in an app namespace of this install, and holds the account `app` of those namespaces to what it holds the agent to beyond its namespace; `cluster_rights` checks each.
+- Kubernetes, in the release namespace: a NetworkPolicy `<release>-offering-<16 hex>` per offering, admitting its claimants to the agent's pod at its ports, so that a sleeping offering is woken; the agent's right to write them (`networkpolicies` in the chart's Role `<release>`), bounded by `<release>-confinement`; `kubernetes.claimantPortRange` in the agent's configuration, `10000-19999`, rendered by the chart with no value of its own.
 
 **Removed**
 
@@ -65,6 +67,8 @@ None. Net count 0.
 
 ## Solution
 
+**Built:** the first of the *Two changes*, without `postgres-provisioner`. **Open:** `postgres-provisioner` with what its README and `docs/need-offerings.md` say of it, once a telo release holds the `.exe` rule below; then the second change.
+
 **Waits on** the telo release carrying the telo half (`plans/2026-12-14-need-provisioners.md` in telorun/telo: the provisioner protocol and its Rust crate, the deploy protocol's offerings and claims, the CLI, `native:` `entry: directory`, `!native-path`, and the `kubernetes` and `process` modules), pinned in `telo/`. That release must also hold one rule telorun/telo does not have yet: for an `os: windows` directory entry, a `!native-path` naming no file finds the same name with `.exe`; without it `postgres-provisioner` never starts on Windows, and no manifest can name the file for every system. Setting the default `source` (the second change below) also waits on a later telo release in which `telo deploy <path>` neither asks for nor warns about a required need that an entry of `Environment.needOfferings` covers or an attached claim supplies, and saves no empty need value; today it asks, and what is typed beats the offering. The rules of offerings, claims and the provisioner protocol are the telo half's; this plan implements them and adds what only the platform knows.
 
 ### Offerings in the control plane
@@ -77,10 +81,10 @@ The control plane marks the environment's item with `needOfferingId`. The hostin
 
 **Only a new install asks for it**, since a store cannot tell that it is new: `control-plane.sh` through `TELO_CONTROL_PLANE_SEED_OFFERINGS`, written when there is neither an `.env` nor a store, so not at a reinstall over a kept store, and `telo-studio-server` in the transaction that makes its local target. Each writes a record per name: the name, the source, variables, the environment and whether it is done. The setting has no variables; the studio server's record has `LISTEN_ADDRESS: 127.0.0.1`, since the host driver shares the machine's network. A restore removes the line, since the restored store may never have asked. An operator of an upgraded install who wants it adds the line.
 
-A step of the control plane's 15-second maintenance round, under a lease, takes each record not done once a target is enrolled, the default placement names one, a final telo release is known and the source's manifest can be read, asked once a minute, so a first start without network waits for it. In one transaction it makes an app named after the source's repository, its environment and **one** deployment of the pinned version on the newest final telo release the control plane knows, never a candidate, since later deployments keep it; and records the environment. Once the environment's current version is healthy, a second transaction makes the offering and marks the record done. So a kill leaves all or nothing, and nothing is looked up by name.
+A step of the control plane's 15-second maintenance round, under a lease, takes each record not done once a target is enrolled, a final telo release is known and the source's manifest can be read, asked once a minute, so a first start without network waits for it. In one transaction it makes an app named after the last segment of the source's repository, as `telo deploy oci://…` names it (`postgres`), its environment and **one** deployment of the pinned version on the newest final telo release the control plane knows, never a candidate, since later deployments keep it; and records the environment. Once the environment's current version is healthy, a second transaction makes the offering and marks the record done. So a kill leaves all or nothing, and nothing is looked up by name.
 
-- **The project** is the store's only one, in its default stage; with none, `default` is made in the same transaction. The offering is open to that project alone, since whoever may deploy to it decides what the provisioner runs. A project of its own loses: the CLI and Studio use the only project there is, so a first app would land in it or be refused until one is named.
-- **A refusal ends it:** several projects, an app of that source or name, a taken offering name. The record is marked done, and one warning gives the reason and the address of the docs section on doing it by hand.
+- **The project** is the store's only one, in its default stage; one that never had a stage, as when it was made before any machine enrolled, is given `production` in the same transaction, as creating a project does; with none, `default` is made with it. Where a stage is made, it runs on the default placement, else on the only target that takes the project. The offering is open to that project alone, since whoever may deploy to it decides what the provisioner runs. A project of its own loses: the CLI and Studio use the only project there is, so a first app would land in it or be refused until one is named.
+- **A refusal ends it:** several projects, no default stage in a project that has or had stages, no target to choose, a target that does not take the project, an app of that source or name, a taken offering name. What only a person can change is never waited for. The record is marked done, and one warning gives the reason and the address of the docs section on doing it by hand.
 - **A failed deployment is not repeated.** One warning names the deployment and the docs section on deploying it again; the offering then appears by itself when the environment is healthy.
 - A deleted app or environment marks the record done, so neither it nor a deleted offering comes back.
 - An install from a bundle seeds nothing, its bundle holding no provisioner. The docs give the ways on: a source in one's own registry, or values set by hand.
@@ -109,7 +113,7 @@ In an environment holding an offering, every `exposure: network` port but the pr
 - **Host driver:** an environment that writes alone keeps its port numbers across versions, since its old instance ends before the new one starts. A number another program took meanwhile is replaced, and claims bind again. A provisioner with no durable directory overlaps two instances and so gets new numbers at each deployment; its claims bind again and its claimants are redeployed.
 - **Third-party provisioners on the host driver** must listen on loopback themselves, as the provisioner protocol requires; the docs tell the admin to register only one that has a variable for it.
 - **`external`** is the provisioner's own to make and admit; the agent admits nothing for it.
-- **Scale to zero** (`plans/2026-12-23-scale-to-zero.md`): whichever of the two plans is implemented second makes the activator hold every port given an address here and wake on the agent's calls.
+- **Scale to zero** (`plans/2026-12-23-scale-to-zero.md`): whichever of the two plans is implemented second makes the activator hold every port given an address here and wake on the agent's calls and on a claimant's connection.
 
 ### Kubernetes
 
@@ -119,7 +123,7 @@ In an environment holding an offering, every `exposure: network` port but the pr
 |---|---|---|---|
 | `offering` | with an offering | the app's pods | in: the agent's pod to the provisioner port, claimants' namespaces to the other network ports |
 | `provisioned` | with namespace access | every pod without the label `deploy.telo.run/machine`, those a provisioner makes | in: the own namespace and claimants' namespaces; out: DNS, the own namespace, the API server |
-| `egress` | always | the app's pods | gains the claimed offerings' namespaces on this target and, with namespace access, the API server |
+| `egress` | always | the app's pods | gains the claimed offerings' namespaces on this target, the agent's pod for a claimant and, with namespace access, the API server |
 
 The API server is admitted by port with no peer (the Service `kubernetes`'s port and its endpoints' port), since network plugins disagree on whether an address range matches it. Those pods therefore reach any address on those ports, `network.egressExcept` included; the docs say so. Session namespaces are never admitted: editor sessions receive no need values.
 
@@ -127,7 +131,7 @@ The API server is admitted by port with no peer (the Service `kubernetes`'s port
 
 - The agent reports `facts.suppliedNeeds`: the need type, a label for messages and the path of the setting listing the projects. The control plane reads the setting there, so it names no need type itself. An unlisted project's deployment fails `inputs_missing` with `target <target> does not allow <label> for project <project>`. The agent judges the same setting by the item's `projectId`.
 - Withdrawing a project removes the Role and RoleBinding at once. Pods keep running and their API calls answer 403; `provisioned` stays until the running version no longer asks for the need or the environment is deleted, so databases already made keep serving. New claims stay pending until the project is listed again.
-- The agent holds `escalate` and `bind` because it does not hold the rules it grants; confinement bounds them to objects named `app` in its install's app namespaces.
+- The agent holds `escalate` and `bind` because it does not hold the rules it grants; confinement bounds them to objects named `app` in its install's app namespaces, and the account `app` itself to its namespace: no `externalIPs`, no claim naming a volume or another namespace's data, no foreign Ingress annotations.
 - An app allowed to read Secrets also reads those the agent copies into its namespace: the image pull secrets and, with `routing.ingressTlsSecret`, the edge's certificate and private key. `docs/kubernetes.md` says so beside the setting.
 
 ### Instance users on Docker and systemd
@@ -138,6 +142,8 @@ Instances there run as a number no user database names, which `initdb` and many 
 
 The control plane implements the deploy protocol's claim rules. It sends the `needClaim` item to the agent of the target hosting the offering's environment, naming the claimant wherever it runs. A reported value set is checked against the claimant need's fields and sealed again for the claimant environment, as the environment's own and never recorded with a deployment.
 
+**Need types** are compared only as read through `module_location` of the agent protocol, in the control plane and the agent alike, since a telo from 0.145.0 on writes a registry module in `closure.json` as its path in the closure's cache. Contracts are stored, held and compared with each other as written; `deployments.entry` places the paths of a deployment's needs report.
+
 **After a restore** the agents hold what the store has lost:
 
 - `resendAll` brings the values back, as above.
@@ -146,7 +152,7 @@ The control plane implements the deploy protocol's claim rules. It sends the `ne
 
 ### Telo's provisioners
 
-Both are `Telo.Application`s of this platform in a top-level `provisioners/` directory, one directory each, and each is a release unit of its own with its own version (from `0.1.0`), changelog and measured `requires.telo`, found on the hub like any application. Each carries the provisioner test manifest of Telo's guide, filled with its own needs and ports; CI runs `cnpg-provisioner`'s on the kind cluster with CloudNativePG.
+Both are `Telo.Application`s of this platform in a top-level `provisioners/` directory, one directory each, and each is a release unit of its own with its own version (`0.1.0` in the tree, `0.2.0` its first release), changelog and measured `requires.telo`, found on the hub like any application. Each carries the provisioner test manifest of Telo's guide, filled with its own needs and ports; CI runs `cnpg-provisioner`'s on the kind cluster with CloudNativePG.
 
 - **`postgres-provisioner`** serves Docker, systemd and the host driver as one application: its server and its protocol port share the environment's directory, network and generated password, so nothing is copied between environments.
   - `targets:` run `setup` (`initdb`, in UTF-8 with the builtin `C.UTF-8` locale whatever the machine's, into a new directory renamed into place, then `pg_hba.conf`), the supervised server, then the protocol. `pg_hba.conf` admits the superuser from loopback only and every other role only to the database of its own name.
@@ -159,8 +165,7 @@ Both are `Telo.Application`s of this platform in a top-level `provisioners/` dir
 
 - The need editor offers **Values** or **Offering**: the offerings of `Environment.needOfferings`, each with its version and features.
 - The environment panel gets a **Need claims** section: offering, state, message, `deletesAt`, and Delete for admins.
-- The host admin's **Need offerings** page lists offerings with their environment, target, type, version, features, projects, availability and message; registers, changes the projects of and deletes an offering.
-- The project's deletion view lists `listProjectNeedClaims`.
+- The host admin's **Need offerings** dialog, opened by a button of the Deployments tab, lists offerings with their environment, target, type, version, features, projects, availability and message; registers, changes the projects of and deletes an offering.
 
 ### Documentation and release
 
@@ -216,7 +221,7 @@ Both are `Telo.Application`s of this platform in a top-level `provisioners/` dir
 Before, the Compose install's control plane has no offering. After, a new install's `/opt/telo-control-plane/.env` holds:
 
 ```sh
-TELO_CONTROL_PLANE_SEED_OFFERINGS=postgres=oci://ghcr.io/telorun/provisioners/postgres@0.1.0#sha256-CExePjcX_0ZW9DICDcoMe-zy3v1SUh5qCc3s1HZRI6k
+TELO_CONTROL_PLANE_SEED_OFFERINGS=postgres=oci://ghcr.io/telorun/provisioners/postgres@0.2.0#sha256-CExePjcX_0ZW9DICDcoMe-zy3v1SUh5qCc3s1HZRI6k
 ```
 
 An app that needs a database:
@@ -269,7 +274,7 @@ After, with nothing set by hand:
 
 ```console
 $ telo deploy offerings list
-postgres  postgres-provisioner · production  local  postgres/DatabaseAccess  18.7.0  open to default
+postgres  postgres · production  local  postgres/DatabaseAccess  18.7.0  open to default
 
 $ telo deploy ./shop -s production
 healthy  dpl_9Hc2RfX6mB
@@ -288,65 +293,65 @@ The offering postgres is not seeded: this control plane has several projects. To
 And when its one deployment failed:
 
 ```text
-The offering postgres waits: deployment dpl_4Tq8ZsW1nK of postgres-provisioner failed. To deploy it again: https://github.com/telorun/platform/blob/main/docs/need-offerings.md#deploying-a-seeded-provisioner-again
+The offering postgres waits: deployment dpl_4Tq8ZsW1nK of the app postgres failed. To deploy it again: https://github.com/telorun/platform/blob/main/docs/need-offerings.md#deploying-a-seeded-provisioner-again
 ```
 
 One healthy deployment is all it waits for:
 
 ```console
-$ telo deploy oci://ghcr.io/telorun/provisioners/postgres@0.1.0 --name postgres-provisioner -s production --project default
+$ telo deploy oci://ghcr.io/telorun/provisioners/postgres@0.2.0 --name postgres -s production --project default
 healthy  dpl_6Tn4XcK8wP
 
 $ telo deploy offerings list
-postgres  postgres-provisioner · production  local  postgres/DatabaseAccess  18.7.0  open to default
+postgres  postgres · production  local  postgres/DatabaseAccess  18.7.0  open to default
 ```
 
 By hand on an existing studio server, in the project `shop` whose apps need databases; elsewhere the first and the last command are enough:
 
 ```console
-$ telo deploy oci://ghcr.io/telorun/provisioners/postgres@0.1.0 -s production --project shop
+$ telo deploy oci://ghcr.io/telorun/provisioners/postgres@0.2.0 -s production --project shop
 healthy  dpl_3Wn6KtF9rS
 
-$ telo deploy variables set postgres-provisioner LISTEN_ADDRESS=127.0.0.1 -s production --project shop
+$ telo deploy variables set postgres LISTEN_ADDRESS=127.0.0.1 -s production --project shop
 
-$ telo deploy oci://ghcr.io/telorun/provisioners/postgres@0.1.0 -s production --project shop
+$ telo deploy oci://ghcr.io/telorun/provisioners/postgres@0.2.0 -s production --project shop
 healthy  dpl_5Rb2MvJ7xQ
 
-$ telo deploy offerings create postgres postgres-provisioner -s production --project shop --allow-project shop
-postgres  postgres-provisioner · production  local  reading what it supplies
+$ telo deploy offerings create postgres postgres -s production --project shop --allow-project shop
+postgres  postgres · production  local  reading what it supplies
 ```
 
 A second project is given databases by opening the offering to it; the list replaces the one before:
 
 ```console
 $ telo deploy offerings update postgres --allow-project default --allow-project acme
-postgres  postgres-provisioner · production  local  open to default, acme
+postgres  postgres · production  local  open to default, acme
 ```
 
 A server holds 40 connections. On Docker and systemd, more apps than that serves get a second one, open to the same projects. The first is then closed to new claims, since the oldest open offering is taken; the apps it serves stay on it with their data:
 
 ```console
-$ telo deploy oci://ghcr.io/telorun/provisioners/postgres@0.1.0 --name postgres-2 -s production --project default
+$ telo deploy oci://ghcr.io/telorun/provisioners/postgres@0.2.0 --name postgres-2 -s production --project default
 healthy  dpl_2Kd7HsN5vZ
 
 $ telo deploy offerings create postgres-2 postgres-2 -s production --project default --allow-project default --allow-project acme
 postgres-2  postgres-2 · production  local  reading what it supplies
 
 $ telo deploy offerings update postgres --closed
-postgres  postgres-provisioner · production  local  closed to new claims
+postgres  postgres · production  local  closed to new claims
 ```
 
 On the studio server, where nothing limits memory, the one server takes more:
 
 ```console
-$ telo deploy variables set postgres-provisioner POSTGRES_MAX_CONNECTIONS=200 -s production --project default --redeploy
+$ telo deploy variables set postgres POSTGRES_MAX_CONNECTIONS=200 -s production --project default --redeploy
 healthy  dpl_7Vx3QmB9rT
 ```
 
 Updating the seeded provisioner to a newer release:
 
 ```console
-$ telo deploy oci://ghcr.io/telorun/provisioners/postgres@0.2.0 --name postgres-provisioner -s production --project default --telo 0.152.0
+$ telo deploy oci://ghcr.io/telorun/provisioners/postgres@0.3.0 --name postgres -s production --project default --telo 0.152.0
 healthy  dpl_6Yk3GwP8sD
 ```
 
@@ -676,9 +681,11 @@ needs:
     kind: Kubernetes.NamespaceAccess
     parameters:
       rules:
-        - { apiGroups: [postgresql.cnpg.io], resources: [clusters, databases, databaseroles], verbs: [get, create, patch, delete] }
-        - { apiGroups: [""], resources: [secrets, services], verbs: [get, create, patch, delete] }
-        - { apiGroups: [networking.k8s.io], resources: [networkpolicies], verbs: [get, create, patch, delete] }
+        - { apiGroups: [postgresql.cnpg.io], resources: [clusters], verbs: [get, create, patch] }
+        - { apiGroups: [postgresql.cnpg.io], resources: [databases, databaseroles], verbs: [get, create, patch, delete] }
+        - { apiGroups: [""], resources: [secrets], verbs: [get, create, patch, delete] }
+        - { apiGroups: [""], resources: [services], verbs: [get] }
+        - { apiGroups: [networking.k8s.io], resources: [networkpolicies], verbs: [create, patch] }
   claimSecret: { kind: Telo.GeneratedSecretKey, parameters: { bytes: 32, encoding: base64url } }
 ports:
   provisioner: { env: PROVISIONER_PORT, protocol: telo.run/provisioner+http, transport: tcp, exposure: network, default: 8099 }
@@ -839,20 +846,30 @@ routes:
           value: !cel >-
             steps.externalService.result.object == null ? ''
             : cel.bind(ingress, steps.externalService.result.object.?status.?loadBalancer.?ingress[?0],
-                ingress.?ip.or(ingress.?hostname).orValue(''))
+                cel.bind(ip, ingress.?ip.orValue(''),
+                  ip == '' ? ingress.?hostname.orValue('')
+                  : ip.contains(':') ? '[' + ip + ']' : ip))
       outputs:
         ready: !cel >-
           steps.role.result.object.?status.?applied.orValue(false)
+          && steps.role.result.object.?status.?observedGeneration.orValue(0) == steps.role.result.object.metadata.generation
           && steps.database.result.object.?status.?applied.orValue(false)
+          && steps.database.result.object.?status.?observedGeneration.orValue(0) == steps.database.result.object.metadata.generation
           && (size(variables.externalSourceRanges) == 0 || steps.externalHost.result != '')
         message: !cel >-
           steps.cluster.result.object == null ? 'the cluster postgres does not exist'
           : !steps.cluster.result.object.?status.?conditions.orValue([]).exists(c, c.type == 'Ready' && c.status == 'True')
           ? steps.cluster.result.object.?status.?phase.orValue('the cluster is being made')
-          : !steps.role.result.object.?status.?applied.orValue(false)
-          ? steps.role.result.object.?status.?message.orValue('the role is being made')
-          : !steps.database.result.object.?status.?applied.orValue(false)
-          ? steps.database.result.object.?status.?message.orValue('the database is being made')
+          : !(steps.role.result.object.?status.?applied.orValue(false)
+              && steps.role.result.object.?status.?observedGeneration.orValue(0) == steps.role.result.object.metadata.generation)
+          ? (steps.role.result.object.?status.?applied.orValue(false)
+              ? 'the role is being changed'
+              : steps.role.result.object.?status.?message.orValue('the role is being made'))
+          : !(steps.database.result.object.?status.?applied.orValue(false)
+              && steps.database.result.object.?status.?observedGeneration.orValue(0) == steps.database.result.object.metadata.generation)
+          ? (steps.database.result.object.?status.?applied.orValue(false)
+              ? 'the database is being changed'
+              : steps.database.result.object.?status.?message.orValue('the database is being made'))
           : 'the service postgres-external has no address yet'
         url: !interpolate "postgresql://${{ inputs.claimId }}:${{ steps.password.result.key }}@postgres-rw.${{ resources.access.namespace }}.svc:5432/${{ inputs.claimId }}?sslmode=require"
         external: !cel >-
@@ -913,7 +930,7 @@ routes:
 A host admin allows it, a deployer deploys it into a protected project, and the admin registers it. A second control plane in the same cluster does the same with its own install. Before the project is allowed:
 
 ```console
-$ telo deploy oci://ghcr.io/telorun/provisioners/cnpg@0.1.0 -s production --project platform
+$ telo deploy oci://ghcr.io/telorun/provisioners/cnpg@0.2.0 -s production --project platform
 failed  dpl_2Vb7NdQ5tL
   The app needs values its environment does not set.  inputs_missing
   CNPG_IMAGE
@@ -925,13 +942,13 @@ After:
 ```console
 $ telo deploy targets update shop-k8s --set 'namespaceAccess.allowedProjectIds=["prj_3kLm8NbV0x2Qa7Rt5Yw1Ze"]'
 
-$ telo deploy variables set cnpg-provisioner CNPG_IMAGE=ghcr.io/cloudnative-pg/postgresql:18.7-standard-trixie CNPG_FEATURES='["pgvector"]' -s production --project platform
+$ telo deploy variables set cnpg CNPG_IMAGE=ghcr.io/cloudnative-pg/postgresql:18.7-standard-trixie CNPG_FEATURES='["pgvector"]' -s production --project platform
 
-$ telo deploy oci://ghcr.io/telorun/provisioners/cnpg@0.1.0 -s production --project platform
+$ telo deploy oci://ghcr.io/telorun/provisioners/cnpg@0.2.0 -s production --project platform
 healthy  dpl_7Mf1ZxC4vJ
 
-$ telo deploy offerings create postgres cnpg-provisioner -s production --project platform
-postgres  cnpg-provisioner · production  shop-k8s  reading what it supplies
+$ telo deploy offerings create postgres cnpg -s production --project platform
+postgres  cnpg · production  shop-k8s  reading what it supplies
 ```
 
 What the agent makes in that environment's namespace for the need, and for the pods CloudNativePG makes there, with one claimant:
@@ -939,15 +956,17 @@ What the agent makes in that environment's namespace for the need, and for the p
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
-metadata: { name: app, namespace: telo-app-cnpg-provisioner }
+metadata: { name: app, namespace: telo-app-cnpg }
 rules:
-  - { apiGroups: [postgresql.cnpg.io], resources: [clusters, databases, databaseroles], verbs: [get, create, patch, delete] }
-  - { apiGroups: [""], resources: [secrets, services], verbs: [get, create, patch, delete] }
-  - { apiGroups: [networking.k8s.io], resources: [networkpolicies], verbs: [get, create, patch, delete] }
+  - { apiGroups: [postgresql.cnpg.io], resources: [clusters], verbs: [get, create, patch] }
+  - { apiGroups: [postgresql.cnpg.io], resources: [databases, databaseroles], verbs: [get, create, patch, delete] }
+  - { apiGroups: [""], resources: [secrets], verbs: [get, create, patch, delete] }
+  - { apiGroups: [""], resources: [services], verbs: [get] }
+  - { apiGroups: [networking.k8s.io], resources: [networkpolicies], verbs: [create, patch] }
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
-metadata: { name: provisioned, namespace: telo-app-cnpg-provisioner }
+metadata: { name: provisioned, namespace: telo-app-cnpg }
 spec:
   podSelector: { matchExpressions: [{ key: deploy.telo.run/machine, operator: DoesNotExist }] }
   policyTypes: [Ingress, Egress]
@@ -967,7 +986,7 @@ For the claims, the agent admits the claimant to the app's own network ports, of
 ```yaml
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
-metadata: { name: offering, namespace: telo-app-cnpg-provisioner }
+metadata: { name: offering, namespace: telo-app-cnpg }
 spec:
   podSelector: { matchLabels: { workload: app } }
   policyTypes: [Ingress]
@@ -981,16 +1000,16 @@ spec:
 An app on a machine target reaches the same Cluster through a load balancer. The deployer sets every remaining variable; a deployment applies them:
 
 ```console
-$ telo deploy variables set cnpg-provisioner CNPG_INSTANCES=3 CNPG_MAX_CONNECTIONS=400 CNPG_MEMORY=2Gi CNPG_STORAGE_SIZE=50Gi CNPG_STORAGE_CLASS=fast-ssd CNPG_OPERATOR_NAMESPACE=cnpg CNPG_EXTERNAL_SOURCE_RANGES='["198.51.100.0/24"]' -s production --project platform
+$ telo deploy variables set cnpg CNPG_INSTANCES=3 CNPG_MAX_CONNECTIONS=400 CNPG_MEMORY=2Gi CNPG_STORAGE_SIZE=50Gi CNPG_STORAGE_CLASS=fast-ssd CNPG_OPERATOR_NAMESPACE=cnpg CNPG_EXTERNAL_SOURCE_RANGES='["198.51.100.0/24"]' -s production --project platform
 
-$ telo deploy oci://ghcr.io/telorun/provisioners/cnpg@0.1.0 -s production --project platform
+$ telo deploy oci://ghcr.io/telorun/provisioners/cnpg@0.2.0 -s production --project platform
 healthy  dpl_8Lp5BtR2qH
 ```
 
 The provisioner then answers a claim, once the load balancer has an address:
 
 ```json
-{ "internal": { "url": "postgresql://c9a1c7p4w2hd5s8j3v6g1k0xe7:Zk1Rr8vYb2qLc9TfWnGs4hEoPd7uJa6K@postgres-rw.telo-app-cnpg-provisioner.svc:5432/c9a1c7p4w2hd5s8j3v6g1k0xe7?sslmode=require" },
+{ "internal": { "url": "postgresql://c9a1c7p4w2hd5s8j3v6g1k0xe7:Zk1Rr8vYb2qLc9TfWnGs4hEoPd7uJa6K@postgres-rw.telo-app-cnpg.svc:5432/c9a1c7p4w2hd5s8j3v6g1k0xe7?sslmode=require" },
   "external": { "url": "postgresql://c9a1c7p4w2hd5s8j3v6g1k0xe7:Zk1Rr8vYb2qLc9TfWnGs4hEoPd7uJa6K@203.0.113.7:5432/c9a1c7p4w2hd5s8j3v6g1k0xe7?sslmode=require" } }
 ```
 
@@ -1018,21 +1037,29 @@ The member of the claimant's deployment naming the claims it uses:
 { "needClaimIds": { "db": "clm_c8f3k2m1x7qz4n6t0w5y9r3hb2" } }
 ```
 
-The desired item for one claim, and the agent's reports of it while pending, once ready and refused:
+The desired item for one claim, and the agent's reports of it while pending, once ready, once ready and its values answered, refused, and while its database is removed:
 
 ```json
-{ "state": "present", "kind": "needClaim", "needClaimId": "clm_c8f3k2m1x7qz4n6t0w5y9r3hb2", "generation": 3, "offeringEnvironmentId": "env_5rT9yUe2Wq7Hs4Kd8Mf3Gj", "claimantEnvironmentId": "env_8pLk2JhG4f6Tr1Wq9Xc5Vb",
+{ "state": "present", "needClaimId": "clm_c8f3k2m1x7qz4n6t0w5y9r3hb2", "generation": 3, "attempt": 0, "offeringEnvironmentId": "env_5rT9yUe2Wq7Hs4Kd8Mf3Gj", "claimantEnvironmentId": "env_8pLk2JhG4f6Tr1Wq9Xc5Vb",
   "need": { "path": "db", "version": ">=16.0.0", "features": ["pgvector"], "parameters": {} } }
 ```
 
 ```json
-{ "needClaims": [ { "needClaimId": "clm_c8f3k2m1x7qz4n6t0w5y9r3hb2", "generation": 3, "state": "pending", "message": "Setting up primary", "internal": null, "external": null } ] }
+{ "needClaims": [ { "needClaimId": "clm_c8f3k2m1x7qz4n6t0w5y9r3hb2", "generation": 3, "relation": "current", "state": "pending", "message": "Setting up primary", "internal": null, "external": null, "held": null } ] }
 ```
 
 ```json
-{ "needClaims": [ { "needClaimId": "clm_c8f3k2m1x7qz4n6t0w5y9r3hb2", "generation": 3, "state": "ready", "message": null, "internal": "AQx3m0Zk1Rr8vYb2qLc9TfWnGs4hEoPd7uJa6KiXy5NtB", "external": null } ] }
+{ "needClaims": [ { "needClaimId": "clm_c8f3k2m1x7qz4n6t0w5y9r3hb2", "generation": 3, "relation": "current", "state": "ready", "message": null, "internal": { "enc": "…", "ciphertext": "…" }, "external": null, "held": null } ] }
 ```
 
 ```json
-{ "needClaims": [ { "needClaimId": "clm_c5t0b8n2y6mr1x9d4k7w3qh0zf", "generation": 1, "state": "failing", "message": "partitions: at most 100 can be given, 500 are asked", "internal": null, "external": null } ] }
+{ "needClaims": [ { "needClaimId": "clm_c8f3k2m1x7qz4n6t0w5y9r3hb2", "generation": 3, "relation": "current", "state": "ready", "message": null, "internal": null, "external": null, "held": null } ] }
+```
+
+```json
+{ "needClaims": [ { "needClaimId": "clm_c5t0b8n2y6mr1x9d4k7w3qh0zf", "generation": 1, "relation": "current", "state": "failing", "message": "partitions: at most 100 can be given, 500 are asked", "internal": null, "external": null, "held": null } ] }
+```
+
+```json
+{ "needClaims": [ { "needClaimId": "clm_c8f3k2m1x7qz4n6t0w5y9r3hb2", "generation": 4, "relation": "current", "state": "deleting", "message": "the database is being removed", "internal": null, "external": null, "held": null } ] }
 ```

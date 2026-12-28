@@ -610,8 +610,12 @@ restorable — moves at once, or once its volumes are copied. Applications witho
 move first. Without `--to`, the destination is the default placement
 when that is another machine, else the only other one.
 
+A machine that runs the environment of a need offering is not drained: the command is
+refused `need_offering_exists` until the offering is deleted.
+
 A move that cannot be made — no room on eu-2, an archive that must be prepared again
-for eu-2's platform and is no longer kept — leaves that application serving on eu-1. The
+for eu-2's platform and is no longer kept, a database supplied by an offering that eu-2
+cannot reach — leaves that application serving on eu-1. The
 command follows the moves until nothing more moves by itself, one line per application:
 
 ```text
@@ -914,6 +918,40 @@ sessions. Before you share the address:
 - **A flood of unfinished sign-ins** answers `temporarily_unavailable` until it stops: the
   store holds a bounded number of them, for 15 minutes each.
 
+## Need offerings made by the control plane
+
+A need offering is a provisioner an app's needs are supplied by, such as a server that
+gives each application a database. The control plane can deploy one and register it by
+itself, named in `/opt/telo-control-plane/.env`; running the install line again applies
+it:
+
+```sh
+# /opt/telo-control-plane/.env
+TELO_CONTROL_PLANE_SEED_OFFERINGS=postgres=oci://registry.example.com/provisioners/postgres@1.2.0#sha256-<digest>
+```
+
+Each pair is the offering's name and the provisioner's published source with the pin of
+its `telo.yaml`; several pairs are separated by commas. Once a machine has enrolled, a
+final telo release is known and the source can be read, it is deployed into your one
+project's default stage (a project `default` with a stage `production` where you have
+none), as an app named after the repository's last segment, and registered once it is
+healthy, open to that project alone. [Need offerings](need-offerings.md) covers offerings and
+claims, and what to do when [seeding](need-offerings.md#seeding) does not go through.
+
+- **Each name is seeded once.** An offering or an app you delete does not come back, and
+  a changed source moves nothing once its app is made: update a provisioner with `telo
+  deploy oci://… --name <app>`.
+- **A source the registry refuses** is warned of once, `The offering <name> waits: …`;
+  correct it in the line and run the install line again.
+- **Where there is no place for it**, such as with several projects or an app of that
+  name, the control plane logs one warning, `The offering <name> is not seeded: …`, and
+  leaves it to you.
+- **A failed deployment is not repeated.** One warning names it; deploy it again, and the
+  offering appears once it is healthy.
+- **A bundle holds no provisioner**, so on an air-gapped machine name one in your own
+  registry, or set the needs' values by hand.
+- **A restore removes the line**, since the restored store may never have asked for it.
+
 ## Air-gapped installs
 
 The bundle `telo-control-plane-<version>-linux-<arch>.tar`, published with each control
@@ -1074,6 +1112,24 @@ application is refused `storage_unavailable` until the machine the application m
 takes it there with its data, or you delete the volume (`telo deploy volumes delete shop
 <volume>`), which lets its need start empty. A copy the backup caught on its way starts
 its round again from the first chunk.
+
+What an offering supplied to an application, such as a database, comes back the same way.
+The machine that runs the offering reports every claim it holds with its values, so a claim
+made after the backup is taken back under its own id and stays attached to its need, or is
+kept 30 days where the application no longer declares that need. Values you set by hand stay
+yours. An offering registered after the backup has to be registered again: until it is, its
+claims are listed among the machine's checks as `orphaned_need_claim`, and none of them is
+deleted. A claim deleted after the backup is not made again.
+
+A claim an application no longer uses is not deleted, by its time or by `telo deploy claims
+delete` (`need_claim_attached`), before the application's machine has said what it runs
+since the restore. Where that machine is gone for good, `telo deploy targets revoke <name>`
+and delete the claim. Nor does a deleted environment's or application's 30 days ending remove it
+before then, where it has claims or others' claims may be on the offering it ran; purging it does.
+
+The restore removes `TELO_CONTROL_PLANE_SEED_OFFERINGS` from
+`/opt/telo-control-plane/.env` before it restores, so that a restored store that never asked for those
+[offerings](#need-offerings-made-by-the-control-plane) does not make them.
 
 ## Configuration
 

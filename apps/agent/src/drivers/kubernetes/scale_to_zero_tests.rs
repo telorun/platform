@@ -15,7 +15,7 @@ use tokio::time::{sleep, timeout};
 use telo_agent_protocol::{LogEndCode, LogInstanceState, VolumeAccess, VolumeMount};
 
 use super::api::Resource;
-use super::driver::Kubernetes;
+use super::driver::{Kubernetes, Parts};
 use super::driver_tests::{
     agent_of, closure_declaring, deployment, desired, healthy, parts, running, take, until, view, world, writes, World,
     APPLICATIONS, ENVIRONMENT, KUBERNETES_SLICE, NEXT_IMAGE, OWN,
@@ -35,27 +35,33 @@ const STATUS_PORT: u16 = 9181;
 
 /// One test's loopback: the agent's pod, and the pods of each version, at `127.<of>.0.<n>`.
 #[derive(Clone, Copy)]
-struct Loopback(u8);
+pub(super) struct Loopback(pub(super) u8);
 
 impl Loopback {
-    fn agent(self) -> String {
+    pub(super) fn agent(self) -> String {
         format!("127.{}.0.1", self.0)
     }
 
-    fn pod(self, deployment: &str) -> String {
+    pub(super) fn pod(self, deployment: &str) -> String {
         format!("127.{}.0.{}", self.0, if deployment == FIRST { 2 } else { 3 })
     }
 }
 
 /// What a version's instances are to the agent: an application that greets who connects with its deployment, and a
 /// sidecar that says how long nobody connected.
-struct Instances {
-    idle: Rc<Cell<u64>>,
+pub(super) struct Instances {
+    pub(super) idle: Rc<Cell<u64>>,
     /// How often the sidecar was asked.
     asked: Rc<Cell<usize>>,
 }
 
-async fn instances(loopback: Loopback, id: &'static str) -> Instances {
+impl Instances {
+    pub(super) fn asked(&self) -> usize {
+        self.asked.get()
+    }
+}
+
+pub(super) async fn instances(loopback: Loopback, id: &'static str) -> Instances {
     let (idle, asked) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
     let application = TcpListener::bind((loopback.pod(id), 8080)).await.unwrap();
     spawn_local(async move {
@@ -81,7 +87,7 @@ async fn instances(loopback: Loopback, id: &'static str) -> Instances {
 }
 
 /// What a connection held at `at` is answered in the end: the deployment that took it, or nothing where it is closed.
-async fn connect(at: SocketAddr) -> String {
+pub(super) async fn connect(at: SocketAddr) -> String {
     let mut stream = TcpStream::connect(at).await.unwrap();
     let mut answer = String::new();
     // A reset is no answer either.
@@ -90,7 +96,7 @@ async fn connect(at: SocketAddr) -> String {
 }
 
 /// Has the pods of applications come up by `status`, each at its version's address.
-fn pods_come_up(world: &World, loopback: Loopback, status: impl Fn(&str) -> Value + 'static) {
+pub(super) fn pods_come_up(world: &World, loopback: Loopback, status: impl Fn(&str) -> Value + 'static) {
     *world.workloads.status.borrow_mut() = Rc::new(move |metadata| {
         let id = metadata["annotations"][DEPLOYMENT_ANNOTATION].as_str().unwrap();
         let mut status = status(id);
@@ -120,7 +126,7 @@ fn item(generation: u64, deployment: &Deployment, scale_to_zero: bool) -> Desire
     item_with(generation, deployment, |item| item.scale_to_zero = scale_to_zero.then_some(true))
 }
 
-fn item_with(generation: u64, deployment: &Deployment, change: impl FnOnce(&mut PresentEnvironment)) -> Desired {
+pub(super) fn item_with(generation: u64, deployment: &Deployment, change: impl FnOnce(&mut PresentEnvironment)) -> Desired {
     let mut desired = desired(generation, Some(deployment.clone()), false);
     let DesiredEnvironment::Present(item) = &mut desired.deployments[0] else { panic!("it is there") };
     item.replicas = 1;
@@ -129,33 +135,38 @@ fn item_with(generation: u64, deployment: &Deployment, change: impl FnOnce(&mut 
 }
 
 /// A driver under a chart that admits connections to its activator, in the pod `pod` at `address`.
-async fn agent(world: &World, image: &str, pod: &str, address: &str) -> (Rc<Kubernetes>, Context) {
+pub(super) async fn agent(world: &World, image: &str, pod: &str, address: &str) -> (Rc<Kubernetes>, Context) {
+    agent_of(world, activating(world, image, pod, address).await).await
+}
+
+/// What it is opened with.
+pub(super) async fn activating(world: &World, image: &str, pod: &str, address: &str) -> Parts {
     let own = json!({ "metadata": { "name": pod }, "status": { "podIP": address } });
     world.fake.put(&Resource::pods(), Some(OWN), own);
     let mut parts = parts(world, image).await;
     parts.pod = Some(pod.to_owned());
     parts.settings = Settings { activator_port_range: Some(20_000..=29_999), ..parts.settings };
     parts.scale_to_zero = Timing { idle_after: Duration::from_millis(200), look_every: Duration::from_millis(50) };
-    agent_of(world, parts).await
+    parts
 }
 
-fn slice(world: &World) -> Option<Value> {
+pub(super) fn slice(world: &World) -> Option<Value> {
     world.fake.object(&Resource::endpoint_slices(), Some(APPLICATIONS), ACTIVATOR_SLICE)
 }
 
 /// Where the environment's slice leads a connection to its port 8080.
-fn held_at(world: &World) -> SocketAddr {
+pub(super) fn held_at(world: &World) -> SocketAddr {
     let slice = slice(world).unwrap();
     assert_eq!(slice["ports"][0]["name"], "p8080");
     let port = slice["ports"][0]["port"].as_u64().unwrap();
     format!("{}:{port}", slice["endpoints"][0]["addresses"][0].as_str().unwrap()).parse().unwrap()
 }
 
-fn workload(world: &World) -> Value {
+pub(super) fn workload(world: &World) -> Value {
     world.fake.object(&Resource::deployments(), Some(APPLICATIONS), "app").unwrap()
 }
 
-fn sleeps(driver: &Kubernetes) -> bool {
+pub(super) fn sleeps(driver: &Kubernetes) -> bool {
     view(driver).scaled_to_zero == Some(true)
 }
 
@@ -697,6 +708,7 @@ async fn a_version_an_earlier_agent_rolled_out_is_rolled_once_and_only_when_it_s
 #[tokio::test]
 async fn under_an_older_chart_nothing_scales_to_zero_and_no_slice_is_asked_for() {
     let world = world(true).await;
+    world.fake.deny("escalate", "roles", None);
     let loopback = Loopback(26);
     let (first, closure) = version(FIRST, "1.0.0");
     world.serves([closure]);

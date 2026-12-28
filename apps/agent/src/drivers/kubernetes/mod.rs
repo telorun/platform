@@ -27,9 +27,13 @@ pub mod environments;
 #[cfg(test)]
 pub mod fake_cluster;
 pub mod lease;
+pub mod namespace_access;
 pub mod network_probe;
 pub mod nodes;
 pub mod objects;
+pub mod offerings;
+#[cfg(test)]
+mod offerings_tests;
 pub mod pod_output;
 pub mod pods;
 pub mod preparation;

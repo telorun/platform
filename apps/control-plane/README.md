@@ -36,7 +36,7 @@ What it lays down:
 
 The Compose project `telo-control-plane` has three services, `control-plane`, `relay` (the share relay, below, on the host's network at `127.0.0.1:8095`, where the agent's router reaches it) and `agent` (the container `telo-agent`, `update: manual`, since Compose owns it); the machine's proxy and every application are the agent's own containers, so stopping the project stops no traffic. Its network carries `deploy.telo.run/role=control-plane`, which closes it to applications. The control plane makes the machine's own target at its first start (`prepare` granted, the domain as its base domain; the install names it in `.env` by `TELO_CONTROL_PLANE_LOCAL_TARGET` and `…_LOCAL_TARGET_BASE_DOMAIN`) and keeps a token in `/var/lib/telo-control-plane/run/enrollment-token`, `0600`, valid for at least five more minutes while that target has no agent, so its agent enrolls by itself, again after its identity is lost; once the agent works the file is empty.
 
-**Settings on this install** go in that `.env`, and Compose hands the control plane `TELO_CONTROL_PLANE_TRUSTED_PROXIES`, `…_NAME`, `…_MAX_CONNECTED_SHARES_PER_OWNER`, `…_MAX_SHARE_BYTES_PER_SECOND`, `…_MAX_SESSIONS_PER_OWNER`, `…_MAX_KEPT_SESSIONS_PER_OWNER`, `…_MAX_SESSION_RUNNING_SECONDS`, `…_SESSION_RETENTION_SECONDS`, `…_PACKAGE_UPSTREAM`, `…_STUDIO_ENABLED` and `…_STUDIO_URL` from it (a variable left empty is unset). The session agent's file (*Running it*) is named there by its path on the machine, `TELO_CONTROL_PLANE_SESSION_AGENT_FILE='/etc/telo-control-plane/session-agent.yaml'`: Compose mounts it read-only into the container, which reads it from `/etc/telo-control-plane/session-agent`; the terms' file, `TELO_CONTROL_PLANE_TERMS_FILE='/etc/telo-control-plane/terms.yaml'`, is mounted the same way, read from `/etc/telo-control-plane/terms`. The secrets it lists, `TELO_CONTROL_PLANE_SESSION_AGENT_SECRET_<NAME>=<value>`, go one per line in `/opt/telo-control-plane/session-agent.env` (`0600`, Compose 2.24 or newer), which no install writes. Running the install line again applies a change.
+**Settings on this install** go in that `.env`, and Compose hands the control plane `TELO_CONTROL_PLANE_TRUSTED_PROXIES`, `…_NAME`, `…_MAX_CONNECTED_SHARES_PER_OWNER`, `…_MAX_SHARE_BYTES_PER_SECOND`, `…_MAX_SESSIONS_PER_OWNER`, `…_MAX_KEPT_SESSIONS_PER_OWNER`, `…_MAX_SESSION_RUNNING_SECONDS`, `…_SESSION_RETENTION_SECONDS`, `…_PACKAGE_UPSTREAM`, `…_STUDIO_ENABLED`, `…_STUDIO_URL` and `…_SEED_OFFERINGS` from it (a variable left empty is unset). The session agent's file (*Running it*) is named there by its path on the machine, `TELO_CONTROL_PLANE_SESSION_AGENT_FILE='/etc/telo-control-plane/session-agent.yaml'`: Compose mounts it read-only into the container, which reads it from `/etc/telo-control-plane/session-agent`; the terms' file, `TELO_CONTROL_PLANE_TERMS_FILE='/etc/telo-control-plane/terms.yaml'`, is mounted the same way, read from `/etc/telo-control-plane/terms`. The secrets it lists, `TELO_CONTROL_PLANE_SESSION_AGENT_SECRET_<NAME>=<value>`, go one per line in `/opt/telo-control-plane/session-agent.env` (`0600`, Compose 2.24 or newer), which no install writes. Running the install line again applies a change.
 
 ### On the machine
 
@@ -51,7 +51,7 @@ sudo telo-control-plane upgrade [--bundle <file>]
 sudo telo-control-plane uninstall [--purge] [--yes]
 ```
 
-It needs `sh` and `docker` alone. `sign-in`, `tokens`, `ca`, `labels` and `backup` run in the running container; `restore` stops the control plane, brings the backup back in a one-shot container and starts it again.
+It needs `sh` and `docker` alone. `sign-in`, `tokens`, `ca`, `labels` and `backup` run in the running container; `restore` stops the control plane, removes `TELO_CONTROL_PLANE_SEED_OFFERINGS` from `.env` (*Seeding*), brings the backup back in a one-shot container and starts it again.
 
 **`upgrade`** has the installed image fetch the newest release (or the bundle's) and verify it — never an older one — then pulls or loads its images, takes a backup while serving (`/var/lib/telo-control-plane/backup-before-<version>.sqlite`), makes it current and starts the control plane, then the agent. A release that does not start is put back, with the backup restored if the store moved on.
 
@@ -113,6 +113,7 @@ telo-control-plane restore --input backup.sqlite
 | `TELO_CONTROL_PLANE_PACKAGE_UPSTREAM` | none | An `http(s)` base URL: a package of `https://registry.npmjs.org/` a source build fetches is asked here, at the same path, on this machine's network. |
 | `TELO_CONTROL_PLANE_LOCAL_TARGET` | none | The name of the target of the machine or cluster it runs on, made at a start where no target is the local one (`prepare` granted, its sessions off); one made before is left as it is. |
 | `TELO_CONTROL_PLANE_LOCAL_TARGET_BASE_DOMAIN` | none | That target's base domain, as it is made, once: a later change of the variable moves nothing; `telo deploy targets update local --base-domain <domain>` does. Needs `…_LOCAL_TARGET`. |
+| `TELO_CONTROL_PLANE_SEED_OFFERINGS` | none | Comma-separated `<name>=<source>` pairs, `<source>` being `oci://<repository>@<version>#sha256-<digest>`: need offerings the store makes, each name once (*Seeding*). Anything else refuses the start. |
 | `TELO_CONTROL_PLANE_STUDIO_ENABLED` | `true` | `false` serves no Studio (*Studio*, below). |
 | `TELO_CONTROL_PLANE_STUDIO_URL` | none | The origin Studio is served at where it is another than the control plane's own (*Studio*). |
 | `TELO_CONTROL_PLANE_UNRELEASED_IMAGES` | none | A development build's runtime images (below); a build without the feature `unreleased-runtime` refuses to start with it set. |
@@ -149,12 +150,13 @@ Every value an application is given — variables, secrets, need values, the see
 
 ## What is kept
 
-- What was deleted can be restored for 30 days; then, or when it is purged, its rows, its data key and its content go, and its target is told. A purged environment's volumes are deleted with their data.
+- What was deleted can be restored for 30 days; then, or when it is purged, its rows, its data key and its content go, and its target is told. A purged environment's volumes are deleted with their data. After a restore, the end of the 30 days removes no environment, and no app of one, on which a need claim — its own, or one it provides to others — may still be in use, until its machine has said what it runs; a purge removes it.
 - A deleted target is kept, taking nothing, until its agent says it removed everything from its machine, until its agent is revoked, or for 180 days.
 - An environment keeps its current deployment's version, the previous healthy one, and the newest of the others: 20 of its healthy versions, and 20 GiB of all environments' together. One that is not kept can be deployed again once its archive is uploaded again, or its reference is read.
 - An archive is kept for 24 hours after it was stored, and as long as a version that is kept names it; a source archive the same.
 - A source version is built once per project, telo release and kernel: an agent whose features hold `sources` and that holds the grant to prepare builds it into an application archive (`PUT /agent/v1/builds/{key}`), the project keeps that archive, and every later deployment of the source on that release — another stage, a redeploy, a rollback, a drain — is deployed as it, with no second build; a promotion deploys it as an `archive` version. A release that answers no deploy contract generation 2 is refused `telo_version_unsupported`: at the request where its signed release is held here, otherwise before anything is built.
 - A volume no version mounts any more is kept for 30 days, and taken back by a version that declares its need again.
+- A need claim — the database an offering supplied to an environment — that nothing uses any more is kept for 30 days, and taken back by a deployment that needs it again. A purge deletes it at once, through its provisioner.
 - A domain nobody proved in 7 days is removed.
 
 ## Backups
@@ -164,6 +166,53 @@ The store is backed up once a day, and before a new release changes its schema, 
 `telo-control-plane backup --output <file>` writes one while the control plane serves (`0600`, never over a file that is there). It also holds the encryption key **when this program made it**, and then whoever has the file has every secret; a key the operator supplies is in no backup. Archives, closures and the volumes of applications are in none.
 
 `restore --input <file>` brings a backup back while nothing is served, into the SQLite store — the one that was there is kept beside it — or into an empty PostgreSQL. Content the blob store does not hold any more is uploaded, prepared and fetched again when it is needed; a closure is first asked back from an agent that holds it. **What agents run is adopted, and nothing is rolled back**: an agent whose machine is ahead of the store reports what it was told — its values sealed to the control plane, and what its closure declares — and the store takes it over: a deployment the store never knew is recorded with its values and sent on as any deployment, the environment's values become its own except one written since the restore, and the agent is asked for each closure the store lacks, so a rollback to it needs no archive. An environment or a volume the store cannot place, or a deployment whose stored closure declares otherwise than its agent read, is left alone and shown among its target's checks as `orphaned_environment` or `orphaned_volume` — but a volume a machine holds while the environment it is of is still to be judged where it runs is not. A restore older than a drain decides by what the machines report now: an environment moved with its volumes stays where the move left it, or serves again where it was, its volumes going with it, and a deleted one is bound where its volumes' only complete copies are.
+
+Need claims come back with their values: each agent is asked for all it holds, and a claim the store never knew is taken back under its own id, attached where the environment's version declares its need and nothing set by hand supplies it, else detached for 30 days. While its offering or its environment is unknown it is `orphaned_need_claim` among its target's checks, nothing of it is deleted, and registering the offering again takes it back. One its machine says it deleted, or is deleting, is never asked for again under its id. No detached claim is deleted, by its time or by `DELETE` (`need_claim_attached`), before its environment's machine has said what it runs since the restore. Where that machine is gone for good, revoke its target's agent: `DELETE` then deletes the claim.
+
+## Need offerings
+
+A **provisioner** is an application that makes what a need asks for, such as a database and its role, when it is called on its one port of protocol `telo.run/provisioner+http`. An administrator of the host registers its environment as an offering (`POST need-offerings`), and a deployment whose required need has no values takes a **claim** on one: the oldest on its own target that covers the need's type, version range and features, else the oldest elsewhere that gives values for other targets. `PUT environments/{environment}/needs/{need}` with `offering` names one instead, and values set there always win.
+
+The agent of the target running the provisioner is its only caller, and reports the claim's values sealed to the control plane, which keeps them sealed under the environment's own data key and records them with no deployment. A deployment waits for its claims for up to 15 minutes before its rollout begins, and fails `need_claim_unavailable` with the provisioner's message where one is refused. Values that change afterwards are rolled out by a deployment with trigger `claims`; one that fails is not tried again by itself.
+
+- An environment holding an offering is not deleted, nor its app, and its target is not drained (`need_offering_exists`). An offering is deleted once it holds no claim; opened to no project (`PATCH` with `allowedProjectIds: []`), it makes no new one.
+- A move that would leave an environment without the values of a claim is `blocked` with `need_claim_unavailable`, and the environment serves where it is.
+- A port of protocol `telo.run/provisioner+http` is never routed: a public address that names one fails `routing_unavailable`.
+- An offering is available only on a target whose agent lists the feature `needClaims`; any other agent is sent nothing of offerings or claims. An environment on such a target takes no new claim, and keeps the ones it has.
+- An environment is supplied nothing by the offering it runs itself.
+- A need type a target's driver supplies itself (`facts.suppliedNeeds`) is given to the projects the target's setting lists. A deployment of another project that requires it fails `inputs_missing`, naming the target, and no offering is taken in its place.
+
+### Seeding
+
+`TELO_CONTROL_PLANE_SEED_OFFERINGS` has the control plane deploy a provisioner and register it by itself, in place of a `telo deploy` and a `telo deploy offerings create`. The `<digest>` is the pin of the source's `telo.yaml`, as `telo` writes it after an import, and `<name>` the offering's: a lowercase DNS label of at most 24 characters.
+
+```sh
+TELO_CONTROL_PLANE_SEED_OFFERINGS=postgres=oci://registry.example.com/provisioners/postgres@1.2.0#sha256-<digest>
+```
+
+The store keeps a record per name, and **each name is seeded once per store**: removing the setting or changing a name's source changes nothing once its app is made, and neither a deleted offering nor a deleted app comes back.
+
+A record waits until a target's machine has enrolled, a final telo release is known and the source's manifest can be read (asked once a minute). A registry that refuses the source (no such repository or version, or 401 or 403) is warned of once, `The offering <name> waits: <why>. Correct its source in TELO_CONTROL_PLANE_SEED_OFFERINGS`, and the corrected source is asked at the next start; one that cannot be reached, or is busy, is asked again with no warning. Then it is made in one step:
+
+- **The project** is the only one there is, in its default stage. A project that never had a stage gets the stage `Production` (`production`), and a store with no project gets the project `default` with that stage; the stage's target is the default placement, else the only target that takes the project.
+- **The app** is named after the source repository's last segment (`postgres` above), as `telo deploy oci://…` names it, and its environment gets one deployment of the pinned version on the newest final telo release known, never a candidate.
+- **The offering** is registered once that environment is healthy, open to that project alone.
+
+Where there is no place for it, the record ends with one warning, `The offering <name> is not seeded: <reason>. To make it by hand: …`, and is not tried again:
+
+| Reason | |
+| --- | --- |
+| `this control plane has several projects` | |
+| `the project <slug> has no default stage` | It has stages and none is the default, or its stages were all removed. |
+| `the target <name> does not take the project <slug>`, `the target <name> takes no new project` | The default stage's target, or the default placement, does not admit it or is drained or deleted. |
+| `no target takes the project <slug>`, `no target takes a new project` | |
+| `several targets take it and none is the default placement` | |
+| `the project <slug> has an app <app>`, `the project <slug> has an app of <repository>` | |
+| `there is a need offering <name> already` | |
+
+A version that serves without exactly one `telo.run/provisioner+http` port, and an environment an administrator registered under another name meanwhile, end it the same way. A deployment that fails is not repeated: one warning names it (`The offering <name> waits: deployment <id> of the app <app> failed. …`), and the offering is made by itself once the environment is healthy.
+
+The control plane never updates a provisioner it deployed: a newer one is an ordinary `telo deploy` with `--name`, the app's slug. An install from a bundle holds no provisioner, so its source has to be one in a registry the control plane can read. `telo-control-plane restore` removes the line from `.env`, since the restored store may never have asked for what it names.
 
 ## The address's certificate
 

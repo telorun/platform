@@ -2,7 +2,8 @@
 //! Service and Kubernetes' own slices of it are never touched. To sleep, the slice `app-activator` leads its
 //! connections to the agent's pod beside them, and then its workload is set to 0; to wake, the workload is set back
 //! and, once a pod is ready, what is held is carried there and the slice goes. How long nobody connected is what the
-//! sidecar in each of its pods says (`connection_counter.rs`). No Node twin.
+//! sidecar in each of its pods says (`connection_counter.rs`). The agent's own calls of an offering's provisioner start
+//! it and are a use of it, and need no slice: they go to a pod. No Node twin.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -88,15 +89,15 @@ fn ended(pod: &Value) -> bool {
 }
 
 /// Whether a pod runs or is to: it did not end, and nobody asked it to.
-fn lives(pod: &Value) -> bool {
+pub(super) fn lives(pod: &Value) -> bool {
     !pod["metadata"]["deletionTimestamp"].is_string() && !ended(pod)
 }
 
-fn address_of(pod: &Value) -> Option<IpAddr> {
+pub(super) fn address_of(pod: &Value) -> Option<IpAddr> {
     pod["status"]["podIP"].as_str()?.parse().ok()
 }
 
-fn runs(pod: &Value, deployment: &Deployment) -> bool {
+pub(super) fn runs(pod: &Value, deployment: &Deployment) -> bool {
     deployment_of(pod) == Some(deployment.id.as_str())
 }
 
@@ -109,7 +110,9 @@ impl ClusterEnvironment {
             counted.map(|serving| (serving.deployment.id.clone(), status_port(&serving.deployment.ports)));
         let wakeable = match &serving {
             Some(_) if counted.is_some() => true,
-            Some(serving) => self.driver.wakeable_ports(&serving.deployment.closure.digest).await?.is_some_and(|ports| !ports.is_empty()),
+            Some(serving) => {
+                !self.driver.declared(&serving.deployment.closure).await?.wakeable.is_empty()
+            }
             None => false,
         };
         let gate = self.driver.gate();
@@ -120,14 +123,14 @@ impl ClusterEnvironment {
             _ => !self.knows_pods() || self.pods().iter().any(|pod| lives(pod) || (writes_alone && !ended(pod))),
         };
         let standing = Standing {
-            in_force: self.driver.scales(environment),
+            in_force: self.scales(environment, run),
             wakeable,
             suspended: environment.suspended,
             asleep: run.asleep.is_some(),
             rolling: run.rolling.is_some(),
             remains,
             // What nothing can be scheduled for yet waits until it is known whether anything can.
-            asked: gate != Gate::Unknown && self.driver.activator.asked(&self.id),
+            asked: gate != Gate::Unknown && (self.driver.activator.asked(&self.id) || self.driver.callers.calls(&self.id)),
         };
         let turn = self.sleeping.sleep.turn(standing, Instant::now());
         if turn != Turn::Stops {
@@ -246,10 +249,11 @@ impl ClusterEnvironment {
         if run.counters.contains_key(&deployment.id) {
             return Ok(());
         }
-        let Some(names) = self.driver.wakeable_ports(&deployment.closure.digest).await?.filter(|names| !names.is_empty()) else {
+        let declared = self.driver.declared(&deployment.closure).await?;
+        if declared.wakeable.is_empty() {
             return Ok(());
-        };
-        let ports = deployment.ports.iter().filter(|port| names.contains(&port.name)).map(|port| (port.name.clone(), port.port));
+        }
+        let ports = deployment.ports.iter().filter(|port| declared.wakeable.contains(&port.name)).map(|port| (port.name.clone(), port.port));
         let counted = Counted { image: self.driver.agent_image().to_owned(), ports: ports.collect() };
         run.counters.insert(deployment.id.clone(), counted);
         Ok(())
@@ -258,23 +262,31 @@ impl ClusterEnvironment {
     // ---- where its connections go
 
     /// Its slice while they are held, as `version` names its ports; `None` while they are not, or it has none.
-    pub(super) fn activator_slice(&self, run: &ClusterRun, version: &Version) -> Option<Value> {
+    pub(super) fn activator_slice(&self, environment: &PresentEnvironment, run: &ClusterRun, version: &Version) -> Option<Value> {
         let held = self.sleeping.held.borrow();
-        let (held, ports) = (held.as_ref()?, &run.counters.get(&version.deployment.id)?.ports);
+        let held = held.as_ref()?;
         let address = held.values().next()?.ip();
-        let led = held.iter().filter_map(|(name, at)| Some((*ports.get(name)?, at.port()))).collect();
+        let served = held.iter().flat_map(|(name, at)| run.served_at(environment, version, name).into_iter().map(|port| (port, at.port())));
+        let led = served.collect();
         activator_slice(&self.namespace(run), &self.driver.own_namespace, self.driver.own_pod(), address, &led)
     }
 
-    /// Holds its connections: the activator listens for it, and its slice leads there before anything else of it is
-    /// changed.
+    /// Holds its connections: the activator listens for it, its claimants are admitted there, and its slice leads there
+    /// before anything else of it is changed.
     pub(super) async fn hold(&self, environment: &PresentEnvironment, run: &mut ClusterRun, version: &Version) -> Result<(), String> {
         let at = self.driver.activate(&self.id, environment, run).await?;
         self.driver.activator.hold(&self.id);
         self.sleeping.looked.set(true);
         self.sleeping.taking.set(0);
         *self.sleeping.held.borrow_mut() = Some(at);
-        let slice = self.activator_slice(run, version);
+        if let Err(why) = self.admit_to_activator(environment, run).await {
+            if run.asleep.is_none() {
+                return Err(why);
+            }
+            // Led there already, and whoever was admitted is.
+            tracing::warn!(environment = self.id, why, "whoever claims from what sleeps is not admitted anew");
+        }
+        let slice = self.activator_slice(environment, run, version);
         if slice.is_none() || *self.sleeping.led.borrow() == slice {
             return Ok(());
         }
@@ -327,7 +339,7 @@ impl ClusterEnvironment {
             }
             self.let_go(run, &ready);
         }
-        if self.driver.scales(environment) {
+        if self.scales(environment, run) {
             return Ok(Next::Idle);
         }
         let Some(since) = self.sleeping.let_go.get() else { return Ok(Next::Idle) };
@@ -359,7 +371,12 @@ impl ClusterEnvironment {
     async fn takers(&self, run: &ClusterRun, version: &Version) -> (Vec<Value>, bool) {
         let deployment = &version.deployment;
         let ports = run.counters.get(&deployment.id).map(|counted| &counted.ports);
-        let port = ports.and_then(|ports| deployment.main_port.as_ref().and_then(|name| ports.get(name)).or(ports.values().next()));
+        let port = ports.and_then(|ports| {
+            let main = deployment.main_port.as_ref().and_then(|name| ports.get(name));
+            // Then one that connections are held for, ahead of one only the agent calls.
+            let held = || self.sleeping.held.borrow().iter().flat_map(|held| held.keys()).find_map(|name| ports.get(name));
+            main.or_else(held).or_else(|| ports.values().next())
+        });
         let (mut taking, mut refusing) = (Vec::new(), false);
         for pod in self.pods() {
             if !lives(&pod) || !runs(&pod, deployment) || ready(&pod).is_none() {
@@ -391,7 +408,8 @@ impl ClusterEnvironment {
     async fn used(&self) -> bool {
         // Before they are asked, so that what they say of the same moment is never shorter.
         let quiet = self.sleeping.sleep.quiet_for(Instant::now()).unwrap_or_default();
-        if self.driver.activator.carries(&self.id) {
+        // Both are asked: a call that came and went counts from when it did.
+        if self.driver.activator.carries(&self.id) | self.driver.callers.used(&self.id) {
             return true;
         }
         let Some((deployment, port)) = self.sleeping.counted.borrow().clone() else { return true };

@@ -1,8 +1,9 @@
 //! What of the machine's packets this agent decides: where each environment's one address leads, and what no
 //! instance may reach. One owner of all of it, over a port that puts it in force. No Node twin.
 //!
-//! A service address is the machine's own programs' alone: it is on no interface and is translated where the
-//! machine sends, so what an instance or another machine sends there leads nowhere.
+//! A service address is the machine's own programs' and, where the environment holds an offering, its claimants': it
+//! is on no interface and is translated where the machine sends and where a claimant's network comes in, so what
+//! another instance or another machine sends there leads nowhere.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,6 +13,7 @@ use std::rc::Rc;
 use tokio::sync::Mutex;
 
 use super::instances::Closed;
+use super::subnets::Subnet;
 use crate::Work;
 
 /// One environment's address, for its life, and where each port of it leads now.
@@ -21,11 +23,52 @@ pub struct Service {
     /// A port that leads nowhere refuses. An endpoint on the machine's loopback is the agent's own activator's,
     /// which nothing else of the machine reaches but through this address.
     pub ports: BTreeMap<u16, Vec<SocketAddrV4>>,
+    /// Where each port that claimants of the environment's offering reach leads for them.
+    pub claimed: BTreeMap<u16, Claimed>,
+    /// The ranges of the environments that claim from it, which alone reach `claimed`.
+    pub claimants: BTreeSet<Subnet>,
 }
 
-/// How many connections each port of a service address took, by the address and the port, since where it leads was
-/// put in force; a port of which that cannot be read is left out.
-pub type Opened = BTreeMap<(Ipv4Addr, u16), u64>;
+/// Where a port leads for claimants. One that leads nowhere refuses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Claimed {
+    /// It is a UDP port, and a TCP one otherwise.
+    pub udp: bool,
+    pub to: Vec<SocketAddrV4>,
+    /// Where the agent's own activator listens for them, at an address of the machine's: nobody reaches it but
+    /// through this port, whether or not it leads there now.
+    pub activator: Option<SocketAddrV4>,
+}
+
+/// Whose connections a counter counts: the two are led apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Whose {
+    TheMachines,
+    Claimants,
+}
+
+/// How many connections each port of a service address took, by the address, the port and whose, since where it leads
+/// was put in force; a port of which that cannot be read is left out.
+pub type Opened = BTreeMap<(Ipv4Addr, u16, Whose), u64>;
+
+impl Service {
+    /// The counters of its connections.
+    pub fn counters(&self) -> impl Iterator<Item = (u16, Whose)> + '_ {
+        let own = self.ports.keys().map(|port| (*port, Whose::TheMachines));
+        own.chain(self.claimed.keys().map(|port| (*port, Whose::Claimants)))
+    }
+
+    /// Whether the port leads for these as it does in `other`.
+    fn leads_as(&self, other: &Self, (port, whose): (u16, Whose)) -> bool {
+        match whose {
+            Whose::TheMachines => self.ports.get(&port) == other.ports.get(&port),
+            Whose::Claimants => {
+                let leads = |of: &Self| of.claimed.get(&port).map(|claimed| (claimed.udp, claimed.to.clone()));
+                leads(self) == leads(other)
+            }
+        }
+    }
+}
 
 /// All of it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -97,7 +140,7 @@ impl PacketFilter for Unfiltered {
 #[derive(Debug, Default)]
 struct Taken {
     /// What each port's counter showed last, which one that is written anew begins at 0.
-    counted: BTreeMap<u16, u64>,
+    counted: BTreeMap<(u16, Whose), u64>,
     /// One was opened since it was asked last ([`Filtering::used`]), or may have been: a counter that was known
     /// could not be read before it was written over.
     since: bool,
@@ -107,11 +150,11 @@ impl Taken {
     /// Takes what the counters show now; `false` where one of a port cannot be read.
     fn note(&mut self, service: &Service, opened: &Opened) -> bool {
         let mut read = true;
-        for port in service.ports.keys() {
-            let now = opened.get(&(service.address, *port)).copied();
+        for (port, whose) in service.counters() {
+            let now = opened.get(&(service.address, port, whose)).copied();
             let before = match now {
-                Some(now) => self.counted.insert(*port, now),
-                None => self.counted.remove(port),
+                Some(now) => self.counted.insert((port, whose), now),
+                None => self.counted.remove(&(port, whose)),
             };
             read &= now.is_some();
             self.since |= before.is_some() && before != now;
@@ -121,11 +164,10 @@ impl Taken {
 
     /// Of `service`, the ports `anew` says so of were written: their counters begin again, and those of ports that
     /// are gone are forgotten.
-    fn written(&mut self, service: &Service, anew: impl Fn(u16) -> bool) {
-        self.counted.retain(|port, _| service.ports.contains_key(port));
-        for port in service.ports.keys().filter(|port| anew(**port)) {
-            self.counted.insert(*port, 0);
-        }
+    fn written(&mut self, service: &Service, anew: impl Fn((u16, Whose)) -> bool) {
+        let there: BTreeSet<_> = service.counters().collect();
+        self.counted.retain(|counter, _| there.contains(counter));
+        self.counted.extend(there.into_iter().filter(|counter| anew(*counter)).map(|counter| (counter, 0)));
     }
 }
 
@@ -143,6 +185,9 @@ pub struct Filtering {
     led_since: RefCell<LedSince>,
     /// By their environments.
     taken: RefCell<BTreeMap<String, Taken>>,
+    /// Who claims from each environment holding an offering, as [`Self::admit`] was told last: part of its service
+    /// whoever says where that leads.
+    claimants: RefCell<BTreeMap<String, BTreeSet<Subnet>>>,
     /// One change at a time, and no reading of the counters beside one.
     turn: Mutex<()>,
 }
@@ -155,6 +200,7 @@ impl Filtering {
             in_force: Cell::new(false),
             led_since: RefCell::default(),
             taken: RefCell::default(),
+            claimants: RefCell::default(),
             turn: Mutex::default(),
         }
     }
@@ -193,7 +239,39 @@ impl Filtering {
 
     /// What is to be in force from the first [`Self::close`] on.
     pub fn resume(&self, environment_id: &str, service: Service) {
+        let service = self.with_claimants(environment_id, service);
         self.wanted.borrow_mut().services.insert(environment_id.to_owned(), service);
+    }
+
+    /// A service as it is to be in force: with those admitted to it.
+    fn with_claimants(&self, environment_id: &str, service: Service) -> Service {
+        let claimants = self.claimants.borrow().get(environment_id).cloned();
+        // Nobody is told of one where nothing is claimed of it.
+        Service { claimants: claimants.filter(|_| !service.claimed.is_empty()).unwrap_or_default(), ..service }
+    }
+
+    /// Has exactly these ranges reach what claimants reach of each environment, and answers once they do. Before
+    /// anything is in force it is what is to be from the first [`Self::close`] on.
+    pub async fn admit(&self, claimants: BTreeMap<String, BTreeSet<Subnet>>) -> Result<(), String> {
+        self.claimants.replace(claimants);
+        let knows_closed = self.knows_closed();
+        let others: Vec<String> = {
+            let mut wanted = self.wanted.borrow_mut();
+            let services = wanted.services.iter_mut().map(|(id, service)| {
+                let other = self.with_claimants(id, service.clone());
+                let another = other != *service;
+                if another && !knows_closed {
+                    *service = other;
+                }
+                (id, another)
+            });
+            services.filter(|(_, another)| *another && knows_closed).map(|(id, _)| id.clone()).collect()
+        };
+        for id in others {
+            // Wherever it leads by then.
+            self.change(&id, |held| held).await?;
+        }
+        Ok(())
     }
 
     /// Closes what is to be closed, and puts in force whatever is not.
@@ -285,19 +363,42 @@ impl Filtering {
 
     /// Whether the environment's address leads there already.
     pub fn leads(&self, environment_id: &str, service: Option<&Service>) -> bool {
-        (self.in_force.get() || service.is_none()) && self.wanted.borrow().services.get(environment_id) == service
+        let service = service.map(|service| self.with_claimants(environment_id, service.clone()));
+        let wanted = self.wanted.borrow();
+        (self.in_force.get() || service.is_none()) && wanted.services.get(environment_id) == service.as_ref()
     }
 
     /// Has the environment's address lead there, and answers once it does.
     pub async fn lead(&self, environment_id: &str, service: Option<Service>) -> Result<(), String> {
+        self.change(environment_id, |_| service).await
+    }
+
+    /// Has the activator be reached where `of` says it listens, before it does, and answers once that is in force.
+    pub async fn gate(&self, environment_id: &str, of: impl Fn(u16) -> Option<SocketAddrV4>) -> Result<(), String> {
+        let gated = |service: Service| {
+            let claimed = service.claimed.into_iter();
+            let claimed = claimed.map(|(port, claimed)| (port, Claimed { activator: of(port), ..claimed })).collect();
+            Service { claimed, ..service }
+        };
+        self.change(environment_id, |service| service.map(gated)).await
+    }
+
+    /// Puts another service of the environment in place of the one that is wanted, with those admitted to it.
+    async fn change(
+        &self,
+        environment_id: &str,
+        another: impl FnOnce(Option<Service>) -> Option<Service>,
+    ) -> Result<(), String> {
         let _turn = self.turn.lock().await;
-        let before = {
+        let before = self.wanted.borrow().services.get(environment_id).cloned();
+        let service = another(before.clone()).map(|service| self.with_claimants(environment_id, service));
+        {
             let services = &mut self.wanted.borrow_mut().services;
             match service.clone() {
-                Some(service) => services.insert(environment_id.to_owned(), service),
-                None => services.remove(environment_id),
+                Some(service) => drop(services.insert(environment_id.to_owned(), service)),
+                None => drop(services.remove(environment_id)),
             }
-        };
+        }
         if self.in_force.get() {
             if before == service {
                 return Ok(());
@@ -309,8 +410,7 @@ impl Filtering {
                 Ok(()) => {
                     match &service {
                         Some(service) => {
-                            let led = |port: u16| before.as_ref().and_then(|before| before.ports.get(&port));
-                            let anew = |port: u16| led(port) != service.ports.get(&port);
+                            let anew = |counter| before.as_ref().is_none_or(|before| !service.leads_as(before, counter));
                             self.taken.borrow_mut().entry(environment_id.to_owned()).or_default().written(service, anew);
                         }
                         None => drop(self.taken.borrow_mut().remove(environment_id)),
@@ -355,7 +455,7 @@ mod tests {
 
     impl Kernel {
         fn connect(&self, service: &Service) {
-            *self.opened.borrow_mut().entry((service.address, 80)).or_default() += 1;
+            *self.opened.borrow_mut().entry((service.address, 80, Whose::TheMachines)).or_default() += 1;
         }
     }
 
@@ -388,7 +488,8 @@ mod tests {
 
         fn opened<'a>(&'a self, services: &'a [Service]) -> Work<'a, Result<Opened, String>> {
             let opened = self.opened.borrow();
-            let read = services.iter().map(|of| ((of.address, 80), opened.get(&(of.address, 80)).copied().unwrap_or(0)));
+            let of = |of: &Service| (of.address, 80, Whose::TheMachines);
+            let read = services.iter().map(|service| (of(service), opened.get(&of(service)).copied().unwrap_or(0)));
             let read = if self.unreadable.get() { Opened::new() } else { read.collect() };
             Box::pin(std::future::ready(Ok(read)))
         }
@@ -399,7 +500,12 @@ mod tests {
     }
 
     fn service(to: &str) -> Service {
-        Service { address: Ipv4Addr::new(10, 214, 0, 30), ports: BTreeMap::from([(80, vec![to.parse().unwrap()])]) }
+        Service {
+            address: Ipv4Addr::new(10, 214, 0, 30),
+            ports: BTreeMap::from([(80, vec![to.parse().unwrap()])]),
+            claimed: BTreeMap::new(),
+            claimants: BTreeSet::new(),
+        }
     }
 
     /// What is closed, with a network that came or went.

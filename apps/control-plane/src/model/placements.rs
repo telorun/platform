@@ -62,6 +62,9 @@ pub struct Facts {
     /// Where its edge answers the public; said by an agent with the feature `publicListener`.
     #[serde(default)]
     pub public_listener: Option<telo_agent_protocol::PublicListener>,
+    /// The need types its driver supplies itself; said by an agent with the feature `needClaims`.
+    #[serde(default)]
+    pub supplied_needs: Option<Vec<telo_agent_protocol::SuppliedNeed>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -114,7 +117,9 @@ fn above(limit: &Value, setting: &Value, at: &str) -> Option<(String, Value)> {
 #[serde(rename_all = "camelCase")]
 pub struct FactsDriver {
     pub name: String,
+    pub label: String,
     pub settings_schema: Option<Map<String, Value>>,
+    pub requirements: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -263,20 +268,39 @@ pub async fn chosen_target(tx: &Tx<'_>, choice: &PlacementChoice, project: Optio
     Ok(target)
 }
 
-/// Where a stage runs when its request names no placement: the default, else the only one; `None` where
-/// there is none.
-pub async fn implied_target(tx: &Tx<'_>, project: Option<&str>) -> Result<Option<TargetRow>, Failure> {
+/// What the rule for a placement nobody named comes to.
+pub enum Implied {
+    Target(TargetRow),
+    /// The default placement cannot take it; the target it names, where there is one.
+    DefaultRefuses(Option<TargetRow>),
+    /// There is no default placement, and several targets take it.
+    Several,
+    /// No target takes it.
+    None,
+}
+
+/// Where a stage runs when nothing names a placement: the default, else the only target that takes the project.
+pub async fn imply_target(tx: &Tx<'_>, project: Option<&str>) -> Result<Implied, Failure> {
     if let Some(id) = default_target_id(tx).await? {
-        if let Some(target) = target_by_id(tx, &id).await? {
-            if takes(&target, project)? {
-                return Ok(Some(target));
-            }
-        }
-        return Err(unusable("The default placement cannot take this project. Name one.").into());
+        return Ok(match any_target_by_id(tx, &id).await? {
+            Some(target) if target.deleted_at.is_none() && takes(&target, project)? => Implied::Target(target),
+            target => Implied::DefaultRefuses(target),
+        });
     }
     let mut usable = usable_targets(tx, project).await?;
-    if usable.len() > 1 {
-        return Err(unusable("There are several placements and none is the default. Name one.").into());
+    Ok(match usable.pop() {
+        Some(_) if !usable.is_empty() => Implied::Several,
+        Some(target) => Implied::Target(target),
+        None => Implied::None,
+    })
+}
+
+/// [`imply_target`] as a request is told it: `None` where no target takes the project.
+pub async fn implied_target(tx: &Tx<'_>, project: Option<&str>) -> Result<Option<TargetRow>, Failure> {
+    match imply_target(tx, project).await? {
+        Implied::Target(target) => Ok(Some(target)),
+        Implied::DefaultRefuses(_) => Err(unusable("The default placement cannot take this project. Name one.").into()),
+        Implied::Several => Err(unusable("There are several placements and none is the default. Name one.").into()),
+        Implied::None => Ok(None),
     }
-    Ok(usable.pop())
 }

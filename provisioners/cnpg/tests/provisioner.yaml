@@ -1,0 +1,134 @@
+kind: Telo.Application
+metadata: { name: ProvisionerTest, version: 1.0.0 }
+imports:
+  App: oci://ghcr.io/telorun/app@0.12.0#sha256-Vg8TwO8NGY42wwSD-B5QnftY_9s37gUmQft5jb7bNTs
+  HttpClient: oci://ghcr.io/telorun/http-client@0.29.0#sha256-sb2TXGAbciSvNlwjBPPacuj6FQcK8EgKdiu56n7agjA
+  Timer: oci://ghcr.io/telorun/timer@0.12.0#sha256-kxiNytY1JEHkKh5eT6inQ7FLvgZMdTiW3sGdEySR3Rk
+  Assert: oci://ghcr.io/telorun/assert@0.26.1#sha256-Poxm6ATRL3N5fQ3MWcYxJYRpwdvnTL8RyiYcX-QGOOo
+  Kubernetes: oci://ghcr.io/telorun/kubernetes@0.2.0#sha256-KOrEic4o7ae-gtrLjLwuVo3qo16HPIlMPzRiucySZCc
+# The namespace the provisioner acts in and the rights it has there, as a host would give them.
+variables:
+  server: { env: KUBERNETES_SERVER, type: string }
+  accessNamespace: { env: KUBERNETES_NAMESPACE, type: string }
+  caCertificate: { env: KUBERNETES_CA_CERTIFICATE, type: string }
+  tokenFile: { env: KUBERNETES_TOKEN_FILE, type: string, x-telo-type: Telo.HostPath }
+  image: { env: CNPG_IMAGE, type: string }
+targets:
+  - !ref test
+---
+kind: HttpClient.Request
+metadata: { name: call }
+---
+kind: Kubernetes.NamespaceAccess
+metadata: { name: access }
+fields:
+  server: !cel "variables.server"
+  namespace: !cel "variables.accessNamespace"
+  caCertificate: !cel "variables.caCertificate"
+  tokenFile: !cel "variables.tokenFile"
+---
+kind: Kubernetes.Connection
+metadata: { name: connection }
+access: !ref access
+---
+kind: Telo.Sequence
+metadata: { name: test }
+with:
+  - kind: App.Instance
+    metadata: { name: provisioner }
+    source: ../telo.yaml
+    variables: { image: !cel "variables.image", features: [pgvector] }
+    ports: { provisioner: 0 }
+    needs:
+      access:
+        server: !cel "variables.server"
+        namespace: !cel "variables.accessNamespace"
+        caCertificate: !cel "variables.caCertificate"
+        tokenFile: !cel "variables.tokenFile"
+      claimSecret: { key: cHJvdmlzaW9uZXItdGVzdC1jbGFpbS1zZWNyZXQtMzI }
+targets:
+  - !ref provisioner
+steps:
+  - name: request
+    value:
+      base: !interpolate "http://127.0.0.1:${{ resources.provisioner.status.ports.provisioner }}/v1"
+      body:
+        need: { path: db, version: ">=16.0.0", features: [pgvector], parameters: {} }
+        addresses: {}
+  - name: offering
+    invoke: !ref call
+    inputs: { url: !interpolate "${{ steps.request.result.base }}/offering", method: GET }
+  - name: made
+    invoke: !ref call
+    inputs: { url: !interpolate "${{ steps.request.result.base }}/claims/ctest0001", method: PUT, body: !cel "steps.request.result.body" }
+  # The first claim waits for the cluster to be made, its image pulled and the database initialized.
+  - name: untilMade
+    while: !cel "steps.made.result.status == 202"
+    maxIterations: 600
+    do:
+      - { name: pause, invoke: { kind: Timer.Delay }, inputs: { duration: 1s } }
+      - name: made
+        invoke: !ref call
+        inputs: { url: !interpolate "${{ steps.request.result.base }}/claims/ctest0001", method: PUT, body: !cel "steps.request.result.body" }
+  - name: again
+    invoke: !ref call
+    inputs: { url: !interpolate "${{ steps.request.result.base }}/claims/ctest0001", method: PUT, body: !cel "steps.request.result.body" }
+  - name: removed
+    invoke: !ref call
+    inputs: { url: !interpolate "${{ steps.request.result.base }}/claims/ctest0001", method: DELETE }
+  - name: untilRemoved
+    while: !cel "steps.removed.result.status == 202"
+    maxIterations: 120
+    do:
+      - { name: rest, invoke: { kind: Timer.Delay }, inputs: { duration: 1s } }
+      - name: removed
+        invoke: !ref call
+        inputs: { url: !interpolate "${{ steps.request.result.base }}/claims/ctest0001", method: DELETE }
+  - name: neverMade
+    invoke: !ref call
+    inputs: { url: !interpolate "${{ steps.request.result.base }}/claims/ctest0002", method: DELETE }
+  # A claim made without features, then asked again with pgvector: the change is applied only once the Database has reconciled it.
+  - name: plainMade
+    invoke: !ref call
+    inputs: { url: !interpolate "${{ steps.request.result.base }}/claims/ctest0003", method: PUT, body: { need: { path: db, version: ">=16.0.0", features: [], parameters: {} }, addresses: {} } }
+  - name: untilPlainMade
+    while: !cel "steps.plainMade.result.status == 202"
+    maxIterations: 600
+    do:
+      - { name: pause, invoke: { kind: Timer.Delay }, inputs: { duration: 1s } }
+      - name: plainMade
+        invoke: !ref call
+        inputs: { url: !interpolate "${{ steps.request.result.base }}/claims/ctest0003", method: PUT, body: { need: { path: db, version: ">=16.0.0", features: [], parameters: {} }, addresses: {} } }
+  - name: featured
+    invoke: !ref call
+    inputs: { url: !interpolate "${{ steps.request.result.base }}/claims/ctest0003", method: PUT, body: !cel "steps.request.result.body" }
+  - name: untilFeatured
+    while: !cel "steps.featured.result.status == 202"
+    maxIterations: 600
+    do:
+      - { name: pause, invoke: { kind: Timer.Delay }, inputs: { duration: 1s } }
+      - name: featured
+        invoke: !ref call
+        inputs: { url: !interpolate "${{ steps.request.result.base }}/claims/ctest0003", method: PUT, body: !cel "steps.request.result.body" }
+  - name: database
+    invoke: { kind: Kubernetes.Get, connection: !ref connection }
+    inputs: { apiVersion: postgresql.cnpg.io/v1, kind: Database, name: ctest0003 }
+  - name: verify
+    invoke: { kind: Assert.Equals }
+    inputs:
+      actual:
+        type: !cel "steps.offering.result.body.type"
+        made: !cel "steps.made.result.status"
+        again: !cel "steps.again.result.body == steps.made.result.body"
+        removed: !cel "steps.removed.result.status"
+        neverMade: !cel "steps.neverMade.result.status"
+        featured: !cel "steps.featured.result.status"
+        reconciled: !cel "steps.database.result.object != null && steps.database.result.object.?status.?observedGeneration.orValue(0) == steps.database.result.object.metadata.generation"
+      expected:
+        type: { module: oci://ghcr.io/telorun/postgres, name: DatabaseAccess }
+        made: 200
+        again: true
+        removed: 204
+        neverMade: 204
+        featured: 200
+        reconciled: true

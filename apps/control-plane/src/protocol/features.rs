@@ -15,6 +15,8 @@ pub const ADVERTISED: &[Feature] = &[
     Feature::Variables,
     Feature::VariablesErase,
     Feature::Needs,
+    Feature::NeedOfferings,
+    Feature::NeedClaims,
     Feature::Events,
     Feature::Logs,
     Feature::Cancel,

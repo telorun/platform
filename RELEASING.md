@@ -2,7 +2,7 @@
 
 `platform` releases from `main`, with `telo release`, and owns its pipeline end to end. Pending fragments open a **release pull request**; **merging it is the only thing that releases**. Every release is final: there are no release branches, candidates, publication commits or cherry-picks. A change that needs a code fix after a release ships in the next release, which takes the next version.
 
-`telo release` (the CLI from `telo/`) plans every release: it versions the crates, images, charts and the authoring agent's module of this repository as release units, each with one version and one changelog. Its marker is `telo-workspace.yaml`.
+`telo release` (the CLI from `telo/`) plans every release: it versions the crates, images, charts and modules of this repository as release units, each with one version and one changelog. Its marker is `telo-workspace.yaml`.
 
 ## The units
 
@@ -13,6 +13,7 @@
 | `apps/studio-server` | **the GitHub release `apps/studio-server@<version>`**: its executables and installers |
 | `apps/authoring-agent` | the image `docker.io/telorun/authoring-agent` and the module `oci://ghcr.io/telorun/authoring-agent` |
 | `packages/agent-protocol` | a tag |
+| `provisioners/cnpg` | the application `oci://ghcr.io/telorun/provisioners/cnpg` |
 
 Each moved unit is tagged `<unit key>@<version>` (`apps/studio@0.50.0`). No crate is published to a registry. The router, the session library and process containment are no units: a change to one ships its fragment on `apps/agent`.
 
@@ -29,9 +30,9 @@ A body is one sentence naming what a user can now do; several changes follow one
 ## Cutting a release
 
 1. A push to `main` runs `Publish` (`.github/workflows/publish.yml`). Its `release-pr` job runs `telo release apply` over the pending fragments and opens or rebuilds the pull request `chore(release): version` from `release-version/main`, pushed with the bot token so its checks start. With nothing planned no pull request is opened.
-2. The pull request's checks are every pull request's (static checks and tests, image builds and scans, the charts end to end on kind), and `Release checks` (`release-checks.yml`), which builds with nothing pushed: `telo release check`, the control plane's executable and files with the signed payload listed from them, every Studio server executable, **Studio's four desktop builds and its web build**, and the authoring agent's module as a dry run. Its result is the one check `Release PR results`.
+2. The pull request's checks are every pull request's (static checks and tests, image builds and scans, the charts end to end on kind), and `Release checks` (`release-checks.yml`), which builds with nothing pushed: `telo release check`, the control plane's executable and files with the signed payload listed from them, every Studio server executable, **Studio's four desktop builds and its web build**, and every moved unit's module as a dry run. Its result is the one check `Release PR results`.
 3. Merge it, by squash. `Publish` recognises the merge by GitHub's record of it (a merged pull request from this repository's `release-version/main` into `main`, whose merge commit is the commit), never by a message. **Any other push publishes nothing.**
-4. The merge's run, in order: it reads the moved units from `.changes/ledger.yaml` against the commit's parent and tags them; pushes the studio-web image, the authoring agent's image and module; releases the control plane (images, files, signature, bundles, GitHub release), then the Studio server, then Studio, which starts once the Studio server's release it embeds is published; publishes the charts once the images they name exist; and ends with `verify`, which fails the run unless every moved unit's release page holds exactly its assets and is published.
+4. The merge's run, in order: it reads the moved units from `.changes/ledger.yaml` against the commit's parent and tags them; pushes the studio-web image, the authoring agent's image and every moved unit's module (the authoring agent, the provisioners); releases the control plane (images, files, signature, bundles, GitHub release), then the Studio server, then Studio, which starts once the Studio server's release it embeds is published; publishes the charts once the images they name exist; and ends with `verify`, which fails the run unless every moved unit's release page holds exactly its assets and is published.
 
 The release images build from the published `telorun/node` of the pinned telo, and the control plane's bundles and the Studio server carry the pinned telo release, `telo/`'s own version, not the newest final one.
 
@@ -53,7 +54,7 @@ Every job that needs one runs only when it is held: `credentials` reads which ar
 |---|---|
 | `TELO_BOT_TOKEN` (secret) | `release-pr` (the branch and the pull request), the unit tags; without it a merge releases nothing |
 | `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN` (secrets) | the control plane's and the agent's images, the control plane's bundles, the authoring agent's image |
-| `PUBLISH_TO_GHCR` (variable, `true`) | the studio-web image, the module, the charts and the control plane's release artifact, pushed with the run's token once the GHCR packages admit this repository |
+| `PUBLISH_TO_GHCR` (variable, `true`) | the studio-web image, the modules, the charts and the control plane's release artifact, pushed with the run's token once the GHCR packages admit this repository |
 | `TELO_RELEASE_SIGNING_KEY` (secret of the environment `release-signing`) | signing the control plane's release |
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ZONE_ID` (secrets) | the `telo.sh` redirects |
 | `STUDIO_PAGES_TOKEN` (secret) | Studio's pages |
@@ -83,6 +84,6 @@ The control plane's release is signed (`packages/release-signature/README.md` in
 - Required checks for `main`: `Test results` and `Release PR results`, plus the security checks.
 - The ruleset lets the bot (`TELO_BOT_TOKEN`) create the tags `<unit key>@<version>` (a ref path with slashes; `*@*` covers them) and `release-version/main`. No merge commit is ever needed, so `main` may require linear history.
 - The environment `release-signing`: deployment branches `main` alone, and the secret `TELO_RELEASE_SIGNING_KEY`, after the offline root has listed this repository's key.
-- The GHCR packages `telorun/studio-web`, `telorun/authoring-agent`, `telorun/releases/control-plane` and `telorun/charts/*` admit this repository's Actions; the first push of a release artifact makes its package, which is then public, since a control plane and a CLI read it without a credential. The Docker Hub repositories `telorun/control-plane`, `telorun/telo-agent` and `telorun/authoring-agent` exist and the token can push to them.
+- The GHCR packages `telorun/studio-web`, `telorun/authoring-agent`, `telorun/provisioners/cnpg`, `telorun/releases/control-plane` and `telorun/charts/*` admit this repository's Actions; the first push of a release artifact makes its package, which is then public, since a control plane and a CLI read it without a credential. The Docker Hub repositories `telorun/control-plane`, `telorun/telo-agent` and `telorun/authoring-agent` exist and the token can push to them.
 - The Cloudflare dynamic redirect rules `/control-plane.sh`, `/compose.yaml`, `/studio.sh` and `/studio.ps1` exist in the `telo.sh` zone.
 - The runners `ubuntu-24.04-arm`, `windows-11-arm` and `macos-latest` are available to the repository.

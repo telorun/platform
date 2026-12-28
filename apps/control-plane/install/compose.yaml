@@ -28,6 +28,8 @@ services:
       # This machine's target, made at the first start.
       TELO_CONTROL_PLANE_LOCAL_TARGET: ${TELO_CONTROL_PLANE_LOCAL_TARGET:-}
       TELO_CONTROL_PLANE_LOCAL_TARGET_BASE_DOMAIN: ${TELO_CONTROL_PLANE_LOCAL_TARGET_BASE_DOMAIN:-}
+      # The need offerings the store is to make once.
+      TELO_CONTROL_PLANE_SEED_OFFERINGS: ${TELO_CONTROL_PLANE_SEED_OFFERINGS:-}
       # The session agent's file, which .env names by its path on the machine, is mounted here; unset, nothing is.
       TELO_CONTROL_PLANE_SESSION_AGENT_FILE: ${TELO_CONTROL_PLANE_SESSION_AGENT_FILE:+/etc/telo-control-plane/session-agent}
       # The terms' file, mounted the same way.

@@ -32,6 +32,7 @@ use crate::instants::now;
 use crate::machine::caddy::configuration::{AdminAt, ProxyPaths};
 use crate::machine::caddy::proxy_files::ProxyFiles;
 use crate::machine::caddy::CaddyEdge;
+use crate::machine::claimants::{ByLoopback, Claimants};
 use crate::machine::closures::MaterialError;
 use crate::machine::edge::Edge;
 use crate::machine::file_ledger::FileLedger;
@@ -41,7 +42,7 @@ use crate::machine::instances::{
     RawOutput, Seen, SeenState,
 };
 use crate::machine::owners::UidRange;
-use crate::machine::packet_filter::Unfiltered;
+use crate::machine::packet_filter::{Filtering, Unfiltered};
 use crate::machine::runtimes::Runtimes;
 use crate::machine::subnets::Subnet;
 use crate::machine::{Machine, MachineParts};
@@ -610,6 +611,10 @@ impl Instances for HostInstances {
     fn uids(&self) -> Option<UidRange> {
         // Everything runs as this program's user.
         None
+    }
+
+    fn claimants(&self, _: &Rc<Filtering>) -> Option<Rc<dyn Claimants>> {
+        Some(Rc::new(ByLoopback))
     }
 
     fn host(&self) -> bool {

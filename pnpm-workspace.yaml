@@ -18,8 +18,13 @@ overrides:
   lucide-react: 1.8.0
   radix-ui: 1.4.3
 
-onlyBuiltDependencies: [bun, esbuild]
+onlyBuiltDependencies: [ bun, esbuild ]
 # A version is installable only once it is three days old, inside which a
 # compromised release is usually pulled. Telo's own packages are exempt.
 minimumReleaseAge: 4320
-minimumReleaseAgeExclude: ["@telorun/*"]
+minimumReleaseAgeExclude:
+  [
+    "@telorun/*",
+    # Renovate security update: pnpm@10.34.5
+    pnpm@10.34.5
+  ]

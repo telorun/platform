@@ -7,7 +7,7 @@
     "type": "git",
     "url": "git+https://github.com/telorun/platform.git"
   },
-  "packageManager": "pnpm@10.28.2",
+  "packageManager": "pnpm@10.34.5",
   "scripts": {
     "preinstall": "node -e \"if(!require('fs').existsSync('telo/pnpm-workspace.yaml'))throw new Error('telo/ is empty: run git submodule update --init')\" && cd telo && pnpm install --frozen-lockfile && pnpm --filter \"@telorun/cli...\" --filter \"./packages/**\" run build",
     "check:licenses": "node scripts/check-licenses.mjs",

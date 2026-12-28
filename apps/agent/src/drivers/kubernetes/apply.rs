@@ -3,6 +3,9 @@
 //! or taken over (the fields `telo-agent` applied are no longer all its own). What the watches show is kept, so
 //! `want` compares against that and writes nothing where nothing drifted, and a watch that starts again lists what
 //! it watches and applies what drifted meanwhile. What carries a scope's label and is no longer wanted is pruned.
+//! An apply is answered on another connection than its watch, so a watch still shows, after it, what was there before
+//! it: that is passed over until the watch shows the version the apply was answered. Versions are compared for being
+//! the same and never for order, which not every Kubernetes the agent runs on promises.
 //!
 //! Cluster-scoped kinds (namespaces) are watched across the cluster, by the machine's label; nothing namespaced is.
 //! A namespace an object is wanted in is set up in order before anything in it is: the namespace as it is wanted
@@ -92,8 +95,23 @@ struct State {
     /// What `telo-agent` owned of each object right after it applied it, or when it first found it as wanted.
     applied: BTreeMap<Key, Value>,
     /// Being applied now: what a watch says of them meanwhile is no drift.
-    applying: BTreeSet<Key>,
+    applying: BTreeMap<Key, Applying>,
+    /// The version of each object its watch showed last, of those passed over too.
+    showed: BTreeMap<Key, String>,
+    /// The version the agent's last apply of an object was answered, while its watch did not show it yet: whatever it
+    /// shows of the object before that is older.
+    awaited: BTreeMap<Key, String>,
     synced: BTreeSet<Watched>,
+}
+
+/// What an object's watch showed while it is being applied, and last before that.
+#[derive(Default)]
+struct Applying {
+    /// How many applies of it wait for their answer.
+    requests: usize,
+    versions: BTreeSet<String>,
+    /// It was listed anew, and nobody can tell whether before or after the apply.
+    listed: bool,
 }
 
 /// What one convergence wrote.
@@ -321,6 +339,10 @@ impl Applier {
         }
     }
 
+    fn version_of(object: &Value) -> String {
+        object["metadata"]["resourceVersion"].as_str().unwrap_or_default().to_owned()
+    }
+
     fn seen_of(resource: &Resource, object: &Value) -> Seen {
         let metadata = &object["metadata"];
         Seen {
@@ -336,12 +358,21 @@ impl Applier {
     fn saw_all(&self, namespace: Option<&str>, resource: &Resource, items: &[Value]) {
         let mut state = self.state.borrow_mut();
         state.seen.retain(|key, seen| seen.resource != *resource || key.namespace.as_deref() != namespace);
+        let among = |key: &Key| {
+            key.api_version == resource.api_version && key.kind == resource.kind && key.namespace.as_deref() == namespace
+        };
+        // The watch goes on from the list, and shows nothing again that is in it.
+        state.showed.retain(|key, _| !among(key));
+        state.awaited.retain(|key, _| !among(key));
+        state.applying.iter_mut().filter(|(key, _)| among(key)).for_each(|(_, applying)| applying.listed = true);
         for item in items {
             let mut item = item.clone();
             // A list's items carry neither.
             item["apiVersion"] = json!(resource.api_version);
             item["kind"] = json!(resource.kind);
-            state.seen.insert(Key::of(&item), Self::seen_of(resource, &item));
+            let key = Key::of(&item);
+            state.showed.insert(key.clone(), Self::version_of(&item));
+            state.seen.insert(key, Self::seen_of(resource, &item));
         }
         state.synced.insert((namespace.map(str::to_owned), resource.clone()));
         drop(state);
@@ -354,10 +385,25 @@ impl Applier {
         object["apiVersion"] = json!(resource.api_version);
         object["kind"] = json!(resource.kind);
         let key = Key::of(&object);
+        if event.kind == EventKind::Bookmark {
+            return;
+        }
         {
             let mut state = self.state.borrow_mut();
+            let version = Self::version_of(&object);
+            if let Some(applying) = state.applying.get_mut(&key) {
+                applying.versions.insert(version.clone());
+            }
             match event.kind {
-                EventKind::Bookmark => return,
+                EventKind::Deleted => drop(state.showed.remove(&key)),
+                _ => drop(state.showed.insert(key.clone(), version.clone())),
+            }
+            if state.awaited.get(&key).is_some_and(|awaited| *awaited != version) {
+                return;
+            }
+            state.awaited.remove(&key);
+            match event.kind {
+                EventKind::Bookmark => {}
                 EventKind::Added | EventKind::Modified => {
                     drop(state.seen.insert(key.clone(), Self::seen_of(resource, &object)))
                 }
@@ -385,6 +431,8 @@ impl Applier {
         let mut state = self.state.borrow_mut();
         state.synced.retain(|(within, _)| within.as_deref() != Some(namespace));
         state.seen.retain(|key, _| key.namespace.as_deref() != Some(namespace));
+        state.showed.retain(|key, _| key.namespace.as_deref() != Some(namespace));
+        state.awaited.retain(|key, _| key.namespace.as_deref() != Some(namespace));
     }
 
     /// Applies what is wanted and drifted among those `which` selects. A namespace not set up yet is its set-up's
@@ -398,7 +446,7 @@ impl Applier {
                 let unset = wanted.resource == Resource::namespaces() && !namespaced.contains_key(&key.name);
                 which(wanted)
                     && !unset
-                    && !state.applying.contains(*key)
+                    && !state.applying.contains_key(*key)
                     && drifted(wanted, state.seen.get(*key), state.applied.get(*key))
             })
             .map(|(_, wanted)| wanted.clone())
@@ -413,7 +461,13 @@ impl Applier {
 
     async fn apply_one(&self, wanted: &Wanted) -> Result<(), ApiError> {
         let key = Key::of(&wanted.object);
-        self.state.borrow_mut().applying.insert(key.clone());
+        {
+            let mut state = self.state.borrow_mut();
+            let showed = state.showed.get(&key).cloned();
+            let applying = state.applying.entry(key.clone()).or_default();
+            applying.requests += 1;
+            applying.versions.extend(showed);
+        }
         let mut applied = self.cluster.apply(&wanted.resource, &wanted.object).await;
         if let Err(error) = &applied {
             if self.refused(key.namespace.as_deref(), error).await {
@@ -421,15 +475,34 @@ impl Applier {
             }
         }
         let mut state = self.state.borrow_mut();
-        state.applying.remove(&key);
+        let version = applied.as_ref().map(Self::version_of).unwrap_or_default();
+        // An apply that changed nothing is answered the version there was, which is not shown again.
+        let shown = state.showed.get(&key) == Some(&version);
+        // Whether the watch showed something later than this apply already, or may have.
+        let overtaken = state.applying.get_mut(&key).is_some_and(|applying| {
+            applying.requests -= 1;
+            !shown && (applying.listed || applying.versions.contains(&version))
+        });
+        if state.applying.get(&key).is_some_and(|applying| applying.requests == 0) {
+            state.applying.remove(&key);
+        }
         let applied = applied?;
         let seen = Self::seen_of(&wanted.resource, &applied);
         match &seen.owned {
             Some(owned) => drop(state.applied.insert(key.clone(), owned.clone())),
             None => drop(state.applied.remove(&key)),
         }
-        state.seen.insert(key, seen);
+        if !overtaken {
+            state.seen.insert(key.clone(), seen);
+            if !shown {
+                state.awaited.insert(key.clone(), version);
+            }
+        }
         drop(state);
+        if let Some(me) = self.me.upgrade().filter(|_| overtaken) {
+            // Somebody else's change among what was shown is put back now: no event of it comes again.
+            tokio::task::spawn_local(async move { me.repair(|of| Key::of(&of.object) == key).await });
+        }
         if wanted.resource == Resource::namespaces() {
             // Made anew, it holds no binding of the agent's; set up before, what was in it went with it.
             let name = wanted.object["metadata"]["name"].as_str().unwrap_or_default().to_owned();
@@ -484,17 +557,29 @@ impl Applier {
             true => 0,
             false => self.namespace_set_up(namespace).await?,
         };
-        let Some(me) = self.me.upgrade() else { return Ok(applied) };
-        {
-            let mut namespaced = self.namespaced.borrow_mut();
-            let watches = namespaced.entry(namespace.to_owned()).or_default();
-            for kind in unwatched {
-                let watching = tokio::task::spawn_local(Rc::clone(&me).keep_watching(Some(namespace.to_owned()), kind.clone()));
-                watches.insert(kind, watching);
-            }
-        }
+        self.watch_in(namespace, unwatched);
         self.synced_for(&BTreeSet::from([namespace.to_owned()])).await;
         Ok(applied)
+    }
+
+    fn watch_in(&self, namespace: &str, kinds: Vec<Resource>) {
+        let Some(me) = self.me.upgrade() else { return };
+        let mut namespaced = self.namespaced.borrow_mut();
+        let watches = namespaced.entry(namespace.to_owned()).or_default();
+        for kind in kinds {
+            let watching = Rc::clone(&me).keep_watching(Some(namespace.to_owned()), kind.clone());
+            watches.entry(kind).or_insert_with(|| tokio::task::spawn_local(watching));
+        }
+    }
+
+    /// Has a kind watched in a namespace the agent is given, and answers without waiting whether everything watched
+    /// there is known: until then a scope kept there cannot be told from what an earlier agent left, and
+    /// [`changed`](Self::changed) says when it is.
+    pub fn knows_given(&self, namespace: &str, kind: &Resource) -> bool {
+        self.watch_in(namespace, vec![kind.clone()]);
+        let (state, namespaced) = (self.state.borrow(), self.namespaced.borrow());
+        let known = |kind: &Resource| state.synced.contains(&(Some(namespace.to_owned()), kind.clone()));
+        namespaced.get(namespace).is_some_and(|watches| watches.keys().all(known))
     }
 
     /// The namespace as it is wanted and the agent's binding there: whether the namespace was applied.
@@ -504,7 +589,7 @@ impl Applier {
             let state = self.state.borrow();
             let wanted = state.wanted.values().find_map(|of| of.get(&key)).cloned();
             let drifting = wanted.as_ref().is_some_and(|wanted| {
-                !state.applying.contains(&key) && drifted(wanted, state.seen.get(&key), state.applied.get(&key))
+                !state.applying.contains_key(&key) && drifted(wanted, state.seen.get(&key), state.applied.get(&key))
             });
             (wanted, drifting)
         };
@@ -552,6 +637,32 @@ impl Applier {
     pub async fn apply_first(&self, scope: &str, resource: Resource, object: Value) -> Result<(), ApiError> {
         let (hash, object) = stamped(&self.machine, scope, object);
         self.apply_one(&Wanted { resource, hash, object }).await
+    }
+
+    /// Removes one object of `scope` ahead of all else of it, which wants it no more, where a watch shows it or none
+    /// says yet whether it is there.
+    pub async fn remove_first(&self, scope: &str, resource: &Resource, namespace: &str, name: &str) -> Result<(), ApiError> {
+        let key = Key {
+            api_version: resource.api_version.clone(),
+            kind: resource.kind.clone(),
+            namespace: Some(namespace.to_owned()),
+            name: name.to_owned(),
+        };
+        let gone = {
+            let mut state = self.state.borrow_mut();
+            if let Some(wanted) = state.wanted.get_mut(scope) {
+                wanted.remove(&key);
+            }
+            state.synced.contains(&(key.namespace.clone(), resource.clone())) && !state.seen.contains_key(&key)
+        };
+        if gone {
+            return Ok(());
+        }
+        self.delete(&key, resource).await?;
+        let mut state = self.state.borrow_mut();
+        state.seen.remove(&key);
+        state.applied.remove(&key);
+        Ok(())
     }
 
     /// Wants nothing of `scope` any more: everything that carries it is removed.
@@ -605,8 +716,9 @@ impl Applier {
             for (key, owned) in adopted {
                 state.applied.entry(key).or_insert(owned);
             }
-            // A namespace before what is in it.
-            drifting.sort_by_key(|wanted| wanted.resource != Resource::namespaces());
+            // A namespace before what is in it, and what runs last: its pods are made with all of theirs there.
+            let workloads = [Resource::deployments(), Resource::stateful_sets()];
+            drifting.sort_by_key(|wanted| (wanted.resource != Resource::namespaces(), workloads.contains(&wanted.resource)));
             (pruned, drifting)
         };
         let mut converged = Converged::default();
@@ -725,8 +837,9 @@ mod tests {
                     [
                         "PATCH /api/v1/namespaces/telo-app-shop",
                         "PATCH /apis/rbac.authorization.k8s.io/v1/namespaces/telo-app-shop/rolebindings/agent",
-                        "PATCH /apis/apps/v1/namespaces/telo-app-shop/deployments/app",
                         "PATCH /api/v1/namespaces/telo-app-shop/services/app",
+                        // What runs, once all it runs with is there.
+                        "PATCH /apis/apps/v1/namespaces/telo-app-shop/deployments/app",
                     ]
                 );
             })
@@ -857,4 +970,119 @@ mod tests {
             .await;
     }
 
+    /// A change of nobody's fields, by which a test tells how far a watch came.
+    fn mark(fake: &FakeCluster, mark: u64) {
+        fake.set_status(&Resource::deployments(), Some("telo-app-shop"), "app", json!({ "mark": mark }));
+    }
+
+    fn marked(applier: &Applier, mark: u64) -> bool {
+        let shown = applier.shown(&Resource::deployments(), Some("telo-app-shop"), "app");
+        shown.is_some_and(|shown| shown.status["mark"] == mark)
+    }
+
+    fn deployment_wanted(applier: &Applier) -> Wanted {
+        let state = applier.state.borrow();
+        let deployment = state.wanted["app-shop"].values().find(|wanted| wanted.resource == Resource::deployments());
+        deployment.unwrap().clone()
+    }
+
+    fn replicas(fake: &FakeCluster) -> Option<u64> {
+        fake.object(&Resource::deployments(), Some("telo-app-shop"), "app")?["spec"]["replicas"].as_u64()
+    }
+
+    #[tokio::test]
+    async fn what_a_watch_shows_late_of_before_an_apply_is_no_drift() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let fake = FakeCluster::start().await;
+                let applier = applier_of(&fake);
+                let _watching = applier.watch();
+                applier.want("app-shop", &kinds(), objects(2)).await.unwrap();
+                fake.clear_writes();
+                fake.hold_events(&Resource::deployments());
+                mark(&fake, 1);
+                applier.want("app-shop", &kinds(), objects(3)).await.unwrap();
+                mark(&fake, 2);
+                fake.show_events();
+                until("the last of it shown", || marked(&applier, 2)).await;
+                assert_eq!(patches(&fake).len(), 1);
+                // An apply that changes nothing has no event of its own to wait for.
+                applier.apply_one(&deployment_wanted(&applier)).await.unwrap();
+                mark(&fake, 3);
+                until("what comes after shown", || marked(&applier, 3)).await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn what_somebody_else_does_right_after_an_apply_is_put_back_however_it_is_learned() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let fake = FakeCluster::start().await;
+                let (deployments, namespace) = (Resource::deployments(), Some("telo-app-shop"));
+                let applier = applier_of(&fake);
+                let _watching = applier.watch();
+                applier.want("app-shop", &kinds(), objects(2)).await.unwrap();
+                let takes_over = || {
+                    fake.edit(&deployments, namespace, "app", |deployment| deployment["spec"]["replicas"] = json!(9))
+                };
+                // Shown after the apply itself, and what was there before it.
+                fake.hold_events(&deployments);
+                mark(&fake, 1);
+                applier.want("app-shop", &kinds(), objects(3)).await.unwrap();
+                takes_over();
+                fake.show_events();
+                until("the change put back", || replicas(&fake) == Some(3)).await;
+                // The same of a deletion.
+                fake.hold_events(&deployments);
+                mark(&fake, 2);
+                applier.want("app-shop", &kinds(), objects(4)).await.unwrap();
+                fake.remove(&deployments, namespace, "app");
+                fake.show_events();
+                until("the Deployment back", || replicas(&fake) == Some(4)).await;
+                // The watch lost before it showed any of it, only the next list has it.
+                fake.hold_events(&deployments);
+                applier.want("app-shop", &kinds(), objects(5)).await.unwrap();
+                takes_over();
+                fake.drop_watches(&deployments);
+                until("the change put back", || replicas(&fake) == Some(5)).await;
+                // Nor does the apply's own event come any more, and what follows the list is no older.
+                fake.hold_events(&deployments);
+                applier.want("app-shop", &kinds(), objects(7)).await.unwrap();
+                mark(&fake, 3);
+                fake.drop_watches(&deployments);
+                until("it is listed", || marked(&applier, 3)).await;
+                takes_over();
+                until("the change put back", || replicas(&fake) == Some(7)).await;
+                // Shown before the apply was answered.
+                let held = fake.hold_applies("app");
+                let applying = tokio::task::spawn_local({
+                    let applier = Rc::clone(&applier);
+                    async move { applier.want("app-shop", &kinds(), objects(6)).await }
+                });
+                held.answered().await;
+                takes_over();
+                mark(&fake, 4);
+                until("it is shown", || marked(&applier, 4)).await;
+                held.release();
+                applying.await.unwrap().unwrap();
+                until("the change put back", || replicas(&fake) == Some(6)).await;
+                // The same, of an apply that changed nothing.
+                mark(&fake, 5);
+                until("the watch goes on", || marked(&applier, 5)).await;
+                let held = fake.hold_applies("app");
+                let applying = tokio::task::spawn_local({
+                    let (applier, wanted) = (Rc::clone(&applier), deployment_wanted(&applier));
+                    async move { applier.apply_one(&wanted).await }
+                });
+                held.answered().await;
+                takes_over();
+                mark(&fake, 6);
+                until("it is shown", || marked(&applier, 6)).await;
+                held.release();
+                applying.await.unwrap().unwrap();
+                until("the change put back", || replicas(&fake) == Some(6)).await;
+            })
+            .await;
+    }
 }

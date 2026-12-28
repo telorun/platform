@@ -42,6 +42,7 @@ case "$1" in
       esac
     done
     case "$1" in
+      run) cp "$TELO_CONTROL_PLANE_TEST_ROOT/opt/telo-control-plane/.env" "$FAKE_DIR/env-at-restore" ;;
       exec)
         shift 3
         case "$*" in
@@ -374,12 +375,31 @@ fn what_the_operator_set_in_env_stays_through_an_install_and_reaches_the_control
         "TELO_CONTROL_PLANE_STUDIO_URL: ${TELO_CONTROL_PLANE_STUDIO_URL:-}",
         "TELO_CONTROL_PLANE_LOCAL_TARGET: ${TELO_CONTROL_PLANE_LOCAL_TARGET:-}",
         "TELO_CONTROL_PLANE_LOCAL_TARGET_BASE_DOMAIN: ${TELO_CONTROL_PLANE_LOCAL_TARGET_BASE_DOMAIN:-}",
+        "TELO_CONTROL_PLANE_SEED_OFFERINGS: ${TELO_CONTROL_PLANE_SEED_OFFERINGS:-}",
         "TELO_CONTROL_PLANE_SESSION_AGENT_FILE: ${TELO_CONTROL_PLANE_SESSION_AGENT_FILE:+/etc/telo-control-plane/session-agent}",
         "${TELO_CONTROL_PLANE_SESSION_AGENT_FILE:-/dev/null}:/etc/telo-control-plane/session-agent:ro",
         "path: /opt/telo-control-plane/session-agent.env",
     ] {
         assert!(compose.contains(name), "{name}");
     }
+}
+
+#[test]
+fn a_restore_forgets_the_offerings_the_install_was_to_seed() {
+    let machine = Machine::new();
+    assert_eq!(machine.install(&["apps.example.com"]).status, 0);
+    let file = machine.root().join("opt/telo-control-plane/.env");
+    let before = fs::read_to_string(&file).unwrap();
+    fs::write(&file, format!("{before}TELO_CONTROL_PLANE_SEED_OFFERINGS='postgres=oci://ghcr.io/x/y@1#sha256-z'\n"))
+        .unwrap();
+    let backup = machine.path("backup.sqlite");
+    fs::write(&backup, "a store").unwrap();
+    let input = backup.to_str().unwrap();
+    let ran = machine.run("control-plane/install/telo-control-plane", &["restore", "--input", input], &[]);
+    assert_eq!(ran.status, 0, "{}", ran.stderr);
+    assert_eq!(fs::read_to_string(&file).unwrap(), before);
+    // Gone before the store changes: one cut off there seeds nothing either.
+    assert_eq!(fs::read_to_string(machine.path("env-at-restore")).unwrap(), before);
 }
 
 #[test]

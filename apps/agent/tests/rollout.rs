@@ -3,6 +3,10 @@
 //! Not on macOS, which answers on `127.0.0.1` alone: these instances listen on `127.<pool>.x.y`.
 #![cfg(any(target_os = "linux", target_os = "windows"))]
 
+#[path = "rollout/offerings.rs"]
+mod offerings;
+#[path = "rollout/claim_relays.rs"]
+mod claim_relays;
 #[path = "rollout/scale_to_zero.rs"]
 mod scale_to_zero;
 
@@ -18,7 +22,8 @@ use telo_agent::config::Config;
 use telo_agent::control_plane::ControlPlane;
 use telo_agent::driver::{Context, Driver, EnvironmentView, Faults, Session};
 use telo_agent::holdings::Holdings;
-use telo_agent::ledger::Ledger;
+use telo_agent::ledger::{Kind, Ledger, LedgerError};
+use telo_agent::machine::claimants::{ByServiceAddress, Claimants};
 use telo_agent::machine::closures::MaterialError;
 use telo_agent::machine::copy_send::CopyLimits;
 use telo_agent::machine::edge::{
@@ -26,7 +31,7 @@ use telo_agent::machine::edge::{
 };
 use telo_agent::machine::file_ledger::FileLedger;
 use telo_agent::machine::instances::*;
-use telo_agent::machine::packet_filter::{Filtered, Opened, PacketFilter, Service};
+use telo_agent::machine::packet_filter::{Filtered, Filtering, Opened, PacketFilter, Service, Whose};
 use telo_agent::machine::subnets::Subnet;
 use telo_agent::machine::{Machine, MachineParts};
 use telo_agent::scale_to_zero::Timing;
@@ -101,6 +106,20 @@ struct World {
     users: RefCell<Vec<u32>>,
     /// What a preparation runs, a release's stand-in; none refuses it.
     prepares: RefCell<Option<Rc<dyn Fn(&PreparationSpec) -> PreparationEnd>>>,
+    /// The claim relays, and what the agent's side of them is made with, where claimants are led by one.
+    relays: RefCell<BTreeMap<String, claim_relays::Relay>>,
+    relayed: RefCell<Option<(PathBuf, Faults)>>,
+    /// How long a relay may be unreachable, where not for as long as in the program.
+    relay_patience: Cell<Option<Duration>>,
+    /// No relay can be made meanwhile.
+    relay_unmakeable: Cell<bool>,
+    /// No relay can be joined to a claimant's network.
+    relay_unjoinable: Cell<bool>,
+    /// Holds a collection where it asks what contracts there are, and counts who came there; and every contract
+    /// removed.
+    collection_held: tokio::sync::watch::Sender<bool>,
+    collections: Cell<usize>,
+    uncontracted: RefCell<Vec<String>>,
 }
 
 impl World {
@@ -142,6 +161,36 @@ impl World {
 
 struct Engine(Rc<World>);
 
+/// The machine's ledger, as the test sees what a collection does with contracts.
+struct Watched(FileLedger, Rc<World>);
+
+impl Ledger for Watched {
+    fn ids(&self, kind: Kind) -> Work<'_, Result<Vec<String>, LedgerError>> {
+        Box::pin(async move {
+            if kind == Kind::Contract {
+                self.1.collections.set(self.1.collections.get() + 1);
+                self.1.collection_held.subscribe().wait_for(|held| !held).await.unwrap();
+            }
+            self.0.ids(kind).await
+        })
+    }
+
+    fn read<'a>(&'a self, kind: Kind, id: &'a str) -> Work<'a, Result<Option<Vec<u8>>, LedgerError>> {
+        self.0.read(kind, id)
+    }
+
+    fn write<'a>(&'a self, kind: Kind, id: &'a str, document: Vec<u8>) -> Work<'a, Result<(), LedgerError>> {
+        self.0.write(kind, id, document)
+    }
+
+    fn remove<'a>(&'a self, kind: Kind, id: &'a str) -> Work<'a, Result<(), LedgerError>> {
+        if kind == Kind::Contract {
+            self.1.uncontracted.borrow_mut().push(id.to_owned());
+        }
+        self.0.remove(kind, id)
+    }
+}
+
 fn done<'a, T: 'a>(value: T) -> Done<'a, T> {
     Box::pin(std::future::ready(Ok(value)))
 }
@@ -180,7 +229,12 @@ impl Instances for Engine {
         let routed = self.0.applied.borrow().routes.iter().any(|route| route.environment_id == environment_id);
         assert!(!routed, "a network goes after its routes");
         assert!(!self.0.filtered.borrow().services.contains_key(environment_id), "and after its service");
-        self.0.networks.borrow_mut().remove(environment_id);
+        let gone = self.0.networks.borrow_mut().remove(environment_id);
+        let filtered = self.0.filtered.borrow();
+        let claims = filtered.services.values().any(|service| gone.is_some_and(|range| service.claimants.contains(&range)));
+        assert!(!claims, "and after nobody is let anywhere from it");
+        let relays = self.0.relays.borrow();
+        assert!(relays.values().all(|relay| !relay.is_in(environment_id)), "and after every relay left it");
         done(())
     }
 
@@ -209,6 +263,9 @@ impl Instances for Engine {
         for mount in spec.mounts.iter().filter(|mount| mount.writable) {
             assert!(mount.from.is_dir(), "{} is there", mount.from.display());
         }
+        let passwd = spec.mounts.iter().find(|mount| mount.at == "/etc/passwd").unwrap();
+        let named = format!("telo:x:{0}:{0}:", spec.user);
+        assert!(std::fs::read_to_string(&passwd.from).unwrap().contains(&named), "{} is named telo", spec.user);
         self.0.users.borrow_mut().push(spec.user);
         instances.entry(spec.id.clone()).or_insert(made);
         done(())
@@ -358,6 +415,13 @@ impl Instances for Engine {
         None
     }
 
+    fn claimants(&self, filtering: &Rc<Filtering>) -> Option<Rc<dyn Claimants>> {
+        match &*self.0.relayed.borrow() {
+            Some((state, faults)) => Some(claim_relays::claimants(&self.0, state, faults)),
+            None => Some(Rc::new(ByServiceAddress(Rc::clone(filtering)))),
+        }
+    }
+
     fn scales_to_zero(&self) -> bool {
         true
     }
@@ -430,7 +494,14 @@ impl FakeFilter {
             Some(service) => {
                 let leads = |to: &Vec<SocketAddrV4>| to.iter().map(ToString::to_string).collect::<Vec<_>>().join("+");
                 let ports = service.ports.iter().map(|(port, to)| format!("{port} {}", leads(to)));
-                ports.collect::<Vec<_>>().join(",").trim().to_owned()
+                let leads = ports.collect::<Vec<_>>().join(",").trim().to_owned();
+                match service.claimants.is_empty() {
+                    true => leads,
+                    false => {
+                        let ranges: Vec<_> = service.claimants.iter().map(ToString::to_string).collect();
+                        format!("{leads} for {}", ranges.join("+"))
+                    }
+                }
             }
         };
         for id in before.services.keys().chain(filtered.services.keys()).collect::<BTreeSet<_>>() {
@@ -438,10 +509,13 @@ impl FakeFilter {
             if before != after {
                 self.0.say(format!("lead {}", of(after)));
                 // A chain that is written begins to count anew.
-                let written = after.iter().flat_map(|of| of.ports.iter().map(move |(port, to)| (of.address, port, to)));
-                for (address, port, to) in written {
-                    if before.and_then(|before| before.ports.get(port)) != Some(to) {
-                        self.0.opened.borrow_mut().insert((address, *port), 0);
+                let to = |of: &Service, (port, whose): (u16, Whose)| match whose {
+                    Whose::TheMachines => of.ports.get(&port).cloned(),
+                    Whose::Claimants => of.claimed.get(&port).map(|claimed| claimed.to.clone()),
+                };
+                for (of, counter) in after.iter().flat_map(|of| of.counters().map(move |counter| (of, counter))) {
+                    if before.and_then(|before| to(before, counter)) != to(of, counter) {
+                        self.0.opened.borrow_mut().insert((of.address, counter.0, counter.1), 0);
                     }
                 }
             }
@@ -484,7 +558,7 @@ impl PacketFilter for FakeFilter {
 
     fn opened<'a>(&'a self, services: &'a [Service]) -> Work<'a, Result<Opened, String>> {
         let opened = self.0.opened.borrow();
-        let of = services.iter().flat_map(|of| of.ports.keys().map(|port| (of.address, *port)));
+        let of = services.iter().flat_map(|of| of.counters().map(|(port, whose)| (of.address, port, whose)));
         let counted = of.filter_map(|at| Some((at, *opened.get(&at)?))).collect();
         Box::pin(std::future::ready(Ok(counted)))
     }
@@ -544,6 +618,7 @@ fn deployment(id: &str, alone: bool) -> Deployment {
         main_port: Some("http".into()),
         environment: Vec::new(),
         inputs: None,
+        need_claim_ids: None,
         host_values: HostValues { public_url_template: None, public_url_secondary_template: None },
         mounts: match alone {
             true => vec![VolumeMount {
@@ -563,6 +638,8 @@ fn deployment(id: &str, alone: bool) -> Deployment {
 struct Wanted {
     generation: u64,
     deployment: Option<Deployment>,
+    /// Versions whose closures are kept beside it.
+    retained: Vec<RetainedVersion>,
     replicas: u32,
     suspended: bool,
     scale_to_zero: bool,
@@ -586,9 +663,11 @@ impl Wanted {
                 label: "shop-production-a1b2c3".into(),
             },
             deployment: self.deployment.clone(),
-            retained: Vec::new(),
+            retained: self.retained.clone(),
             replicas: self.replicas,
             suspended: self.suspended,
+            need_offering_id: None,
+            project_id: None,
             scale_to_zero: self.scale_to_zero.then_some(true),
             routes: self.routed.then(|| "http".to_owned()).into_iter()
                 .chain(self.more_routes.clone())
@@ -652,6 +731,7 @@ fn desired(deployments: Vec<DesiredEnvironment>) -> Desired {
         session_base_domain: None,
         sessions: None,
         shares: None,
+        need_claims: None,
         edge_intermediate: None,
         edge_host: None,
         control_plane_hosts: None,
@@ -689,6 +769,7 @@ impl Bench {
         let wanted = Wanted {
             generation: 0,
             deployment: None,
+            retained: Vec::new(),
             replicas: 1,
             suspended: false,
             scale_to_zero: false,
@@ -712,7 +793,8 @@ impl Bench {
 
     async fn start(&self, faults: Faults) -> Running {
         let config = Config::load(Some(&format!("network: {{ pool: {} }}\n{}", self.pool, self.limits))).unwrap();
-        let ledger: Rc<dyn Ledger> = Rc::new(FileLedger::new(self.state.path()));
+        let files = FileLedger::new(self.state.path());
+        let ledger: Rc<dyn Ledger> = Rc::new(Watched(files, Rc::clone(&self.world)));
         let holdings = Rc::new(Holdings::load(ledger).await.unwrap());
         let http = HttpClient::tcp(None, EgressPolicy::open());
         let session = Session {
@@ -720,6 +802,9 @@ impl Bench {
             keys: SealingKeyPair::generate().unwrap(),
             target_id: "tgt_aaaaaaaaaaaaaaaaaaaaaa".into(),
         };
+        if let Some(relayed) = &mut *self.world.relayed.borrow_mut() {
+            *relayed = (self.state.path().to_owned(), faults.clone());
+        }
         let machine = Machine::new(MachineParts {
             instances: Rc::new(Engine(Rc::clone(&self.world))),
             edge: Rc::new(FakeEdge(Rc::clone(&self.world))),

@@ -1,7 +1,9 @@
 //! What a target is wanted to run. No Node twin.
 
+use std::collections::BTreeMap;
+
 use crate::bounds::{
-    CERTIFICATES_BYTES, CIPHERTEXT_CHARACTERS, CONTROL_PLANE_HOSTS, DESIRED_ITEMS, GRANTS, HOLD_SECONDS, MOUNTS, PORTS, REPLICAS, RETAINED,
+    CERTIFICATES_BYTES, CIPHERTEXT_CHARACTERS, CONTROL_PLANE_HOSTS, DESIRED_ITEMS, GRANTS, HOLD_SECONDS, MOUNTS, NEED_CLAIM_IDS, PORTS, REPLICAS, RETAINED,
     ROUTES, ROUTING_ADDRESSES, SETTINGS_BYTES, TAILED_INSTANCES, VALUE_CHARACTERS, VARIABLES,
 };
 use crate::common::{
@@ -12,10 +14,11 @@ use crate::common::{
 };
 use crate::edge_intermediate::EdgeIntermediate;
 use crate::enroll::SealingKey;
+use crate::need_claims::{need_claim_id, DesiredNeedClaim};
 use crate::sessions::DesiredSession;
 use crate::shares::DesiredShare;
 use crate::shape::{
-    counted, integer, json, list, nullable, objects, of, optional, text, text_of, unions, word, words, Boolean, Text,
+    counted, integer, json, list, map, nullable, objects, of, optional, text, text_of, unions, word, words, Boolean, Text,
     MAX_SAFE_INTEGER,
 };
 
@@ -69,6 +72,8 @@ words! {
         Session = "session",
         /// Feature `shares`.
         Share = "share",
+        /// Feature `needClaims`.
+        NeedClaim = "needClaim",
     }
 }
 
@@ -186,6 +191,12 @@ objects! {
         environment: Vec<EnvironmentVariable> = "environment", list(VARIABLES, of());
         /// Null exactly when no variable comes from them.
         inputs: Option<SealedInputs> = "inputs", nullable(of());
+        /// The claim each need had its values from, by the need's path: which the agent waits for before it starts an
+        /// instance (the offerings on its target they are of admit it), and carries back in `held`. Left out where there
+        /// is none, and for an agent without the feature `needClaims`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        need_claim_ids: Option<BTreeMap<String, String>> = "needClaimIds",
+            optional(map(NEED_CLAIM_IDS, need_path(), need_claim_id()));
         host_values: HostValues = "hostValues", of();
         mounts: Vec<VolumeMount> = "mounts", list(MOUNTS, of());
         resources: Resources = "resources", of();
@@ -225,6 +236,14 @@ objects! {
         environment_id: String = "environmentId", id();
         generation: u64 = "generation", item_generation();
         names: EnvironmentNames = "names", of();
+        /// The project it is of, which a setting listing projects is judged by; sent only to an agent whose features
+        /// hold `needClaims`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        project_id: Option<String> = "projectId", optional(id());
+        /// The need offering registered on it: its provisioner is asked what it supplies, and makes the claims whose
+        /// `offeringEnvironmentId` it is. Left out where it holds none, and as `projectId` is.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        need_offering_id: Option<String> = "needOfferingId", optional(id());
         /// What serves, or is to; null before the first one is prepared.
         deployment: Option<Deployment> = "deployment", nullable(of());
         retained: Vec<RetainedVersion> = "retained", list(RETAINED, of());
@@ -445,6 +464,10 @@ objects! {
         /// Shares, sent only to an agent whose features hold `shares`.
         #[serde(skip_serializing_if = "Option::is_none")]
         shares: Option<Vec<DesiredShare>> = "shares", optional(counted(DESIRED_ITEMS, of()));
+        /// Need claims of the offerings whose environments the target runs, applied after environments; sent only to
+        /// an agent whose features hold `needClaims`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        need_claims: Option<Vec<DesiredNeedClaim>> = "needClaims", optional(counted(DESIRED_ITEMS, of()));
         /// The intermediate of the authority tokens name that the agent's edge issues from for the target's base
         /// domains. Left out where there is none, or the agent did not ask for one (feature `edgeIntermediate`).
         #[serde(skip_serializing_if = "Option::is_none")]

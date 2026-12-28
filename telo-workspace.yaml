@@ -10,6 +10,9 @@ release:
     # Its image too is built from the repository root, for the staged primer.
     - { path: apps/authoring-agent, ecosystem: { telo: ., docker: { ".": { context: . } } } }
     - { path: packages/agent-protocol, ecosystem: cargo }
+    # A provisioner publishes as `<registry>/<directory name>`, under a path of its own:
+    # `ghcr.io/telorun/postgres` is the postgres module's.
+    - { path: provisioners/cnpg, ecosystem: { telo: { ".": { registry: oci://ghcr.io/telorun/provisioners } } } }
     # Images are built from the repository root: each Dockerfile's
     # `Dockerfile.dockerignore` admits only what that image builds from.
     - path: apps/studio

@@ -301,6 +301,39 @@ fn program() -> Vec<(String, u32, Vec<u8>)> {
 /// it contains is `/proc/self/exe`; the image's C library must be at least this machine's.
 pub const RELAY_SCRIPT: &str = "#!/bin/sh\nLD_LIBRARY_PATH=/opt/relay exec /opt/relay/telo-agent \"$@\"\n";
 
+/// An image as the agent's own is, whose entrypoint is this machine's own program; gone with its drop.
+pub struct AgentImage(pub String);
+
+impl AgentImage {
+    pub fn build() -> Self {
+        let context = tempfile::tempdir().unwrap();
+        for (name, _, content) in program() {
+            let path = context.path().join(name.rsplit('/').next().unwrap());
+            std::fs::write(&path, content).unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let file = "FROM busybox:1.37.0\nCOPY . /opt/relay\nENV LD_LIBRARY_PATH=/opt/relay\n\
+                    ENTRYPOINT [\"/opt/relay/telo-agent\"]\nCMD [\"run\"]\n";
+        std::fs::write(context.path().join("Dockerfile"), file).unwrap();
+        let name = format!("telo-agent-test:{}", telo_agent::random::random_hex::<6>().unwrap());
+        let built = Self(name);
+        let config = tempfile::tempdir().unwrap();
+        // Its client keeps a file of its own, which a test in a container has no home for.
+        let mut build = Command::new("docker");
+        build.env("DOCKER_CONFIG", config.path()).env("DOCKER_BUILDKIT", "0");
+        let output = build.args(["build", "-q", "-t", &built.0]).arg(context.path()).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        built
+    }
+}
+
+impl Drop for AgentImage {
+    fn drop(&mut self) {
+        docker_lines(&["rmi", "-f", &self.0]);
+    }
+}
+
 /// A directory as a layer, at `/opt/telo`.
 fn directory_layer(directory: &Path) -> Vec<u8> {
     let tar = Command::new("tar")
@@ -830,6 +863,8 @@ pub struct Machine {
     /// How long it goes unused before it sleeps, where that is not the agent's own.
     pub scale_to_zero: Option<Timing>,
     pub config: RefCell<String>,
+    /// What its claim relays are made of.
+    pub agent_image: Option<String>,
 }
 
 impl Machine {
@@ -846,6 +881,7 @@ impl Machine {
             memory_mib: None,
             scale_to_zero: None,
             config: RefCell::default(),
+            agent_image: None,
         }
     }
 
@@ -872,6 +908,7 @@ impl Machine {
             relay: Some(self.relay()),
             supervisor: None,
             session_image: None,
+            agent_image: self.agent_image.clone(),
             update_within: None,
             state: None,
             etc: None,

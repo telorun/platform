@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use bytes::Bytes;
 use serde_json::Value;
 use telo_agent_protocol::bounds::OBSERVED_BYTES;
 use telo_agent_protocol::{
@@ -27,8 +28,11 @@ use crate::model::copy_moves;
 use crate::model::domains::roll_out_addresses;
 use crate::model::sessions::{self, sessions_of_target};
 use crate::model::deployments::{self, set_status};
-use crate::model::desired_items::{counter_of, drop_item, forget_markers, item_of, revision_of, ItemKind, ItemRow};
+use crate::model::desired_items::{
+    counter_of, drop_item, forget_markers, item_of, list_again, revision_of, ItemKind, ItemRow,
+};
 use crate::model::forwards::{self, Gate};
+use crate::model::{need_claims, need_offerings};
 use crate::model::placements::{any_target_by_id, Facts};
 use crate::model::environments::{environments_where, SUSPENDED_FINISHED};
 use crate::model::publication::{is_applied, publish_environment, publish_target, RecordedMount};
@@ -44,13 +48,68 @@ use crate::{in_write, values};
 
 pub async fn observe(host: &Arc<Host>, incoming: Incoming, agent: AgentRow) -> Result<Outgoing, Failure> {
     let (bytes, _permit) = body_of(host, incoming, OBSERVED_BYTES).await?;
-    let observed = read_observed(&bytes).map_err(unread)?;
-    drop(bytes);
+    let observed = read_observed(&without_nul(bytes)?).map_err(unread)?;
     if let Err(error) = settings_schema(&observed.facts) {
         return Err(Refusal::unprocessable(&error.pointer, &error.message).into());
     }
     let answer = in_write!(&host.store, tx => take(&tx, host, &agent, &observed).await)?;
     Outgoing::json(200, &answer)
+}
+
+/// A report with no NUL in any text of it, which PostgreSQL stores none of: left in, the whole report would be rolled
+/// back, and every one after it that says the same. An offering's answer whose type, version or features hold one is
+/// read as none rather than in part.
+fn without_nul(body: Bytes) -> Result<Bytes, Failure> {
+    // JSON writes a NUL in this one way.
+    if !body.windows(6).any(|at| at == b"\\u0000") {
+        return Ok(body);
+    }
+    // One that is no JSON is refused by its reader.
+    let Ok(mut report) = serde_json::from_slice::<Value>(&body) else { return Ok(body) };
+    for offering in report.get_mut("needOfferings").and_then(Value::as_array_mut).into_iter().flatten() {
+        let Some(offering) = offering.as_object_mut() else { continue };
+        let answer = ["type", "version", "features"];
+        if answer.iter().any(|member| offering.get(*member).is_some_and(holds_nul)) {
+            for member in answer.into_iter().chain(["external"]) {
+                offering.insert(member.to_owned(), Value::Null);
+            }
+            let why = "its provisioner's answer holds a NUL character";
+            offering.insert("message".to_owned(), Value::from(why));
+        }
+    }
+    strip_nul(&mut report);
+    Ok(serde_json::to_vec(&report)?.into())
+}
+
+fn holds_nul(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text.contains('\0'),
+        Value::Array(items) => items.iter().any(holds_nul),
+        Value::Object(members) => members.iter().any(|(name, of)| name.contains('\0') || holds_nul(of)),
+        _ => false,
+    }
+}
+
+/// Stored JSON as a report that says the same is read, so the two compare.
+pub(super) fn without_nul_in(json: &str) -> Result<Value, serde_json::Error> {
+    let mut value = serde_json::from_str(json)?;
+    strip_nul(&mut value);
+    Ok(value)
+}
+
+fn strip_nul(value: &mut Value) {
+    match value {
+        Value::String(text) => text.retain(|character| character != '\0'),
+        Value::Array(items) => items.iter_mut().for_each(strip_nul),
+        Value::Object(members) => {
+            let named = std::mem::take(members).into_iter().map(|(name, mut of)| {
+                strip_nul(&mut of);
+                (name.replace('\0', ""), of)
+            });
+            *members = named.collect();
+        }
+        _ => {}
+    }
 }
 
 async fn take(tx: &Tx<'_>, host: &Host, agent: &AgentRow, observed: &Observed) -> Result<ObservedResponse, Failure> {
@@ -84,8 +143,17 @@ async fn take(tx: &Tx<'_>, host: &Host, agent: &AgentRow, observed: &Observed) -
     }
     take_facts(tx, host, &target, &observed.facts).await?;
     let (features, facts) = (&observed.agent.features, serde_json::to_value(&observed.facts)?);
-    let listed_before = scale_to_zero::lists_feature(&serde_json::from_str::<Vec<String>>(&agent.features_json)?);
+    let features_before: Vec<String> = serde_json::from_str(&agent.features_json)?;
+    let listed_before = scale_to_zero::lists_feature(&features_before);
     scale_to_zero::take_agent(tx, &host.keys, &target, listed_before, features, &facts).await?;
+    let (claimed_before, claims) =
+        (need_offerings::makes_claims(&features_before), need_offerings::makes_claims(features));
+    if claimed_before != claims {
+        publish_target(tx, &host.keys, &target.id).await?;
+        if claims {
+            list_again(tx, &target.id, ItemKind::NeedClaim).await?;
+        }
+    }
     // Its environments are judged by the limit this report says.
     let target = any_target_by_id(tx, &target.id).await?.ok_or_else(unauthorized)?;
     crate::edge_intermediates::take_request(tx, host, &target, observed).await?;
@@ -98,8 +166,20 @@ async fn take(tx: &Tx<'_>, host: &Host, agent: &AgentRow, observed: &Observed) -
         Some(revision) => counter_of(tx, revision).await?.is_some(),
         None => false,
     };
+    // A report that is the first to list claims may hold deployments read before its agent was answered the word,
+    // which do not say the values a claim gave: taken, those would be values set by hand. What is held is asked again.
+    let mut held_unnamed = false;
     for environment in &observed.environments {
-        take_environment(tx, host, &target, environment, carried, read_now).await?;
+        if claims && !claimed_before && environment.held.is_some() {
+            carry(tx, &target, ItemKind::Environment, &environment.environment_id, carried, None).await?;
+            held_unnamed = true;
+        } else {
+            take_environment(tx, host, &target, environment, carried, read_now).await?;
+        }
+    }
+    if held_unnamed {
+        let sql = "UPDATE targets SET resend_wanted = 1, resend_run = NULL, resend_sequence = NULL WHERE id = ?";
+        tx.run(sql, values![&target.id]).await?;
     }
     for reported in &observed.preparations {
         take_preparation(tx, host, &target, reported, carried).await?;
@@ -111,18 +191,28 @@ async fn take(tx: &Tx<'_>, host: &Host, agent: &AgentRow, observed: &Observed) -
     if let Some(sessions) = &observed.sessions {
         crate::model::sessions::take_reports(tx, host, &target.id, sessions).await?;
     }
+    // After the environments: a claim an adopted one names is its own.
+    for offering in observed.need_offerings.iter().flatten() {
+        need_offerings::take_report(tx, &target, offering).await?;
+    }
+    for claim in observed.need_claims.iter().flatten() {
+        carry(tx, &target, ItemKind::NeedClaim, &claim.need_claim_id, carried, None).await?;
+        need_claims::take_report(tx, host, &target, claim, carried).await?;
+    }
     if let Some(shares) = &observed.shares {
         crate::model::shares::take_reports(tx, &target.id, shares).await?;
     }
     forget_acknowledged(tx, &target, observed).await?;
-    let resend_all = complete(tx, &target, observed).await?;
+    let target = any_target_by_id(tx, &target.id).await?.ok_or_else(unauthorized)?;
+    let resend_all = complete(tx, &target, observed, read_now).await?;
     let now = any_target_by_id(tx, &target.id).await?.ok_or_else(unauthorized)?;
     let revision = revision_of(tx, now.desired_revision).await?;
     Ok(ObservedResponse { revision, features: features_for(observed), resend_all })
 }
 
 /// What this control plane reads in a report beyond the generation: `desktopHost`, and `sessions`,
-/// `edgeIntermediate`, `publicListener`, `diagnosticLocations` and `scaleToZero` of an agent that speaks them.
+/// `edgeIntermediate`, `publicListener`, `diagnosticLocations`, `scaleToZero` and `needClaims` of an agent that speaks
+/// them.
 fn features_for(observed: &Observed) -> Vec<String> {
     let spoken = super::desired::Spoken::in_features(&observed.agent.features);
     super::desired::features_answered(spoken).into_iter().map(str::to_owned).collect()
@@ -156,8 +246,10 @@ async fn carry(
     Ok(())
 }
 
-/// Takes a full pass the report says is done, and answers whether the agent is to make another.
-async fn complete(tx: &Tx<'_>, target: &TargetRow, observed: &Observed) -> Result<bool, Failure> {
+/// Takes a full pass the report says is done, and answers whether the agent is to make another. A pass asked for
+/// is asked, and counted, only from a report judged against the state served now (`read_now`): one made before a
+/// restored state was read settles nothing, and what stays the same afterwards is never said again by itself.
+async fn complete(tx: &Tx<'_>, target: &TargetRow, observed: &Observed, read_now: bool) -> Result<bool, Failure> {
     let sequence = i64::try_from(observed.sequence).unwrap_or(i64::MAX);
     let since = observed.complete_since.map(|since| i64::try_from(since).unwrap_or(i64::MAX));
     let newer = match (since, &target.complete_run, target.complete_since) {
@@ -169,7 +261,7 @@ async fn complete(tx: &Tx<'_>, target: &TargetRow, observed: &Observed) -> Resul
         let sql = "UPDATE targets SET complete_run = ?, complete_since = ? WHERE id = ?";
         tx.run(sql, values![&observed.run, since, &target.id]).await?;
     }
-    if !target.resend_wanted {
+    if !target.resend_wanted || !read_now {
         return Ok(false);
     }
     let proves = match (since, &target.resend_run, target.resend_sequence) {

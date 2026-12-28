@@ -9,7 +9,7 @@ name: Publish
 # What a release does, in order, from the merge commit:
 #
 #   units     the units the commit moved (`scripts/release-units.mjs`), each tagged `<unit>@<version>`.
-#   images    studio-web, the authoring agent's image and its module (`publish-images.yml`).
+#   images    studio-web, the authoring agent's image and the moved modules (`publish-images.yml`).
 #   control-plane   its images, files, signature, bundles and GitHub release (`control-plane-release.yml`).
 #   studio-server   its executables and GitHub release (`studio-server-release.yml`).
 #   studio    the desktop installers and the web build on its GitHub release (`studio-release.yml`); it
@@ -195,7 +195,7 @@ jobs:
           echo "### Credentials not held" >> "$GITHUB_STEP_SUMMARY"
           if [ -n "$BOT" ]; then held bot true; else held bot false; missing "the unit tags and every release" "TELO_BOT_TOKEN is not held"; fi
           if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then held dockerhub true; else held dockerhub false; missing "the control plane's and the authoring agent's images" "DOCKERHUB_USERNAME and DOCKERHUB_TOKEN are not both held"; fi
-          if [ "$GHCR" = true ]; then held ghcr true; else held ghcr false; missing "the studio-web image, the module, the charts and the release artifact" "the repository variable PUBLISH_TO_GHCR is not true: the GHCR packages do not admit this repository yet"; fi
+          if [ "$GHCR" = true ]; then held ghcr true; else held ghcr false; missing "the studio-web image, the modules, the charts and the release artifact" "the repository variable PUBLISH_TO_GHCR is not true: the GHCR packages do not admit this repository yet"; fi
           if [ -n "$SIGNING" ]; then held signing true; else held signing false; missing "the control plane's release" "TELO_RELEASE_SIGNING_KEY is not held by the release-signing environment"; fi
           if [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ZONE_ID" ]; then held redirect true; else held redirect false; missing "the telo.sh redirects" "CLOUDFLARE_API_TOKEN and CLOUDFLARE_ZONE_ID are not both held"; fi
           if [ -n "$PAGES" ]; then held pages true; else held pages false; missing "Studio's pages" "STUDIO_PAGES_TOKEN is not held"; fi
@@ -265,7 +265,7 @@ jobs:
         run: node scripts/release-tag.mjs
 
   images:
-    name: Images and module
+    name: Images and modules
     needs: [gate, credentials, units]
     if: needs.units.result == 'success' && (needs.credentials.outputs.ghcr == 'true' || needs.credentials.outputs.dockerhub == 'true')
     permissions:

@@ -1,0 +1,29 @@
+kind: Telo.Application
+metadata: { name: Claimant, version: 1.0.0 }
+imports:
+  Http: oci://ghcr.io/telorun/http-server@0.52.0#sha256-uIm9HE3f_jnxy52PupReuz3kc-TJwgQh8fJQTEIB3ew
+  Postgres: oci://ghcr.io/telorun/postgres@0.17.1#sha256-4ciwNgEm0sHD6wSbSR1F55UkSgrO8Vtr0YV7hJL9S8U
+ports: { http: { env: PORT, protocol: http, default: 8080 } }
+needs: { db: { kind: Postgres.DatabaseAccess } }
+targets:
+  - !ref address
+  - !ref server
+---
+kind: Telo.Value
+metadata: { name: address }
+value: !cel "resources.db.url"
+---
+kind: Http.Api
+metadata: { name: api }
+routes:
+  - request: { path: /, method: GET }
+    handler: { kind: Telo.Value, value: { answer: claimant } }
+    returns:
+      - status: 200
+        content: { application/json: { body: !cel "result" } }
+---
+kind: Http.Server
+metadata: { name: server }
+listen: { address: "::", port: !cel "ports.http" }
+mounts:
+  - { path: /, mount: !ref api }

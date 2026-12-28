@@ -16,6 +16,7 @@ The hosted side of [Telo](https://github.com/telorun/telo): the programs that de
 | [Studio server](apps/studio-server/README.md) | The whole stack on one computer, in one executable, with no Docker. It's what runs Studio's **This computer** target. |
 | [Authoring agent](apps/authoring-agent/README.md) | The AI agent behind Studio's chat panel. It edits a directory of manifests for you. |
 | [Router](apps/router/README.md) | Sends each request on an application's public address to the right upstream. |
+| [cnpg-provisioner](provisioners/cnpg/README.md) | An application you deploy to give other applications their own PostgreSQL databases on CloudNativePG. |
 
 Two libraries sit under them: the [agent protocol](packages/agent-protocol/README.md), the contract between control plane and agents, and [process containment](packages/process-containment/README.md).
 
@@ -24,6 +25,7 @@ Two libraries sit under them: the [agent protocol](packages/agent-protocol/READM
 - **Edit manifests:** open [studio.telo.run](https://studio.telo.run), or install the desktop build. See [Telo Studio](docs/studio.md).
 - **Deploy to your own machine:** one command on a Linux machine with Docker installs a control plane and its agent. See [Deploying to machines you host](docs/self-hosting.md).
 - **Other targets:** [Kubernetes](docs/kubernetes.md), [machines without Docker](docs/machines.md).
+- **Supply what apps need:** [need offerings](docs/need-offerings.md) give each app its own database or queue, with nothing typed by hand.
 - **Configuration:** [environment variables](docs/environment-variables.md).
 
 ## How the parts fit

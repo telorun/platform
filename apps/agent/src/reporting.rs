@@ -1,5 +1,5 @@
 //! What the agent says of what it sees: the items that changed since the last report the control plane
-//! answered, at most `OBSERVED_ITEMS` at a time, one report at a time; a full pass at each start and whenever an
+//! answered, at most `OBSERVED_ITEMS` and `OBSERVED_BYTES` at a time, one report at a time; a full pass at each start and whenever an
 //! answer asks for one; and with nothing changed, a report of nothing every 30 seconds. Of each item it keeps
 //! a fingerprint of what it said, never a copy. No Node twin.
 
@@ -11,12 +11,12 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use serde::Serialize;
-use telo_agent_protocol::bounds::OBSERVED_ITEMS;
+use telo_agent_protocol::bounds::{OBSERVED_BYTES, OBSERVED_ITEMS};
 use telo_agent_protocol::{
     seal_held_inputs, AgentSoftware, ApplicationContract, CheckRequest, Deployment, Diagnostic, Desired, DesiredEnvironment,
-    DesiredKind, EnvironmentState, HeldDeployment, HeldEnvironment, HeldFor, Inputs, Observed, ObservedCheck,
-    ObservedEnvironment, ObservedForward, ObservedResponse, ObservedSession, ObservedVolume, PresentEnvironment,
-    MachineLimits, Relation, SealedFor, SealingKey, SessionState, VolumeState, CONTROL_PLANE_HOSTS_FEATURE, DIAGNOSTIC_LOCATIONS_FEATURE, EDGE_INTERMEDIATE_FEATURE, GENERATION, PUBLIC_LISTENER_FEATURE, SESSIONS_FEATURE,
+    DesiredKind, DesiredNeedClaim, EnvironmentState, HeldDeployment, HeldEnvironment, HeldFor, HeldNeedClaim, Inputs,
+    NeedClaimState, Observed, ObservedCheck, ObservedEnvironment, ObservedForward, ObservedNeedClaim, ObservedResponse, ObservedSession, ObservedVolume, PresentEnvironment,
+    MachineLimits, Relation, SealedFor, SealingKey, SessionState, VolumeState, CONTROL_PLANE_HOSTS_FEATURE, DIAGNOSTIC_LOCATIONS_FEATURE, EDGE_INTERMEDIATE_FEATURE, GENERATION, NEED_CLAIMS_FEATURE, PUBLIC_LISTENER_FEATURE, SESSIONS_FEATURE,
     SCALE_TO_ZERO_FEATURE, SHARES_FEATURE, SOURCES_FEATURE,
 };
 use telo_agent_protocol::bounds::SESSION_EVENTS;
@@ -30,11 +30,13 @@ use crate::driver::{Context, Driver, EnvironmentView, Session, VolumeView};
 use crate::holdings::Head;
 use crate::instants::this_instant;
 use crate::ledger::{contract_id, read_document, Kind, LedgerError};
+use crate::need_claims::NeedClaims;
 use crate::preparations::Preparations;
 use crate::update::Updates;
 use crate::version;
 
-/// This program, and what it can do with `driver`: one that scales no environment to zero says nothing of it.
+/// This program, and what it can do with `driver`: one that scales no environment to zero, or lets no claimant reach
+/// an offering, says nothing of it.
 pub fn software(driver: &dyn Driver) -> AgentSoftware {
     let mut features = [
         SESSIONS_FEATURE,
@@ -48,6 +50,7 @@ pub fn software(driver: &dyn Driver) -> AgentSoftware {
         .map(str::to_owned)
         .to_vec();
     features.extend(driver.scales_to_zero().then(|| SCALE_TO_ZERO_FEATURE.to_owned()));
+    features.extend(driver.offerings().is_some().then(|| NEED_CLAIMS_FEATURE.to_owned()));
     AgentSoftware { version: version().to_owned(), generation: GENERATION, features }
 }
 
@@ -59,6 +62,7 @@ fn without_gated_facts(facts: telo_agent_protocol::Facts) -> telo_agent_protocol
         sessions: None,
         edge_intermediate_csr: None,
         public_listener: None,
+        supplied_needs: None,
         limits: without_scale_to_zero(facts.limits),
         ..facts
     }
@@ -86,7 +90,40 @@ impl Introduction {
 }
 
 /// What a report says of an item, by its kind and id.
-type ItemKey = (DesiredKind, String);
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum ItemKey {
+    Item(DesiredKind, String),
+    /// What an environment's provisioner supplies, by the environment's id: no item of the desired state's own.
+    NeedOffering(String),
+}
+
+/// What a report holds already, against what one may.
+struct Room {
+    items: usize,
+    bytes: usize,
+    /// Something did not fit: the rest waits for the next report.
+    full: bool,
+}
+
+impl Room {
+    /// Beside an item: its comma, and its list's name and brackets where it is the first.
+    const AROUND: usize = 32;
+
+    /// What an empty report leaves.
+    fn of(report: &Observed) -> Self {
+        Self { items: 0, bytes: json_length(report), full: false }
+    }
+
+    /// Takes an item where it fits. One that fits no report is carried alone.
+    fn takes(&mut self, bytes: usize) -> bool {
+        let bytes = self.bytes.saturating_add(bytes).saturating_add(Self::AROUND);
+        self.full |= self.items > 0 && (self.items == OBSERVED_ITEMS || bytes > OBSERVED_BYTES);
+        if !self.full {
+            (self.items, self.bytes) = (self.items + 1, bytes);
+        }
+        !self.full
+    }
+}
 
 /// A report to send, and what each item it carries said.
 pub struct Next {
@@ -101,6 +138,8 @@ pub struct Reporting {
     context: Context,
     preparations: Rc<Preparations>,
     updates: Rc<Updates>,
+    /// The claims and offerings, where the driver has any.
+    need_claims: Option<Rc<NeedClaims>>,
     /// Where the cursor of the last complete answer is kept.
     state: AgentState,
     /// One start of the agent.
@@ -120,13 +159,14 @@ pub struct Reporting {
     pass_since: Cell<Option<u64>>,
     complete_since: Cell<Option<u64>>,
     /// Whether the control plane's features, as its last answer of either kind says, hold `sessions`, `shares`,
-    /// `edgeIntermediate`, `publicListener`, `diagnosticLocations` and `scaleToZero`.
+    /// `edgeIntermediate`, `publicListener`, `diagnosticLocations`, `scaleToZero` and `needClaims`.
     sessions_spoken: Cell<bool>,
     shares_spoken: Cell<bool>,
     intermediate_spoken: Cell<bool>,
     listener_spoken: Cell<bool>,
     locations_spoken: Cell<bool>,
     scale_to_zero_spoken: Cell<bool>,
+    need_claims_spoken: Cell<bool>,
     /// Whether an answer said the features at all, and who waits for that.
     heard: Cell<bool>,
     hears: Notify,
@@ -142,6 +182,7 @@ impl Reporting {
         context: Context,
         preparations: Rc<Preparations>,
         updates: Rc<Updates>,
+        need_claims: Option<Rc<NeedClaims>>,
         state: &AgentState,
         run: String,
     ) -> Self {
@@ -152,6 +193,7 @@ impl Reporting {
             context,
             preparations,
             updates,
+            need_claims,
             state: state.clone(),
             run,
             sequence: Cell::new(0),
@@ -169,6 +211,7 @@ impl Reporting {
             listener_spoken: Cell::new(false),
             locations_spoken: Cell::new(false),
             scale_to_zero_spoken: Cell::new(false),
+            need_claims_spoken: Cell::new(false),
             heard: Cell::new(false),
             hears: Notify::new(),
             facts_wait: Cell::new(false),
@@ -250,30 +293,27 @@ impl Reporting {
             forwards: Vec::new(),
             sessions: None,
             shares: None,
+            need_claims: None,
+            need_offerings: None,
         };
         let mut carried = Vec::new();
-        let mut more = false;
+        let mut room = Room::of(&observed);
+        let other = |key: &ItemKey, hash: u64| self.reported.borrow().get(key) != Some(&hash);
         // Each item is made, judged and let go of in turn, so what is held is one report.
         // `kept` is what is remembered once the report is answered: what it says less what is let go of then.
-        let mut said = |key: ItemKey, hash: u64, kept: u64| -> Option<u64> {
-            if self.reported.borrow().get(&key) == Some(&hash) {
-                return None;
+        let mut said = |key: ItemKey, hash: u64, kept: u64, bytes: usize| -> bool {
+            let fits = other(&key, hash) && room.takes(bytes);
+            if fits {
+                carried.push((key, kept));
             }
-            if carried.len() == OBSERVED_ITEMS {
-                more = true;
-                return None;
-            }
-            carried.push((key, kept));
-            Some(hash)
-        };
-        let mut changed = |key: ItemKey, item: &dyn ErasedItem| -> Option<u64> {
-            let hash = item.fingerprint();
-            said(key, hash, hash)
+            fits
         };
         let holdings = &self.context.holdings;
         for (id, head) in holdings.environments.all() {
             let Some(mut item) = self.environment(&id, &head) else { continue };
-            if changed((DesiredKind::Environment, id.clone()), &item).is_none() {
+            let key = ItemKey::Item(DesiredKind::Environment, id.clone());
+            let (hash, _) = item.fingerprint();
+            if !other(&key, hash) {
                 continue;
             }
             if head.relation != Relation::Current {
@@ -282,11 +322,18 @@ impl Reporting {
                     _ => None,
                 };
             }
-            observed.environments.push(item);
+            // It is remembered without what it holds, and is as long as it is with it.
+            if said(key, hash, hash, json_length(&item)) {
+                observed.environments.push(item);
+            }
         }
+        let mut changed = |kind: DesiredKind, id: String, item: &dyn ErasedItem| -> bool {
+            let (hash, bytes) = item.fingerprint();
+            said(ItemKey::Item(kind, id), hash, hash, bytes)
+        };
         for (id, head) in holdings.volumes.all() {
             let Some(item) = self.volume(&id, &head) else { continue };
-            if changed((DesiredKind::Volume, id), &item).is_some() {
+            if changed(DesiredKind::Volume, id, &item) {
                 observed.volumes.push(item);
             }
         }
@@ -294,19 +341,19 @@ impl Reporting {
             if !self.locations_spoken.get() {
                 item.diagnostics = item.diagnostics.into_iter().map(Diagnostic::without_location).collect();
             }
-            if changed((DesiredKind::Preparation, item.id.clone()), &item).is_some() {
+            if changed(DesiredKind::Preparation, item.id.clone(), &item) {
                 observed.preparations.push(item);
             }
         }
         for (id, head) in holdings.forwards.all() {
             let Some(item) = self.forward(&id, &head) else { continue };
-            if changed((DesiredKind::Forward, id), &item).is_some() {
+            if changed(DesiredKind::Forward, id, &item) {
                 observed.forwards.push(item);
             }
         }
         let checks: Vec<ObservedCheck> = self.checks.borrow().values().filter_map(|(_, check)| check.clone()).collect();
         for item in checks {
-            if changed((DesiredKind::Check, item.id.clone()), &item).is_some() {
+            if changed(DesiredKind::Check, item.id.clone(), &item) {
                 observed.checks.push(item);
             }
         }
@@ -314,7 +361,7 @@ impl Reporting {
             let mut shares = Vec::new();
             for (id, head) in holdings.shares.all().into_iter().filter(|(_, head)| head.present) {
                 let Some(item) = self.driver.share(&id) else { continue };
-                if item.generation == head.generation && changed((DesiredKind::Share, id), &item).is_some() {
+                if item.generation == head.generation && changed(DesiredKind::Share, id, &item) {
                     shares.push(item);
                 }
             }
@@ -325,13 +372,54 @@ impl Reporting {
             for (id, head) in holdings.sessions.all() {
                 let Some(item) = self.session(&id, &head) else { continue };
                 // Its events are let go of once a report carrying them is answered: what is remembered is without them.
-                let kept = ObservedSession { events: Vec::new(), ..item.clone() }.fingerprint();
-                if said((DesiredKind::Session, id), item.fingerprint(), kept).is_some() {
+                let (kept, _) = ObservedSession { events: Vec::new(), ..item.clone() }.fingerprint();
+                let (hash, bytes) = item.fingerprint();
+                if said(ItemKey::Item(DesiredKind::Session, id), hash, kept, bytes) {
                     sessions.push(item);
                 }
             }
             observed.sessions = (!sessions.is_empty()).then_some(sessions);
         }
+        if let Some(held) = self.need_claims.as_ref().filter(|_| self.need_claims_spoken.get()) {
+            let mut claims = Vec::new();
+            for (id, head) in holdings.need_claims.all() {
+                let Some(mut item) = self.need_claim(held, &id, &head) else { continue };
+                let key = ItemKey::Item(DesiredKind::NeedClaim, id.clone());
+                // Its values are let go of once a report carrying them is answered: what is remembered is without them.
+                let (kept, _) = ObservedNeedClaim { internal: None, external: None, ..item.clone() }.fingerprint();
+                let (hash, _) = item.fingerprint();
+                if !other(&key, hash) {
+                    continue;
+                }
+                let gone = matches!(item.state, NeedClaimState::Deleting | NeedClaimState::Absent);
+                if head.relation != Relation::Current && !gone {
+                    // What it takes to take it back; another item than the one judged is said once that is.
+                    item.held = match holdings.need_claim(&id).await? {
+                        Some(DesiredNeedClaim::Present(present)) if present.generation == item.generation => {
+                            Some(HeldNeedClaim {
+                                offering_environment_id: present.offering_environment_id,
+                                claimant_environment_id: present.claimant_environment_id,
+                                need: present.need,
+                            })
+                        }
+                        _ => continue,
+                    };
+                }
+                if said(key, hash, kept, json_length(&item)) {
+                    claims.push(item);
+                }
+            }
+            observed.need_claims = (!claims.is_empty()).then_some(claims);
+            let mut offerings = Vec::new();
+            for (environment, item) in held.observed_offerings() {
+                let (hash, bytes) = item.fingerprint();
+                if said(ItemKey::NeedOffering(environment), hash, hash, bytes) {
+                    offerings.push(item);
+                }
+            }
+            observed.need_offerings = (!offerings.is_empty()).then_some(offerings);
+        }
+        let more = room.full;
         let pass = self.pass_since.get();
         observed.complete_since = match pass {
             Some(since) if !more => Some(since),
@@ -353,6 +441,9 @@ impl Reporting {
                 self.driver.session_events_answered(&session.session_id, &front.instance, last.seq);
             }
         }
+        if let (Some(held), Some(claims)) = (&self.need_claims, &next.observed.need_claims) {
+            held.answered(claims);
+        }
         self.spoken(&answer.features);
         if self.pass_since.get().is_some() && next.observed.complete_since == self.pass_since.get() {
             self.complete_since.set(self.pass_since.take());
@@ -360,6 +451,9 @@ impl Reporting {
         if answer.resend_all && self.pass_since.get().is_none() {
             self.reported.borrow_mut().clear();
             self.pass_since.set(Some(self.sequence.get() + 1));
+            if let Some(held) = &self.need_claims {
+                held.resend();
+            }
         }
     }
 
@@ -446,6 +540,12 @@ impl Reporting {
             self.facts_wait.set(true);
             self.context.changed.notify_one();
         }
+        let claims = speaks(NEED_CLAIMS_FEATURE) && self.driver.offerings().is_some();
+        if self.need_claims_spoken.replace(claims) != claims {
+            // So are the needs it supplies itself, and the claims it holds.
+            self.facts_wait.set(true);
+            self.context.changed.notify_one();
+        }
         self.heard.set(true);
         self.hears.notify_waiters();
     }
@@ -466,7 +566,25 @@ impl Reporting {
         if !self.scale_to_zero_spoken.get() {
             said.limits = without_scale_to_zero(said.limits);
         }
+        if !self.need_claims_spoken.get() {
+            said.supplied_needs = None;
+        }
         said
+    }
+
+    /// A need claim as a report says it, once it was judged by the item held, but for what it takes to take it back.
+    fn need_claim(&self, claims: &NeedClaims, id: &str, head: &Head) -> Option<ObservedNeedClaim> {
+        let view = claims.observed(id, head)?;
+        Some(ObservedNeedClaim {
+            need_claim_id: id.to_owned(),
+            generation: head.generation,
+            relation: head.relation.clone(),
+            state: view.state,
+            message: view.message,
+            internal: view.internal,
+            external: view.external,
+            held: None,
+        })
     }
 
     /// A session as a report says it: nothing of one removed that nobody asks about; one the driver has not taken
@@ -545,15 +663,22 @@ impl Reporting {
 
 /// What a fingerprint is taken of: an item as a report writes it.
 trait ErasedItem {
-    fn fingerprint(&self) -> u64;
+    /// The fingerprint, and how many bytes it is taken of.
+    fn fingerprint(&self) -> (u64, usize);
 }
 
 impl<T: Serialize> ErasedItem for T {
-    fn fingerprint(&self) -> u64 {
+    fn fingerprint(&self) -> (u64, usize) {
         let mut hasher = DefaultHasher::new();
-        serde_json::to_vec(self).unwrap_or_default().hash(&mut hasher);
-        hasher.finish()
+        let written = serde_json::to_vec(self).unwrap_or_default();
+        written.hash(&mut hasher);
+        (hasher.finish(), written.len())
     }
+}
+
+/// How long something is as a report writes it.
+fn json_length(of: &impl Serialize) -> usize {
+    serde_json::to_vec(of).map_or(0, |written| written.len())
 }
 
 impl Reporting {
@@ -591,7 +716,9 @@ impl Reporting {
         let Some(contract) = read_document::<ApplicationContract>(ledger, Kind::Contract, &id).await? else {
             return Ok(None);
         };
-        Ok(held_deployment(&self.context.session, key, &environment.environment_id, deployment, contract))
+        let held = held_deployment(&self.context.session, key, &environment.environment_id, deployment, contract);
+        // An absent member is for a control plane not spoken to of claims.
+        Ok(held.map(|held| if self.need_claims_spoken.get() { held } else { held.without_need_claims() }))
     }
 }
 
@@ -647,7 +774,8 @@ mod tests {
     use super::*;
     use crate::config::{Config, Update};
     use crate::control_plane::ControlPlane;
-    use crate::driver::{Output, OutputRequest, PreparationFailure, Prepared};
+    use crate::driver::{Faults, OfferingView, Offerings, Output, OutputRequest, PreparationFailure, Prepared};
+    use crate::scale_to_zero::callers::{Callers, Calling};
     use crate::error::Refusal;
     use crate::holdings::{Changed, Holdings};
     use crate::ledger::MemoryLedger;
@@ -666,7 +794,21 @@ mod tests {
         RefCell<BTreeMap<String, telo_agent_protocol::ObservedShare>>,
         /// It scales environments to zero, on a machine that requires it.
         Cell<bool>,
+        /// It lets claimants reach the one environment's offering, which stands so, and supplies a need itself.
+        Option<OfferingView>,
     );
+
+    impl Offerings for Stub {
+        fn watch(&self, _: Rc<dyn Fn(&str)>) {}
+
+        fn offering(&self, _: &str) -> Option<OfferingView> {
+            self.5.clone()
+        }
+
+        fn calling(&self, environment_id: &str) -> Calling {
+            Callers::new(|_| {}).begin(environment_id)
+        }
+    }
 
     impl Driver for Stub {
         fn facts(&self) -> Facts {
@@ -710,7 +852,18 @@ mod tests {
                     scheme: telo_agent_protocol::ListenerScheme::Http,
                     port: 7700,
                 }),
+                supplied_needs: self.5.is_some().then(|| {
+                    vec![telo_agent_protocol::SuppliedNeed {
+                        r#type: telo_agent_protocol::NeedType { module: "example.com/acme".into(), name: "Files".into() },
+                        label: "files".into(),
+                        projects_setting: "files.projects".into(),
+                    }]
+                }),
             }
+        }
+
+        fn offerings(&self) -> Option<&dyn Offerings> {
+            self.5.is_some().then_some(self as &dyn Offerings)
         }
 
         fn session(&self, id: &str) -> Option<crate::driver::SessionView> {
@@ -783,6 +936,8 @@ mod tests {
             retained: Vec::new(),
             replicas: 1,
             suspended: false,
+            project_id: None,
+            need_offering_id: None,
             scale_to_zero: None,
             routes: Vec::new(),
             hold_seconds: 30,
@@ -821,6 +976,7 @@ mod tests {
             session_base_domain: None,
             sessions: None,
             shares: None,
+            need_claims: None,
             edge_intermediate: None,
             edge_host: None,
             control_plane_hosts: None,
@@ -863,11 +1019,13 @@ mod tests {
             let preparations = Preparations::load(Rc::clone(&driver), self.context.clone(), config).await;
             let state = AgentState::directory(self.state.path());
             let updates = Updates::load(&state, Update::Manual, None, self.context.clone()).await.unwrap();
+            let claims = NeedClaims::start(Rc::clone(&driver), self.context.clone(), Faults::default()).await.unwrap();
             let reporting = Reporting::new(
                 driver,
                 self.context.clone(),
                 preparations.into(),
                 updates.into(),
+                claims,
                 &state,
                 "r".repeat(32),
             );
@@ -1028,6 +1186,157 @@ mod tests {
         // Let go of, they are not said again.
         bench.driver.1.borrow_mut().insert("k3x9q2".into(), crate::driver::SessionView { events: Vec::new(), ..view });
         assert!(reporting.next(false).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_report_holds_as_many_items_as_its_bytes_let_it_and_the_next_what_is_left() {
+        let bench = Bench::new(0).await;
+        let mut desired = listing(0, "2", false);
+        desired.features = vec![SESSIONS_FEATURE.into()];
+        let ids: Vec<String> = (0..5).map(|at| format!("k3x9q{at}")).collect();
+        let item = |id: &String| {
+            let item = json!({
+                "state": "present", "sessionId": id, "generation": 1, "owner": "acc_0000000001",
+                "origin": format!("https://{id}.apps.example.com"), "host": format!("{id}.apps.example.com"),
+                "createdAt": "2026-12-06T10:00:00Z", "suspended": false,
+                "authority": { "issuer": "https://apps.example.com", "keys": [], "origins": [] },
+                "reloadsPerMinute": 120, "apps": [], "agent": null,
+            });
+            serde_json::from_value(item).unwrap()
+        };
+        desired.sessions = Some(ids.iter().map(item).collect());
+        bench.context.holdings.take(&desired).await.unwrap();
+        // Each a third of what a report may be.
+        let event = |seq: u64| {
+            let event = serde_json::Map::from_iter([("kind".to_owned(), "x".repeat(16_000).into())]);
+            telo_agent_protocol::FrontEvent { seq, event }
+        };
+        for id in &ids {
+            let view = crate::driver::SessionView {
+                generation: 1,
+                state: telo_agent_protocol::SessionState::Running,
+                message: None,
+                front: None,
+                events: (1..=256).map(event).collect(),
+                routes: Vec::new(),
+                agent: None,
+            };
+            bench.driver.1.borrow_mut().insert(id.clone(), view);
+        }
+        let reporting = bench.start().await;
+        reporting.take(&desired).await;
+        let mut said = Vec::new();
+        for (sessions, waiting) in [(3, true), (2, false)] {
+            let next = reporting.next(false).await.unwrap().unwrap();
+            assert!(json_length(&next.observed) <= OBSERVED_BYTES);
+            let carried = next.observed.sessions.as_ref().unwrap();
+            assert_eq!((carried.len(), next.waiting, next.observed.complete_since.is_some()), (sessions, waiting, !waiting));
+            for session in carried {
+                // Let go of once answered, as a driver does.
+                bench.driver.1.borrow_mut().get_mut(&session.session_id).unwrap().events.clear();
+                said.push(session.session_id.clone());
+            }
+            let speaking = ObservedResponse { features: vec![SESSIONS_FEATURE.into()], ..answer(false) };
+            reporting.answered(next, &speaking);
+        }
+        assert_eq!(said, ids);
+    }
+
+    #[tokio::test]
+    async fn claims_are_said_only_to_a_control_plane_that_speaks_them_and_their_values_until_answered() {
+        let speaking = || ObservedResponse { features: vec![NEED_CLAIMS_FEATURE.into()], ..answer(false) };
+        let lists = |driver: &Stub| software(driver).features.iter().any(|feature| feature == NEED_CLAIMS_FEATURE);
+        let of_test = async {
+            let provisioner = crate::need_claims::tests::Provisioner::listening().await;
+            let mut bench = Bench::new(0).await;
+            assert!(!lists(&bench.driver), "a driver that lets nobody reach an offering says nothing of it");
+            let view = OfferingView {
+                deployment_id: "dpl_1".into(),
+                addresses: Some(BTreeMap::new()),
+                provisioner: Ok(provisioner.at),
+            };
+            bench.driver = Rc::new(Stub(
+                RefCell::default(),
+                RefCell::default(),
+                RefCell::default(),
+                RefCell::default(),
+                Cell::default(),
+                Some(view),
+            ));
+            assert!(lists(&bench.driver));
+            let mut desired = listing(0, "2", false);
+            let DesiredNeedClaim::Present(mut claim) = crate::need_claims::tests::present("clm_a0000000", 1, 0) else {
+                unreachable!()
+            };
+            claim.offering_environment_id = ENVIRONMENT.into();
+            desired.need_claims = Some(vec![DesiredNeedClaim::Present(claim.clone())]);
+            desired.control_plane_sealing_key = SealingKeyPair::generate().unwrap().sealing_key();
+            let Some(DesiredEnvironment::Present(offering)) = desired.deployments.first_mut() else { unreachable!() };
+            (offering.need_offering_id, offering.generation) = (Some("off_aaaaaaaaaa".into()), 2);
+            // It has claims of its own, which its deployment names.
+            let digest = format!("sha256:{}", "a".repeat(64));
+            let of_its_own = BTreeMap::from([("db".to_owned(), "clm_b0000000".to_owned())]);
+            let deployment = Deployment { need_claim_ids: Some(of_its_own.clone()), ..received(&digest) };
+            offering.deployment = Some(deployment);
+            let contract = ApplicationContract {
+                application: ContractApplication { name: "Shop".into(), version: None, description: None },
+                entry: "app/telo.yaml".into(),
+                inputs: serde_json::Map::new(),
+                needs: serde_json::Map::new(),
+            };
+            let kept = contract_id(&digest).unwrap();
+            let ledger = bench.context.holdings.ledger();
+            crate::ledger::write_document(ledger, Kind::Contract, &kept, &contract).await.unwrap();
+            let changed = bench.context.holdings.take(&desired).await.unwrap();
+            let reporting = bench.start().await;
+            let claims = Rc::clone(reporting.need_claims.as_ref().unwrap());
+            claims.take(&desired, &changed).await.unwrap();
+            let made = async || {
+                let head = || bench.context.holdings.need_claims.get("clm_a0000000").unwrap();
+                let ready = || claims.observed("clm_a0000000", &head()).is_some_and(|view| view.internal.is_some());
+                while !ready() || claims.observed_offerings().is_empty() {
+                    sleep(Duration::from_millis(5)).await;
+                }
+            };
+            made().await;
+            let first = reporting.next(false).await.unwrap().unwrap();
+            let said = &first.observed;
+            assert!(said.need_claims.is_none() && said.need_offerings.is_none() && said.facts.supplied_needs.is_none());
+            // Spoken to of them, it says all of it at once.
+            reporting.answered(first, &speaking());
+            assert!(reporting.facts_wait.get());
+            for _ in 0..2 {
+                // Unanswered, the values are said again.
+                let next = reporting.next(false).await.unwrap().unwrap();
+                let [said] = next.observed.need_claims.as_deref().unwrap() else { panic!() };
+                assert!(said.internal.is_some() && said.external.is_some() && said.held.is_none());
+                assert_eq!(next.observed.need_offerings.unwrap().len(), 1);
+                assert!(next.observed.facts.supplied_needs.is_some());
+            }
+            let next = reporting.next(false).await.unwrap().unwrap();
+            reporting.answered(next, &speaking());
+            assert!(reporting.next(false).await.unwrap().is_none(), "what stands without them is no change");
+            // One the control plane does not name says what it takes to take it back.
+            desired.need_claims = Some(Vec::new());
+            desired.deployments.clear();
+            bench.context.holdings.take(&desired).await.unwrap();
+            *reporting.control_plane_key.borrow_mut() = Some(desired.control_plane_sealing_key.clone());
+            let next = reporting.next(false).await.unwrap().unwrap();
+            let [said] = next.observed.need_claims.as_deref().unwrap() else { panic!() };
+            assert_eq!((said.relation.clone(), said.internal.clone()), (Relation::Unlisted, None));
+            assert_eq!(said.held.clone().unwrap().need, claim.need);
+            let held = next.observed.environments[0].held.as_ref().unwrap().deployment.as_ref().unwrap();
+            assert_eq!(held.need_claim_ids, Some(of_its_own));
+            // Asked for everything again, it has the values made once more.
+            reporting.answered(next, &ObservedResponse { resend_all: true, ..speaking() });
+            made().await;
+            let next = reporting.next(false).await.unwrap().unwrap();
+            assert!(next.observed.need_claims.unwrap()[0].internal.is_some());
+            let puts = provisioner.called().into_iter().filter(|call| call.starts_with("PUT")).count();
+            assert_eq!(puts, 2);
+        };
+        let tasks = tokio::task::LocalSet::new();
+        timeout(Duration::from_secs(20), tasks.run_until(of_test)).await.expect("it is never made");
     }
 
     #[tokio::test]
@@ -1202,18 +1511,8 @@ mod tests {
         assert_eq!(said(reporting.next(true).await.unwrap()), Some(7700));
     }
 
-    #[test]
-    fn what_is_held_is_the_deployment_received_its_values_sealed_to_the_control_plane_alone() {
-        let agent = SealingKeyPair::generate().unwrap();
-        let control_plane = SealingKeyPair::generate().unwrap();
-        let http = HttpClient::tcp(None, EgressPolicy::open());
-        let session = Session {
-            control_plane: ControlPlane::new("http://localhost:1", "agt_aaaaaaaaaa", "secret", http),
-            keys: agent,
-            target_id: "tgt_aaaaaaaaaa".into(),
-        };
-        let closure = format!("sha256:{}", "a".repeat(64));
-        let mut deployment: Deployment = serde_json::from_value(json!({
+    fn received(closure: &str) -> Deployment {
+        serde_json::from_value(json!({
             "id": "dpl_aaaaaaaaaa", "trigger": "deploy", "application": { "name": "Shop", "version": null },
             "closure": { "key": closure, "digest": closure, "bytes": 1, "missing": false },
             "version": { "type": "archive", "digest": closure },
@@ -1227,7 +1526,21 @@ mod tests {
             "mounts": [], "resources": { "cpuMillicores": 1000, "memoryMiB": 512 },
             "timeouts": { "startSeconds": 2, "drainSeconds": 0, "stopSeconds": 1 },
         }))
-        .unwrap();
+        .unwrap()
+    }
+
+    #[test]
+    fn what_is_held_is_the_deployment_received_its_values_sealed_to_the_control_plane_alone() {
+        let agent = SealingKeyPair::generate().unwrap();
+        let control_plane = SealingKeyPair::generate().unwrap();
+        let http = HttpClient::tcp(None, EgressPolicy::open());
+        let session = Session {
+            control_plane: ControlPlane::new("http://localhost:1", "agt_aaaaaaaaaa", "secret", http),
+            keys: agent,
+            target_id: "tgt_aaaaaaaaaa".into(),
+        };
+        let closure = format!("sha256:{}", "a".repeat(64));
+        let mut deployment = received(&closure);
         let values = Inputs { values: [("LATER".to_owned(), Input { value: "later".into(), secret: true })].into() };
         let sealed_for = SealedFor {
             target_id: "tgt_aaaaaaaaaa",

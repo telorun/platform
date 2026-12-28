@@ -40,7 +40,10 @@ Each instance is the unit `telo-app-<instance>.service`, in the slice `telo-apps
   while nothing mounts it: a rollout that needs one given to the application's uid is a
   handover, where the old instances drain and end before the volume is given and the new
   one starts, with requests waiting at the proxy meanwhile. Each unit also has a user
-  namespace of its own (`PrivateUsers=yes`);
+  namespace of its own (`PrivateUsers=yes`). Inside an instance the uid is the user `telo`,
+  home `/tmp`: each instance is given a read-only `/etc/passwd` and `/etc/group` of its own,
+  naming `root`, `nobody` and it, so programs that refuse a user with no name, PostgreSQL's
+  `initdb` among them, run. An instance made by an earlier agent has them once it is replaced;
 - **its own network namespace**, with one address on its application's bridge (a
   `telo-…` interface held by `telo-net@<environment>.service`). The machine forwards for
   it and gives what it sends the machine's address;
@@ -251,6 +254,63 @@ through the agent.
   memory and processes are freed. What sleeps stays asleep over a restart of the machine.
 - **Every held connection is two open files,** so the agent raises its open-file limit to the hard
   limit as it starts, and says in its output where it cannot. At most 256 are held per environment.
+
+## Need offerings
+
+An environment that holds a need offering, such as a server that makes a database for each app
+that needs one, is reached on a systemd machine by the apps that claim from it, and by no other
+app or machine ([need offerings](need-offerings.md) says what offerings and claims are):
+
+- **Each of its ports open to the network has one address for the environment's life:** the
+  environment's service address and a port number kept by the port's name. A new version or a
+  restart changes neither, so an app keeps the address it was given. The provisioner's port, whose
+  `protocol` is `telo.run/provisioner+http`, has none: the agent alone calls it, on an instance. A
+  deployment that gives that port a public address fails with `routing_unavailable`.
+- **The packet filter lets a claiming app's network reach exactly those ports.** Its instances are
+  let through before the first of them starts, and until the claim or the app is gone. New
+  connections go unanswered from then on, and one that is open ends by itself. Restarting or
+  updating the agent cuts none of them.
+- **Asleep, it is started** by a claiming app's connection and by the agent's own calls of its
+  provisioner. A claiming app's connection is held at the machine's own address in the
+  environment's range, on a port from 20000 to 29999, so a firewall of yours that drops what comes
+  in must let the interfaces `telo-*` reach those ports. A UDP port starts nothing.
+- **What a provisioner answers is sealed** to the control plane as it is read. No value is written
+  to the machine, in the clear or sealed, and none is logged.
+
+An offering that cannot be asked, or that refuses a claim, says why in the claim's own message. The
+agent asks again after 5 seconds, doubling to 60, and after 10 minutes where the provisioner refused.
+
+On a **Docker** machine the packet filter lets nothing pass between two apps' networks, so claiming
+apps reach the offering through one container beside it, `telo-<machine>-<environment>-claim-relay`:
+
+- **The address is a name,** `offering-<16 hex digits>.internal`, with the port the app declares.
+  The name is the environment's for its life, so a new version, a restart or an update of the agent
+  changes neither. It resolves in the networks of claiming apps alone; no other app resolves it or
+  reaches what is behind it.
+- **It forwards the ports open to the network, over TCP.** Nothing it listens on leads to the
+  provisioner's port. A UDP port is not forwarded, and no claiming app is given an
+  address for it.
+- **It is in a claiming app's network** before the first instance that uses the claim starts, at an
+  address of that app's range, and until the claim or the app is gone. A deployment that uses a
+  claim waits for that, what runs going on meanwhile, and fails with `apply_failed` after 15
+  minutes. It waits only for the offerings of the claims it uses: one that drops a need, or takes
+  it from another offering, is not held back by the offering it leaves.
+- **One that cannot reach the agent for a minute is made anew**, as after its directory under
+  `/var/lib/telo-agent/claim-relays/` was deleted. That closes the connections it carries.
+- **It goes on without the agent.** The agent writes down where it leads and it follows that, so
+  restarting or updating the agent cuts no connection, and a new version of the offering's app takes
+  the connections opened from then on. The container is made anew, which cuts what it carries, only
+  where an updated agent cannot lead the one there is, or where it was removed.
+- **Asleep, the offering is started** by a claiming app's connection, which the container holds
+  meanwhile, and by the agent's own calls. A connection that stays open keeps it from sleeping.
+- **It is confined** as the app's own instances are: no capability, a read-only root, a user of no
+  privilege, 256 MiB of memory and one CPU at most, which count against no app. It carries about
+  4,000 connections at a time, and is removed with the offering or with the agent.
+
+On **This computer** the address is `127.0.0.1` and the port number the instance has, which every
+program on the computer reaches. The number stays while nothing else takes it, and from one version
+to the next in an app with a durable directory. Where it changes, each claim is made again with
+the new address.
 
 ## Removing it
 

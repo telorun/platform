@@ -1,0 +1,14 @@
+units:
+  apps/control-plane: Fixed
+body: >-
+  Settings of Kubernetes, systemd and host targets can be changed, and reports are read
+  right:
+
+  - `telo deploy targets update --set` works for a target of any driver, not Docker's
+  alone.
+
+  - A deployment's `spec.needsReport` names a registry module by its `oci://` location,
+  not by its path in the closure's cache.
+
+  - An agent report holding a NUL character no longer stops every report of its machine
+  on PostgreSQL.

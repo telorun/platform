@@ -24,6 +24,8 @@ pub enum ItemKind {
     Session,
     /// Feature `shares`.
     Share,
+    /// Feature `needClaims`.
+    NeedClaim,
 }
 
 impl ItemKind {
@@ -37,6 +39,7 @@ impl ItemKind {
             Self::Forward => "forward",
             Self::Session => "session",
             Self::Share => "share",
+            Self::NeedClaim => "need_claim",
         }
     }
 }
@@ -70,6 +73,7 @@ impl ItemKind {
             Self::Forward => DesiredKind::Forward,
             Self::Session => DesiredKind::Session,
             Self::Share => DesiredKind::Share,
+            Self::NeedClaim => DesiredKind::NeedClaim,
         }
     }
 
@@ -83,6 +87,7 @@ impl ItemKind {
             Self::Forward,
             Self::Session,
             Self::Share,
+            Self::NeedClaim,
         ]
             .into_iter()
             .find(|known| known.as_str() == kind)
@@ -109,6 +114,14 @@ pub async fn touch_every_target(tx: &Tx<'_>) -> Result<(), Failure> {
     for mut row in tx.all("SELECT id FROM targets ORDER BY id", values![]).await? {
         touch_target(tx, &row.take::<String>("id")?).await?;
     }
+    Ok(())
+}
+
+/// Has every item of a kind listed again, as it is: its agent was not sent them, and read past them.
+pub async fn list_again(tx: &Tx<'_>, target: &str, kind: ItemKind) -> Result<(), Failure> {
+    let revision = touch_target(tx, target).await?;
+    let sql = "UPDATE desired_items SET changed_at_revision = ? WHERE target_id = ? AND kind = ? AND listed = 1";
+    tx.run(sql, values![revision, target, kind.as_str()]).await?;
     Ok(())
 }
 

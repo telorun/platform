@@ -86,6 +86,19 @@ pub const ACTIVATOR_PORTS: std::ops::RangeInclusive<u16> = 20_000..=29_999;
 /// taken from its listener.
 pub const ACTIVATOR_DIAL_WITHIN: Duration = Duration::from_secs(5);
 pub const ACTIVATOR_ACCEPT_PAUSE: Duration = Duration::from_millis(100);
+/// What the relay of an offering's environment on a machine is given: it carries every byte between claimants and the
+/// offering, each connection taking two open files.
+pub const CLAIM_RELAY_MEMORY_MIB: u64 = 256;
+pub const CLAIM_RELAY_CPU_MILLICORES: u64 = 1000;
+pub const CLAIM_RELAY_PROCESSES: u64 = 16;
+pub const CLAIM_RELAY_FILES: u64 = 8192;
+/// What a relay reads of its table, how long it has to answer its agent, and between its tries to reach one.
+pub const CLAIM_RELAY_TABLE_BYTES: u64 = 256 * 1024;
+pub const CLAIM_RELAY_ANSWERS_WITHIN: Duration = Duration::from_secs(5);
+pub const CLAIM_RELAY_PAUSE: Duration = Duration::from_millis(200);
+/// How long a relay that runs may reach its agent by no connection before it is made anew, which cuts what it
+/// carries: far longer than one takes to start, or to find an agent that was restarted.
+pub const CLAIM_RELAY_UNREACHABLE_AFTER: Duration = Duration::from_secs(60);
 /// What the sidecar that counts an instance's connections in a cluster takes of its node, requests and limits alike.
 /// Frozen with it (`vectors/connection-counter.json`).
 pub const COUNTER_MEMORY_MIB: u64 = 32;

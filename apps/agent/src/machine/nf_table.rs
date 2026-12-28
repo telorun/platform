@@ -11,10 +11,16 @@
 //! it also drops what passes from one application's network to another's, never what passes within one (whether or
 //! not bridged traffic is shown to it), and, where the agent switched forwarding on, what passes and is no
 //! application's, and `masquerade` gives what leaves the pool the machine's address.
+//!
+//! A need claim is the one exception to applications being kept apart: `claimed` translates, as it comes in, what a
+//! claimant's range sends to a port its offering's service address has for claimants, by a chain of its own that
+//! counts, and `forwarded` lets exactly those connections pass, told by where they were asked for. What a claimant
+//! asks of one that leads nowhere is refused. `gate` keeps the agent's activator, where it listens for claimants at an
+//! address of the machine's, to those led there the same way.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -25,8 +31,9 @@ use super::netfilter::{
     GET_RULE, GET_SET, LOCAL_IN, LOCAL_OUT, NEW_CHAIN, NEW_ELEMENT, NEW_RULE, NEW_SET, NEW_TABLE, POST_ROUTING,
     PRE_ROUTING, PRIORITY_FILTER, PRIORITY_RAW, PRIORITY_SOURCE_TRANSLATED, PRIORITY_TRANSLATED, SOURCE, TCP, UDP,
 };
-use super::packet_filter::{Filtered, Opened, PacketFilter, Service};
+use super::packet_filter::{Filtered, Opened, PacketFilter, Service, Whose};
 use super::subnets::Subnet;
+use crate::bounds::SUBNET_BITS;
 use crate::files::blocking;
 use crate::legacy::LEGACY_TABLE;
 use crate::Work;
@@ -48,6 +55,14 @@ const LEADS: &str = "leads";
 /// listens at.
 const ACTIVATOR: &str = "activator";
 const ACTIVATOR_PORTS: &str = "activator_ports";
+/// The chain claimants' connections are translated by; the map from each claimant with a port it reaches to the chain
+/// that leads it, and the same as a set, since a map is not asked whether it holds something.
+const CLAIMED: &str = "claimed";
+const CLAIM_LEADS: &str = "claim_leads";
+const CLAIMS: &str = "claims";
+/// The chain that keeps the activator to them where it listens for claimants, and the set of where it does.
+const GATE: &str = "gate";
+const GATED: &str = "gated";
 const LINK_LOCAL: (Ipv4Addr, u8) = (Ipv4Addr::new(169, 254, 0, 0), 16);
 const DNS: u16 = 53;
 
@@ -57,6 +72,7 @@ const OF_CLOSED: &str = "a rule on what instances send";
 const OF_NAT: &str = "address translation (NAT)";
 const OF_REJECT: &str = "refusing connections (reject)";
 const OF_ACTIVATOR: &str = "a rule on what leads to the activator (ct status, meta skuid)";
+const OF_CLAIMED: &str = "a rule on who reaches an offering (ct original)";
 const OF_LOCAL: &str = "a rule on whose programs reach applications (meta skuid, ct state)";
 const OF_FORWARDED: &str = "a rule on what passes through the machine (forward, meta iifname)";
 const OF_MASQUERADE: &str = "translating sources (masquerade)";
@@ -90,7 +106,8 @@ impl Content {
         let mut content = Self::base();
         content.close(filtered)?;
         content.activate(filtered)?;
-        content.keep(filtered, switched);
+        content.claim(filtered)?;
+        content.keep(filtered, switched)?;
         for service in filtered.services.values() {
             content.serve(service);
         }
@@ -115,6 +132,9 @@ impl Content {
                 (ADDRESSES, set(Attributes::addresses())),
                 (LEADS, set(Attributes::verdicts())),
                 (ACTIVATOR_PORTS, set(Attributes::ports())),
+                (CLAIM_LEADS, set(Attributes::claims_map())),
+                (CLAIMS, set(Attributes::claims_set())),
+                (GATED, set(Attributes::addresses_with_ports())),
             ]),
         }
     }
@@ -154,10 +174,38 @@ impl Content {
         Ok(())
     }
 
+    /// Whose connections are led to an offering, and what reaches the agent's activator beside loopback.
+    fn claim(&mut self, filtered: &Filtered) -> Result<(), String> {
+        let ranges = claimant_ranges()?;
+        // Where the machine forwards for the pool itself, no other network's packet passes for an application's.
+        let arrives = match &filtered.closed.forwarding {
+            Some(forwarding) => Attributes::default().arrived_by(&forwarding.networks),
+            None => Attributes::default(),
+        };
+        let claimed = Chain {
+            attributes: Attributes::hooked("nat", PRE_ROUTING, PRIORITY_TRANSLATED),
+            rules: vec![arrives.claims(&ranges, CLAIM_LEADS)],
+            what: OF_NAT,
+        };
+        let to_it = || Attributes::default().of_protocol(TCP).is_at(GATED);
+        let gate = Chain {
+            attributes: Attributes::hooked("filter", LOCAL_IN, PRIORITY_FILTER),
+            rules: vec![
+                to_it().established().verdict(ACCEPT),
+                to_it().translated().claimed(&ranges, CLAIMS).verdict(ACCEPT),
+                to_it().refused(),
+            ],
+            what: OF_CLAIMED,
+        };
+        self.chains.extend([(CLAIMED.to_owned(), claimed), (GATE.to_owned(), gate)]);
+        Ok(())
+    }
+
     /// What reaches the pool: of the machine's own programs, root's and the edge's; of what passes through
     /// it, what answers the pool's own connections.
-    fn keep(&mut self, filtered: &Filtered, switched: bool) {
-        let Some(pool) = filtered.closed.pool else { return };
+    fn keep(&mut self, filtered: &Filtered, switched: bool) -> Result<(), String> {
+        let Some(pool) = filtered.closed.pool else { return Ok(()) };
+        let ranges = claimant_ranges()?;
         let to_pool = || Attributes::default().within(DESTINATION, &pool);
         let mut local = vec![to_pool().established().verdict(ACCEPT)];
         local.extend(filtered.closed.admitted.iter().map(|uid| to_pool().sent_by(*uid).verdict(ACCEPT)));
@@ -165,6 +213,8 @@ impl Content {
         local.push(to_pool().prohibited());
         let mut forwarded = vec![
             to_pool().established().verdict(ACCEPT),
+            to_pool().translated().claimed(&ranges, CLAIMS).verdict(ACCEPT),
+            to_pool().of_protocol(TCP).claimed(&ranges, CLAIMS).refused(),
             to_pool().outside(SOURCE, &pool).verdict(DROP),
         ];
         let chain = |attributes, rules, what| Chain { attributes, rules, what };
@@ -185,6 +235,7 @@ impl Content {
         self.chains.insert(LOCAL.to_owned(), chain(hook, local, OF_LOCAL));
         let hook = Attributes::hooked("filter", FORWARD, PRIORITY_FILTER);
         self.chains.insert(FORWARDED.to_owned(), chain(hook, forwarded, OF_FORWARDED));
+        Ok(())
     }
 
     fn serve(&mut self, service: &Service) {
@@ -204,24 +255,51 @@ impl Content {
             // As wide as a register.
             let key = [&address.octets()[..], &port.to_be_bytes(), &[0, 0]].concat();
             element(LEADS, key, Some(&name));
-            let rules = endpoints.iter().zip((1..=endpoints.len()).rev()).map(|(endpoint, left)| {
-                let rule = match u32::try_from(left) {
-                    Ok(left) if left > 1 => Attributes::default().one_of(left),
-                    _ => Attributes::default(),
-                };
-                rule.leads_to(*endpoint.ip(), endpoint.port())
-            });
-            // Come by once for each connection: only the first packet of one is translated here.
-            let rules = std::iter::once(Attributes::default().counted()).chain(rules);
-            let chain = Chain { attributes: Attributes::default(), rules: rules.collect(), what: OF_NAT };
-            self.chains.insert(name, chain);
+            self.chains.insert(name, leading(endpoints));
+        }
+        for (port, claimed) in &service.claimed {
+            let name = claimed_chain_of(address, *port);
+            let protocol = if claimed.udp { UDP } else { TCP };
+            for range in &service.claimants {
+                let key = Attributes::claim(range, address, *port, protocol);
+                element(CLAIMS, key.clone(), None);
+                element(CLAIM_LEADS, key, Some(&name));
+            }
+            if let Some(at) = claimed.activator {
+                element(GATED, [&at.ip().octets()[..], &at.port().to_be_bytes(), &[0, 0]].concat(), None);
+            }
+            self.chains.insert(name, leading(&claimed.to));
         }
     }
+}
+
+/// The ranges claimants are told by, every environment's being as wide.
+fn claimant_ranges() -> Result<Subnet, String> {
+    Subnet::new(Ipv4Addr::UNSPECIFIED, SUBNET_BITS)
+}
+
+/// A chain that counts the connections it leads, each to one of `endpoints`.
+fn leading(endpoints: &[SocketAddrV4]) -> Chain {
+    let rules = endpoints.iter().zip((1..=endpoints.len()).rev()).map(|(endpoint, left)| {
+        let rule = match u32::try_from(left) {
+            Ok(left) if left > 1 => Attributes::default().one_of(left),
+            _ => Attributes::default(),
+        };
+        rule.leads_to(*endpoint.ip(), endpoint.port())
+    });
+    // Come by once for each connection: only the first packet of one is translated here.
+    let rules = std::iter::once(Attributes::default().counted()).chain(rules);
+    Chain { attributes: Attributes::default(), rules: rules.collect(), what: OF_NAT }
 }
 
 /// The chain a port of a service address leads by.
 fn chain_of(address: Ipv4Addr, port: u16) -> String {
     format!("service-{}-{port}", address.to_string().replace('.', "-"))
+}
+
+/// The one it leads claimants by.
+fn claimed_chain_of(address: Ipv4Addr, port: u16) -> String {
+    format!("claimed-{}-{port}", address.to_string().replace('.', "-"))
 }
 
 /// One table's messages.
@@ -393,13 +471,16 @@ fn holds(connection: &mut Connection, table: &str, content: &Content) -> std::io
 fn opened(connection: &mut Connection, table: &str, services: &[Service]) -> std::io::Result<Opened> {
     let mut opened = Opened::new();
     for service in services {
-        for port in service.ports.keys() {
-            let name = chain_of(service.address, *port);
+        for (port, whose) in service.counters() {
+            let name = match whose {
+                Whose::TheMachines => chain_of(service.address, port),
+                Whose::Claimants => claimed_chain_of(service.address, port),
+            };
             let rules = connection.dump(GET_RULE, &Attributes::default().text(1, table).text(2, &name))?;
             // A kernel that does not read one chain apart answers every one's.
             let of_it = |seen: &&Vec<u8>| text_of(seen, 1) == Some(table) && text_of(seen, 2) == Some(name.as_str());
             let count = rules.iter().filter(of_it).find_map(|seen| count_of(attribute(seen, 4)?));
-            opened.extend(count.map(|count| ((service.address, *port), count)));
+            opened.extend(count.map(|count| ((service.address, port, whose), count)));
         }
     }
     Ok(opened)

@@ -4,6 +4,8 @@
 
 pub mod admission;
 pub mod caddy;
+pub mod claim_relay;
+pub mod claimants;
 pub mod closures;
 pub mod copies;
 pub mod copy_receive;
@@ -30,6 +32,7 @@ pub mod runtimes;
 pub mod sessions;
 pub mod subnets;
 pub mod tree;
+pub mod user_database;
 pub mod volumes;
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -51,13 +54,15 @@ use tokio::sync::{mpsc, Mutex, Notify};
 use tokio::task::spawn_local;
 
 use self::admission::{Admission, Claim, Room};
+use self::claim_relay::ClaimRelays;
+use self::claimants::{Admitted, Claimant, Claimants, NotAdmitted};
 use self::closures::{contract_of, Closures, MaterialError};
 use self::edge::{Edge, EdgeContext, EdgeError, EdgeFacts, EdgeRoute, Holder, Holders, RouteTable, SessionsRoute};
 use self::environment::Environment;
 use self::forwards::{present, table_of, Forwarded};
 use self::health::Health;
 use self::instances::{Closed, EngineError, Found, Instances, SeenState};
-use self::packet_filter::{Filtering, PacketFilter};
+use self::packet_filter::{Claimed, Filtering, PacketFilter, Service};
 use self::router::{RouterHost, RouterProgram, SessionRouting};
 use self::run::{Leads, Run};
 use self::subnets::{routed, Allocator, Subnet};
@@ -65,14 +70,15 @@ use self::volumes::Volumes;
 use crate::bounds::{ACTIVATOR_PORTS, FILTER_PAUSE, PREPARATION_CPU_MILLICORES, PREPARATION_MEMORY_MIB, PREPARATION_WITHIN, RECONCILE};
 use crate::config::Config;
 use crate::driver::{
-    outcome, Context, Driver, EnvironmentView, Faults, ForwardView, Output, OutputRequest, PreparationFailure,
-    Prepared, Session, VolumeView,
+    outcome, Context, Driver, EnvironmentView, Faults, ForwardView, OfferingView, Offerings, Output, OutputRequest,
+    PreparationFailure, Prepared, Session, VolumeView,
 };
 use crate::error::Refusal;
 use crate::files::{blocking, remove_tree};
 use crate::holdings::{Changed, Holdings};
 use crate::instants::now;
 use crate::scale_to_zero::activator::Activator;
+use crate::scale_to_zero::callers::{Callers, Calling};
 use crate::scale_to_zero::{in_force, Timing};
 use crate::sessions::routes::Unrouted;
 use crate::sessions::Sessions;
@@ -119,7 +125,18 @@ pub struct Machine {
     config: Rc<Config>,
     faults: Faults,
     found: RefCell<Found>,
-    filtering: Filtering,
+    filtering: Rc<Filtering>,
+    /// How claimants reach an offering here, where the driver lets them.
+    claimants: Option<Rc<dyn Claimants>>,
+    /// Who does, as this run said it last: one saying at a time.
+    admitted: Mutex<Admitted>,
+    /// The slots of each environment's range its record reserves for relays (`Run::relay_slots`).
+    relay_slots: RefCell<BTreeMap<String, BTreeMap<String, u8>>>,
+    /// The offerings' environments as their steps found them, and who is told of a change.
+    offered: RefCell<BTreeMap<String, OfferingView>>,
+    offered_changed: RefCell<Option<Rc<dyn Fn(&str)>>>,
+    /// The agent's own calls of a provisioner.
+    callers: Rc<Callers>,
     memory_mib: Option<u64>,
     context: OnceCell<Context>,
     closures: Closures,
@@ -143,6 +160,8 @@ pub struct Machine {
     load_waited: Cell<Option<i64>>,
     /// What is being fetched, beyond what the ledger names.
     fetching: Cell<u32>,
+    /// How many fetches began.
+    fetched: Cell<u64>,
     tend: Notify,
     /// What versions there are is another.
     versions: Notify,
@@ -209,6 +228,20 @@ impl Machine {
                 (Sessions::new(workloads, Rc::clone(&routes) as _), routes)
             });
             let (sessions, shares) = routed.map_or((None, None), |(sessions, shares)| (Some(sessions), Some(shares)));
+            let filtering = Rc::new(Filtering::new(parts.filter));
+            let claimants = parts.instances.claimants(&filtering);
+            let woken = |me: &Weak<Self>| {
+                let me = Weak::clone(me);
+                move |id: &str| {
+                    let environment = me.upgrade().and_then(|me| me.environments.borrow().get(id).cloned());
+                    if let Some(environment) = environment {
+                        environment.woken();
+                    }
+                }
+            };
+            if let Some(relays) = claimants.as_ref().and_then(|claimants| claimants.relays()) {
+                relays.watch(Rc::new(woken(me)));
+            }
             Self {
                 sessions,
                 shares,
@@ -217,15 +250,13 @@ impl Machine {
                 host: parts.instances.host(),
                 ports: RefCell::default(),
                 front_ports: RefCell::default(),
-                activator: Activator::new({
-                    let me = Weak::clone(me);
-                    move |id| {
-                        let environment = me.upgrade().and_then(|me: Rc<Self>| me.environments.borrow().get(id).cloned());
-                        if let Some(environment) = environment {
-                            environment.woken();
-                        }
-                    }
-                }),
+                activator: Activator::new(woken(me)),
+                claimants,
+                admitted: Mutex::default(),
+                relay_slots: RefCell::default(),
+                offered: RefCell::default(),
+                offered_changed: RefCell::default(),
+                callers: Callers::new(woken(me)),
                 activator_ports: RefCell::new(ports::Ports::within(ACTIVATOR_PORTS)),
                 scale_to_zero: parts.scale_to_zero,
                 wakeable: RefCell::default(),
@@ -242,7 +273,7 @@ impl Machine {
                 config: parts.config,
                 faults: parts.faults,
                 found: RefCell::new(parts.found),
-                filtering: Filtering::new(parts.filter),
+                filtering,
                 memory_mib: parts.memory_mib,
                 context: OnceCell::new(),
                 health: Rc::new(Health::new(parts.healthy_for)),
@@ -257,6 +288,7 @@ impl Machine {
                 applied_forwards: RefCell::default(),
                 load_waited: Cell::new(None),
                 fetching: Cell::new(0),
+                fetched: Cell::default(),
                 tend: Notify::new(),
                 versions: Notify::new(),
                 preparation_subnets: RefCell::default(),
@@ -471,6 +503,77 @@ impl Machine {
                 }
             };
             tokio::time::sleep(pause).await;
+        }
+    }
+
+    /// Has exactly the claimants the ledger's present claims name reach the offerings that run here, each from the
+    /// range it has now. With `of`, the environment it is done for, a failure that is of other networks alone is none.
+    async fn admit_claimants(&self, of: Option<&str>) -> Result<(), EngineError> {
+        let Some(claimants) = &self.claimants else { return Ok(()) };
+        let mut said = self.admitted.lock().await;
+        let admitted: Admitted = {
+            let (holdings, allocator) = (self.holdings()?, self.allocator.borrow());
+            let slots = self.relay_slots.borrow();
+            let claimant = |offering: &str, id: String| {
+                let range = allocator.of(&id)?;
+                let relay = slots.get(&id).and_then(|slots| range.slot(*slots.get(offering)?));
+                Some((id, Claimant { range, relay }))
+            };
+            let of = |offering: String, ids: BTreeSet<String>| {
+                let claimants = ids.into_iter().filter_map(|id| claimant(&offering, id)).collect();
+                (offering, claimants)
+            };
+            holdings.claimants().into_iter().map(|(offering, ids)| of(offering, ids)).collect()
+        };
+        // Relays say themselves what of it is a change.
+        let another = *said != admitted && claimants.relays().is_none();
+        if another {
+            self.faults.reached("claimants.admitting").await;
+        }
+        // Said again where it is the same: somebody else may have undone it.
+        if let Err(not) = claimants.admit(admitted.clone()).await {
+            if of.is_some_and(|of| !not.concerns(of)) {
+                return Ok(());
+            }
+            let NotAdmitted { why, .. } = not;
+            return Err(EngineError::Unavailable(format!("claimants cannot be let to an offering: {why}")));
+        }
+        if another {
+            *said = admitted;
+            self.faults.reached("claimants.admitted").await;
+        }
+        Ok(())
+    }
+
+    /// What leads claimants here in the packet filter's place, where it does not lead them.
+    fn relays(&self) -> Option<&ClaimRelays> {
+        self.claimants.as_ref()?.relays()
+    }
+
+    /// Takes which slots an environment's record reserves for relays.
+    fn note_relay_slots(&self, id: &str, run: &Run) {
+        let mut slots = self.relay_slots.borrow_mut();
+        match run.relay_slots.is_empty() {
+            true => drop(slots.remove(id)),
+            false => drop(slots.insert(id.to_owned(), run.relay_slots.clone())),
+        }
+    }
+
+    /// An address as the packet filter leads it, and where a relay leads claimants instead, where one does.
+    fn apart(&self, mut service: Service) -> (Service, BTreeMap<u16, Claimed>) {
+        let relayed = self.relays().map(|_| std::mem::take(&mut service.claimed));
+        (service, relayed.unwrap_or_default())
+    }
+
+    /// Takes how an offering's environment stands; `None` for one that is none, or is gone.
+    fn note_offered(&self, id: &str, view: Option<OfferingView>) {
+        let before = match view.clone() {
+            Some(view) => self.offered.borrow_mut().insert(id.to_owned(), view),
+            None => self.offered.borrow_mut().remove(id),
+        };
+        let changed = self.offered_changed.borrow().clone();
+        if let Some(changed) = changed.filter(|_| before != view) {
+            changed(id);
         }
     }
 
@@ -713,27 +816,47 @@ impl Machine {
         self.instances.scales_to_zero() && in_force(&self.config, environment)
     }
 
-    /// The ports whose connections start what is made of a closure, by its contract; `None` where that is not kept.
-    async fn wakeable_ports(&self, digest: &str) -> Result<Option<Rc<Vec<String>>>, crate::ledger::LedgerError> {
-        if let Some(ports) = self.wakeable.borrow().get(digest) {
-            return Ok(Some(Rc::clone(ports)));
+    /// The ports whose connections start what is made of a closure, by its contract.
+    async fn wakeable_ports(&self, closure: &ClosureReference) -> Result<Rc<Vec<String>>, String> {
+        if let Some(ports) = self.wakeable.borrow().get(&closure.digest) {
+            return Ok(Rc::clone(ports));
         }
-        let (Ok(holdings), Some(id)) = (self.holdings(), contract_id(digest)) else { return Ok(None) };
-        let contract: Option<ApplicationContract> = read_document(holdings.ledger(), Kind::Contract, &id).await?;
-        let Some(contract) = contract else { return Ok(None) };
-        let ports = Rc::new(wakeable_ports(&contract.inputs));
-        self.wakeable.borrow_mut().insert(digest.to_owned(), Rc::clone(&ports));
-        Ok(Some(ports))
+        let ports = Rc::new(wakeable_ports(&self.contract(closure).await?.inputs));
+        self.wakeable.borrow_mut().insert(closure.digest.clone(), Rc::clone(&ports));
+        Ok(ports)
+    }
+
+    /// What the contract of a closure says. Where the ledger lacks it, it is read from the closure, which is fetched
+    /// where it is not there, and kept again. A version of which it cannot be told declares nothing to nobody: what
+    /// needs it is tried again.
+    async fn contract(&self, closure: &ClosureReference) -> Result<ApplicationContract, String> {
+        let why = |error: EngineError| error.why().to_owned();
+        let holdings = self.holdings().map_err(why)?;
+        let id = contract_id(&closure.digest).ok_or_else(|| "a digest is none".to_owned())?;
+        let kept = || read_document(holdings.ledger(), Kind::Contract, &id);
+        if let Some(contract) = kept().await.map_err(|error| error.to_string())? {
+            return Ok(contract);
+        }
+        let _fetching = self.fetches();
+        let session = self.session().map_err(why)?;
+        self.held_closure(&session, closure).await.map_err(|error| error.why().to_owned())?;
+        let kept = kept().await.map_err(|error| error.to_string())?;
+        kept.ok_or_else(|| "the contract of its closure is not kept".to_owned())
     }
 
     /// Has the activator listen for the ports of an environment that a connection starts it by and that have an
     /// address, each where the record says it is, for the life of its name; one that something else of the machine
     /// listens at is given up for another, in the record before it is used. Where it listens, by name.
-    async fn activate(&self, id: &str, run: &mut Run) -> Result<BTreeMap<String, SocketAddr>, String> {
+    async fn activate(
+        &self,
+        environment: &PresentEnvironment,
+        run: &mut Run,
+    ) -> Result<BTreeMap<String, SocketAddr>, String> {
+        let id = environment.environment_id.as_str();
         let mut names = BTreeSet::new();
         for version in [&run.serving, &run.rolling].into_iter().flatten() {
-            let ports = self.wakeable_ports(&version.deployment.closure.digest).await.map_err(|error| error.to_string())?;
-            names.extend(ports.iter().flat_map(|ports| ports.iter()).filter(|name| run.service_ports.contains_key(*name)).cloned());
+            let ports = self.wakeable_ports(&version.deployment.closure).await?;
+            names.extend(ports.iter().filter(|name| run.service_ports.contains_key(*name)).cloned());
         }
         let mut at = self.activator.listens(id);
         at.retain(|name, _| names.contains(name));
@@ -757,6 +880,29 @@ impl Machine {
         Ok(at)
     }
 
+    /// Has the activator listen for claimants as well, at the ports of theirs it listens for: at the machine's own
+    /// address in the environment's range, which its network has to be there for, and which nobody else reaches.
+    async fn activate_for_claimants(
+        &self,
+        environment: &PresentEnvironment,
+        run: &Run,
+        at: &BTreeMap<String, SocketAddr>,
+    ) -> Result<(), String> {
+        if self.relays().is_some() {
+            // The relay holds theirs.
+            return Ok(());
+        }
+        let id = environment.environment_id.as_str();
+        let beside = run.held_for_claimants(environment, at.keys());
+        if let (false, Some(subnet)) = (beside.is_empty(), run.subnet) {
+            let made = self.instances.ensure_network(&environment::names(environment), subnet).await;
+            made.map_err(|error| error.why().to_owned())?;
+            self.filtering.gate(id, |port| run.gate(environment, port)).await?;
+        }
+        let listening = self.activator.listen_beside(id, &beside);
+        listening.map_err(|error| format!("the activator cannot listen for its claimants: {error}"))
+    }
+
     /// Whether each of these environments was used since it was asked last: a connection to its address is open, or
     /// was opened meanwhile, or the activator carries one. One of which that cannot be told is used.
     async fn used(&self, ids: &[String]) -> BTreeSet<String> {
@@ -764,7 +910,15 @@ impl Machine {
             tracing::warn!(why, "whether applications are used cannot be told: they are taken to be");
             ids.iter().cloned().collect()
         });
-        used.extend(ids.iter().filter(|id| self.activator.carries(id)).cloned());
+        used.extend(ids.iter().filter(|id| self.activator.carries(id) | self.callers.used(id)).cloned());
+        if let Some(relays) = self.relays() {
+            for id in ids {
+                // Each is asked, whoever else uses it: what it took counts from when it was.
+                if relays.used(id).await {
+                    used.insert(id.clone());
+                }
+            }
+        }
         used
     }
 
@@ -827,11 +981,19 @@ impl Machine {
             if let Some(subnet) = run.subnet {
                 self.allocator.borrow_mut().hold(&id, subnet);
             }
+            self.note_relay_slots(&id, &run);
+            if let (Some(relays), Some(_)) = (self.relays(), &run.claim_relay) {
+                // It forwards as it did, and is waiting to be spoken to.
+                if let Err(error) = relays.open(&id) {
+                    tracing::warn!(environment = id, %error, "its claim relay cannot connect");
+                }
+            }
             for port in run.activator_ports.values() {
                 self.activator_ports.borrow_mut().hold(&id, *port);
             }
-            for (key, given) in &run.ports {
-                let holder = format!("environment:{id}:{key}");
+            let by_slot = run.ports.iter().map(|(key, given)| (run.port_holder(key), given));
+            for (holder, given) in by_slot.chain(run.lasting_ports.iter().map(|given| (run::LASTING_PORTS, given))) {
+                let holder = format!("environment:{id}:{holder}");
                 let mut ports = self.ports.borrow_mut();
                 given.ports.values().chain([&given.health]).for_each(|port| ports.hold(&holder, *port));
             }
@@ -841,13 +1003,13 @@ impl Machine {
                 let service = match sleeps {
                     // Listened at before its address is led there again.
                     true => {
-                        asleep.push(id.clone());
+                        asleep.push(present.clone());
                         None
                     }
                     false => run.service(&present, up),
                 };
                 if let Some(service) = service {
-                    self.filtering.resume(&id, service);
+                    self.filtering.resume(&id, self.apart(service).0);
                 }
                 let leads = if self.host { Leads::Instances(&up) } else { Leads::Service };
                 let routes = run.routes(&present, leads);
@@ -870,16 +1032,24 @@ impl Machine {
             ids.push(id);
         }
         // With every record read, no port another environment holds is given to one of these.
-        for id in asleep {
+        for present in asleep {
+            let id = present.environment_id.clone();
             let run: Option<Run> = read_document(holdings.ledger(), Kind::Run, &id).await.map_err(failed)?;
             let mut run = run.unwrap_or_default();
-            let at = self.activate(&id, &mut run).await.unwrap_or_else(|why| {
+            let at = self.activate(&present, &mut run).await.unwrap_or_else(|why| {
                 // It leads nowhere until its own step has it listened for.
                 tracing::warn!(environment = id, why, "connections to what sleeps are not held yet");
                 BTreeMap::new()
             });
-            if let Some(service) = run.service_held(&at) {
-                self.filtering.resume(&id, service);
+            if let Some(service) = run.service_held(&present, &at) {
+                self.filtering.resume(&id, self.apart(service).0);
+            }
+        }
+        // With every range known, and before anything is put in force: a restart changes nothing of who reaches what.
+        // A relay goes on by what it was told, and is looked at as the machine is tended.
+        if self.relays().is_none() {
+            if let Err(error) = self.admit_claimants(None).await {
+                tracing::warn!(why = error.why(), "who reaches the offerings here is not known yet");
             }
         }
         Ok(ids)
@@ -925,25 +1095,41 @@ impl Machine {
         Ok((closures, runtimes))
     }
 
-    /// Lets go of what no version is made of any more, while nothing is being fetched.
+    /// What has been fetched so far, while nothing is being fetched.
+    fn quiet(&self) -> Option<u64> {
+        (self.fetching.get() == 0).then(|| self.fetched.get())
+    }
+
+    /// Lets go of what no version is made of any more, while nothing is being fetched. What there is is listed first
+    /// and judged after, so nothing fetched since is taken for what nothing names.
     async fn collect(&self) -> Result<(), EngineError> {
         if self.fetching.get() > 0 {
             return Ok(());
         }
-        let (closures, runtimes) = self.kept().await?;
-        if self.fetching.get() > 0 {
-            return Ok(());
-        }
-        self.wakeable.borrow_mut().retain(|digest, _| closures.contains(digest));
-        self.closures.retain(&closures).await.map_err(|error| EngineError::Unavailable(error.to_string()))?;
         let failed = |error: crate::ledger::LedgerError| EngineError::Unavailable(error.to_string());
+        let unread = |error: std::io::Error| EngineError::Unavailable(error.to_string());
         let holdings = self.holdings()?;
         let ledger = holdings.ledger();
+        let there = self.closures.there().await.map_err(unread)?;
+        let contracts = ledger.ids(Kind::Contract).await.map_err(failed)?;
+        let Some(quiet) = self.quiet() else { return Ok(()) };
+        let (closures, runtimes) = self.kept().await?;
+        if self.quiet() != Some(quiet) {
+            return Ok(());
+        }
+        // Nothing is awaited from that judgement to the closures' leaving their names.
+        let retired = self.closures.retire(&closures, there).map_err(unread)?;
+        self.wakeable.borrow_mut().retain(|digest, _| closures.contains(digest));
+        self.closures.sweep(retired).await.map_err(unread)?;
         let kept: BTreeSet<String> = closures.iter().filter_map(|digest| contract_id(digest)).collect();
-        for id in ledger.ids(Kind::Contract).await.map_err(failed)? {
-            if !kept.contains(&id) {
-                ledger.remove(Kind::Contract, &id).await.map_err(failed)?;
+        for id in contracts.iter().filter(|id| !kept.contains(*id)) {
+            if self.quiet() != Some(quiet) {
+                return Ok(());
             }
+            ledger.remove(Kind::Contract, id).await.map_err(failed)?;
+        }
+        if self.quiet() != Some(quiet) {
+            return Ok(());
         }
         self.instances.retain_runtimes(&runtimes).await?;
         self.release_owners().await
@@ -1034,6 +1220,7 @@ impl Machine {
     /// Nothing is collected while this is held.
     fn fetches(&self) -> Fetching {
         self.fetching.set(self.fetching.get() + 1);
+        self.fetched.set(self.fetched.get() + 1);
         Fetching(self.me.clone())
     }
 
@@ -1049,6 +1236,9 @@ impl Machine {
             }
             if let Err(error) = self.close_addresses().await {
                 tracing::error!(why = error.why(), "addresses that are to be closed are open");
+            }
+            if let Err(error) = self.admit_claimants(None).await {
+                tracing::error!(why = error.why(), "who reaches the offerings here is not as the claims say");
             }
             self.tend_forwards().await;
             if let Err(error) = self.apply_routes().await {
@@ -1372,6 +1562,7 @@ impl Driver for Machine {
             isolated: Some(!self.host),
             sessions: Some(self.session_facts()),
             edge_intermediate_csr: edge.intermediate_csr,
+            supplied_needs: None,
             // Behind a proxy, where the operator says that proxy answers; else the edge's own, https on 443.
             public_listener: Some(
                 self.config.proxy.behind.as_ref().map_or_else(PublicListener::https, |behind| behind.public_listener.clone()),
@@ -1486,6 +1677,20 @@ impl Driver for Machine {
         for id in &changed.environments {
             self.spawn(id);
         }
+        if self.relays().is_some() && !changed.need_claims.is_empty() {
+            // Whoever claims now has an address in its network reserved for what it claims from.
+            self.environments.borrow().values().for_each(|environment| environment.woken());
+        }
+        let claims = !changed.need_claims.is_empty() || !changed.environments.is_empty();
+        if let (true, Some(me)) = (claims && self.claimants.is_some(), self.me.upgrade()) {
+            spawn_local(async move {
+                if let Err(error) = me.admit_claimants(None).await {
+                    // Said again as the machine is tended.
+                    tracing::error!(why = error.why(), "who reaches the offerings here is not as the claims say");
+                    me.tend.notify_one();
+                }
+            });
+        }
         if !changed.environments.is_empty() {
             // A closure it names may be one the control plane lacks.
             self.versions.notify_one();
@@ -1586,6 +1791,10 @@ impl Driver for Machine {
         self.instances.scales_to_zero()
     }
 
+    fn offerings(&self) -> Option<&dyn Offerings> {
+        self.claimants.is_some().then_some(self as &dyn Offerings)
+    }
+
     fn features(&self, features: &[String]) {
         let spoken = features.iter().any(|feature| feature == telo_agent_protocol::DESKTOP_HOST_FEATURE);
         if self.desktop_spoken.replace(spoken) != spoken {
@@ -1618,7 +1827,7 @@ impl Driver for Machine {
             }
             // Fetched runtimes and a successor's download are caches: neither outlives a teardown.
             let mut going: Vec<_> = [
-                "closures", "copies", "desktop", "instances", "preparations", "images", "relay", "router", "runtimes", "session-runtimes",
+                claim_relay::RELAYS, "closures", "copies", "desktop", "instances", "preparations", "images", "relay", "router", "runtimes", "session-runtimes",
                 "sessions",
                 "supervisor", "update",
             ]
@@ -1631,6 +1840,20 @@ impl Driver for Machine {
             let removed = blocking(move || going.iter().try_for_each(|path| remove_tree(path))).await;
             removed.map_err(|error| Refusal::other(error.to_string()))
         })
+    }
+}
+
+impl Offerings for Machine {
+    fn watch(&self, changed: Rc<dyn Fn(&str)>) {
+        *self.offered_changed.borrow_mut() = Some(changed);
+    }
+
+    fn offering(&self, environment_id: &str) -> Option<OfferingView> {
+        self.offered.borrow().get(environment_id).cloned()
+    }
+
+    fn calling(&self, environment_id: &str) -> Calling {
+        self.callers.begin(environment_id)
     }
 }
 
@@ -1651,13 +1874,21 @@ impl Machine {
             Ok(seen) => seen,
             Err(error) => return Some(error.why().to_owned()),
         };
+        let relays = match self.relays() {
+            Some(relays) => match relays.host.seen(None).await {
+                Ok(relays) => relays,
+                Err(error) => return Some(error.why().to_owned()),
+            },
+            None => Vec::new(),
+        };
         let holdings = self.holdings().ok()?;
-        let unknown = seen.iter().filter(|seen| holdings.environments.get(&seen.environment_id).is_none());
-        let unknown: BTreeSet<_> = unknown.map(|seen| seen.environment_id.as_str()).collect();
+        let of = seen.iter().map(|seen| &seen.environment_id).chain(relays.iter().map(|relay| &relay.environment_id));
+        let unknown: BTreeSet<_> =
+            of.filter(|id| holdings.environments.get(id).is_none()).map(String::as_str).collect();
         (!unknown.is_empty()).then(|| {
             let ids: Vec<_> = unknown.into_iter().collect();
             format!(
-                "Instances of environments this agent has no record of run here, and are left alone: {}.",
+                "What was made for environments this agent has no record of is here, and is left alone: {}.",
                 ids.join(", ")
             )
         })

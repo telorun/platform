@@ -8,7 +8,7 @@ const DISCOVERY = {
   protocol: "telo-deploy",
   address: ADDRESS,
   name: "Acme",
-  generations: [{ generation: 1, url: `${ADDRESS}/v1/` }],
+  generations: [{ generation: 1, url: `${ADDRESS}/deploy/v1` }],
   runner: `${ADDRESS}/runner/v1/`,
   features: ["sessions"],
   versionTypes: ["archive"],
@@ -27,7 +27,7 @@ describe("telling a control plane by its discovery", () => {
   it("is one when it lists itself as the oauth issuer for Studio, another host otherwise, and refused for another address", () => {
     expect(classifyDiscovery(ADDRESS, DISCOVERY)).toEqual({
       kind: "control-plane",
-      controlPlane: { address: ADDRESS, name: "Acme", runner: `${ADDRESS}/runner/v1/`, oauth: { issuer: ADDRESS, clientId: "studio", resource: ADDRESS }, deploy: { url: `${ADDRESS}/v1/`, features: ["sessions"], versionTypes: ["archive"] } },
+      controlPlane: { address: ADDRESS, name: "Acme", runner: `${ADDRESS}/runner/v1/`, oauth: { issuer: ADDRESS, clientId: "studio", resource: ADDRESS }, deploy: { url: `${ADDRESS}/deploy/v1`, features: ["sessions"], versionTypes: ["archive"] } },
     });
     const cloud = { ...DISCOVERY, authorization: [{ type: "oauth", issuer: "https://accounts.test", clientId: "cli", resource: ADDRESS }] };
     expect(classifyDiscovery(ADDRESS, cloud)).toEqual({ kind: "other-host" });

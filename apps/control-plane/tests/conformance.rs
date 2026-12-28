@@ -47,7 +47,8 @@ async fn conforms(program: &Program, address: &str) {
     let token = issued["token"].as_str().unwrap();
     released(&store, TELO).await;
     // An agent that lists scale to zero, running an app that listens: the placement is `optional` and the app can sleep.
-    let options = FakeAgentOptions { features: vec!["scaleToZero".into()], ..FakeAgentOptions::default() };
+    let features = vec!["scaleToZero".into(), "needClaims".into()];
+    let options = FakeAgentOptions { features, ..FakeAgentOptions::default() };
     let agent = enrolled_agent(&client.with_token(token), "machine", options).await;
     let script = agent.script();
     {

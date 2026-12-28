@@ -89,12 +89,14 @@ pub(crate) fn is_identifier(text: &str) -> bool {
         && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
-fn is_path(text: &str) -> bool {
+pub(crate) fn is_path(text: &str) -> bool {
     text.split('.').all(is_identifier)
 }
 
+pub(crate) const ENVIRONMENT_NAME_CHARACTERS: usize = 256;
+
 pub(crate) fn environment_name() -> Text {
-    text_of("the name of an environment variable", 256, is_identifier)
+    text_of("the name of an environment variable", ENVIRONMENT_NAME_CHARACTERS, is_identifier)
 }
 
 /// A need's path, as `telo needs report` spells it.

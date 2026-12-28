@@ -16,10 +16,12 @@ use crate::identity::accounts::{remove_account, unused_accounts};
 use crate::identity::tokens::{living_values, LIVING};
 use crate::mirror::cache::evict;
 use crate::mirror::releases::note_stored;
+use crate::model::application::PROVISIONER_PROTOCOL;
 use crate::model::apps::destroy_app;
 use crate::model::archives::collect_archives;
 use crate::model::domains;
 use crate::model::environments::{destroy_environment, environments_where};
+use crate::model::need_claims::CLAIMS_AWAITED;
 use crate::model::retention::{collect_closures, keep_versions, within_budget};
 use crate::model::rows::{AppRow, TargetRow, VolumeRow};
 use crate::model::targets::remove_deleted;
@@ -71,6 +73,9 @@ impl Maintenance {
                 if let Err(failure) = Box::pin(crate::model::shares::tend(&self.host, &self.holder)).await {
                     tracing::error!(error = %failure, "shares could not be tended");
                 }
+                if let Err(failure) = Box::pin(crate::seeding::tend(&self.host, &self.holder)).await {
+                    tracing::error!(error = %failure, "offerings could not be seeded");
+                }
                 if let Err(failure) = Box::pin(crate::edge_intermediates::tend(&self.host, &self.holder)).await {
                     tracing::error!(error = %failure, "edges' intermediates could not be tended");
                 }
@@ -111,6 +116,7 @@ impl Maintenance {
         task!("remove deleted targets", self.remove_deleted_targets(lease));
         task!("end log tails", self.end_log_tails(lease));
         task!("delete volumes", self.delete_volumes(lease));
+        task!("delete need claims", self.delete_need_claims(lease));
         task!("keep versions", self.keep_versions(lease));
         task!("collect archives", self.collect_archives(lease));
         task!("collect closures", self.collect_closures(lease));
@@ -123,14 +129,18 @@ impl Maintenance {
         Ok(())
     }
 
-    /// What could be restored and was not.
+    /// What could be restored and was not, but for what a machine may still use a claim of ([`CLAIMS_AWAITED`]):
+    /// that is left to a purge until the machine has said. Left out by the query, so it holds up nothing behind it.
     async fn destroy_deleted(&self, lease: &Lease) -> Result<(), Failure> {
         let store = &self.host.store;
         loop {
-            let due = "WHERE deleted_at IS NOT NULL AND deleted_with_app = 0 AND restorable_until <= ? LIMIT 1";
+            let due = format!(
+                "WHERE deleted_at IS NOT NULL AND deleted_with_app = 0 AND restorable_until <= ? \
+                 AND id NOT IN ({CLAIMS_AWAITED}) LIMIT 1"
+            );
             let destroyed: bool = in_write!(store, tx => {
                 guard(&tx, lease).await?;
-                let Some(row) = environments_where(&tx, due, values![tx.now]).await?.pop() else { return Ok(false) };
+                let Some(row) = environments_where(&tx, &due, values![tx.now, PROVISIONER_PROTOCOL]).await?.pop() else { return Ok(false) };
                 destroy_environment(&tx, &row).await?;
                 Ok(true)
             })?;
@@ -139,10 +149,13 @@ impl Maintenance {
             }
         }
         loop {
-            let due = "WHERE deleted_at IS NOT NULL AND restorable_until <= ? LIMIT 1";
+            let due = format!(
+                "WHERE deleted_at IS NOT NULL AND restorable_until <= ? \
+                 AND id NOT IN (SELECT app_id FROM environments WHERE id IN ({CLAIMS_AWAITED})) LIMIT 1"
+            );
             let destroyed: bool = in_write!(store, tx => {
                 guard(&tx, lease).await?;
-                let Some(row) = select_one::<AppRow>(&tx, due, values![tx.now]).await? else { return Ok(false) };
+                let Some(row) = select_one::<AppRow>(&tx, &due, values![tx.now, PROVISIONER_PROTOCOL]).await? else { return Ok(false) };
                 destroy_app(&tx, &row).await?;
                 Ok(true)
             })?;
@@ -222,6 +235,14 @@ impl Maintenance {
                 delete_volume(&tx, &row).await?;
             }
             Ok(())
+        })
+    }
+
+    /// Detached need claims nothing took back in time.
+    async fn delete_need_claims(&self, lease: &Lease) -> Result<(), Failure> {
+        in_write!(&self.host.store, tx => {
+            guard(&tx, lease).await?;
+            crate::model::need_claims::delete_due(&tx).await
         })
     }
 

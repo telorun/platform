@@ -33,6 +33,8 @@ record! {
         fields_json: String,
         sealed_values: Vec<u8>,
         fingerprint: String,
+        /// The offering named to supply the need, which then has no values of its own.
+        offering: Option<String>,
         bytes: i64,
         updated_at: i64,
         updated_by_json: String,
@@ -57,6 +59,8 @@ record! {
         fields_json: String,
         sealed_values: Vec<u8>,
         fingerprint: String,
+        /// The offering named to supply the need. Read by no deployment whose values are recorded ones.
+        offering: Option<String>,
     }
 }
 
@@ -87,6 +91,30 @@ pub fn need_fingerprint(key: &DataKey, need: &str, values: &BTreeMap<String, Str
     key.fingerprint(&parts)
 }
 
+/// What tells an offering named for a need from another, and from any values.
+pub fn offering_fingerprint(key: &DataKey, need: &str, offering: &str) -> String {
+    key.fingerprint(&["need_offering", need, offering])
+}
+
+/// Saves a variable of an environment, in place of the one of its name. Answers the rows written.
+pub async fn save_variable(tx: &Tx<'_>, row: &VariableRow) -> Result<u64, Failure> {
+    insert(
+        tx,
+        row,
+        "ON CONFLICT (environment_id, name) DO UPDATE SET secret = excluded.secret, \
+         sealed_value = excluded.sealed_value, fingerprint = excluded.fingerprint, bytes = excluded.bytes, \
+         updated_at = excluded.updated_at, updated_by_json = excluded.updated_by_json",
+    )
+    .await
+}
+
+/// One more revision of the environment's values.
+pub async fn bump_revision(tx: &Tx<'_>, environment: &EnvironmentRow) -> Result<i64, Failure> {
+    let sql = "UPDATE environments SET values_revision = values_revision + 1 WHERE id = ?";
+    tx.run(sql, values![&environment.id]).await?;
+    Ok(environment.values_revision + 1)
+}
+
 /// Copies an environment's saved values into a deployment: they are recorded as they are now.
 pub async fn record_values(tx: &Tx<'_>, key: &DataKey, environment: &str, deployment: &str) -> Result<(), Failure> {
     for row in select::<VariableRow>(tx, "WHERE environment_id = ?", values![environment]).await? {
@@ -108,6 +136,7 @@ pub async fn record_values(tx: &Tx<'_>, key: &DataKey, environment: &str, deploy
             need: row.need,
             fields_json: row.fields_json,
             fingerprint: row.fingerprint,
+            offering: row.offering,
         };
         insert(tx, &recorded, "").await?;
     }

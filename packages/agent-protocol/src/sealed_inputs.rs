@@ -8,7 +8,7 @@ use aws_lc_rs::encoding::{AsBigEndian, Curve25519SeedBin};
 use telorun_deploy_protocol::{decode_base64url, encode_base64url};
 
 use crate::bounds::{SEALED_VALUE_CHARACTERS, VARIABLES};
-use crate::common::environment_name;
+use crate::common::{environment_name, is_identifier, ENVIRONMENT_NAME_CHARACTERS};
 use crate::desired::SealedInputs;
 use crate::enroll::{KeyCurve, KeyType, SealingKey};
 use crate::hpke::{check_public_key, generate, open, private_key, public_key, seal, SealingError, KEY_BYTES};
@@ -42,6 +42,32 @@ impl HeldFor<'_> {
     fn associated_data(&self) -> Vec<u8> {
         let Self { target_id, environment_id, deployment_id } = self;
         format!("telo-deploy-agent/1\nheld\n{target_id}\n{environment_id}\n{deployment_id}").into_bytes()
+    }
+}
+
+/// Whose values an envelope to the control plane holds: one value set of a need claim, as an agent reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NeedClaimSealedFor<'a> {
+    /// The reporting target.
+    pub target_id: &'a str,
+    pub need_claim_id: &'a str,
+    set: &'static str,
+}
+
+impl<'a> NeedClaimSealedFor<'a> {
+    /// The values for claimants on the target itself.
+    pub fn internal(target_id: &'a str, need_claim_id: &'a str) -> Self {
+        Self { target_id, need_claim_id, set: "internal" }
+    }
+
+    /// The values for claimants on other targets.
+    pub fn external(target_id: &'a str, need_claim_id: &'a str) -> Self {
+        Self { target_id, need_claim_id, set: "external" }
+    }
+
+    fn associated_data(&self) -> Vec<u8> {
+        let Self { target_id, need_claim_id, set } = self;
+        format!("telo-deploy-agent/1\nneedClaim\n{target_id}\n{need_claim_id}\n{set}").into_bytes()
     }
 }
 
@@ -148,6 +174,15 @@ impl SealingKeyPair {
         self.opened(&held_for.associated_data(), envelope)
     }
 
+    /// A value set of a need claim, sealed to this key, the control plane's.
+    pub fn open_need_claim_values(
+        &self,
+        sealed_for: &NeedClaimSealedFor<'_>,
+        envelope: &SealedInputs,
+    ) -> Result<Inputs, SealingError> {
+        self.opened(&sealed_for.associated_data(), envelope)
+    }
+
     fn opened(&self, associated_data: &[u8], envelope: &SealedInputs) -> Result<Inputs, SealingError> {
         let enc = bytes(&envelope.enc, "the envelope's enc is not unpadded base64url")?;
         let ciphertext = bytes(&envelope.ciphertext, "the envelope's ciphertext is not unpadded base64url")?;
@@ -187,6 +222,43 @@ pub fn seal_held_inputs(
     inputs: &Inputs,
 ) -> Result<SealedInputs, SealingError> {
     sealed(key, &held_for.associated_data(), inputs)
+}
+
+/// Why a need claim's values cannot be sealed. It names a field and never says a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NeedClaimValuesError {
+    /// A field whose name or value the contract does not carry, or one past the fields it carries.
+    Field(String),
+    Sealing(SealingError),
+}
+
+impl fmt::Display for NeedClaimValuesError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Field(name) => write!(f, "the field {name} cannot be carried to the control plane"),
+            Self::Sealing(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for NeedClaimValuesError {}
+
+/// A value set a provisioner answered, by field, sealed to the control plane's key for a report. Every value is a
+/// secret, since a provisioner does not say which are.
+pub fn seal_need_claim_values(
+    key: &SealingKey,
+    sealed_for: &NeedClaimSealedFor<'_>,
+    fields: &BTreeMap<String, String>,
+) -> Result<SealedInputs, NeedClaimValuesError> {
+    let carried = |at: usize, name: &str, value: &str| {
+        let bounded = name.len() <= ENVIRONMENT_NAME_CHARACTERS && value.chars().count() <= SEALED_VALUE_CHARACTERS;
+        at < VARIABLES && bounded && is_identifier(name)
+    };
+    if let Some((_, (name, _))) = fields.iter().enumerate().find(|(at, (name, value))| !carried(*at, name, value)) {
+        return Err(NeedClaimValuesError::Field(name.clone()));
+    }
+    let values = fields.iter().map(|(name, value)| (name.clone(), Input { value: value.as_str().into(), secret: true }));
+    sealed(key, &sealed_for.associated_data(), &Inputs { values: values.collect() }).map_err(NeedClaimValuesError::Sealing)
 }
 
 fn sealed(key: &SealingKey, associated_data: &[u8], inputs: &Inputs) -> Result<SealedInputs, SealingError> {

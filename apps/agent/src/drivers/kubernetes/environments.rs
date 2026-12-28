@@ -7,13 +7,12 @@
 //! sleeps, and what is done for connections, is `scale_to_zero.rs`'s. No Node twin.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
-use std::net::SocketAddr;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use telo_agent_protocol::bounds::INSTANCES;
 use telo_agent_protocol::{
     CertificatePolicy, Deployment, DeploymentProgress, DesiredEnvironment, EnvironmentHealth, EnvironmentState,
@@ -34,6 +33,8 @@ use super::objects::{
     claim_name, copies, copy_policies, environment_objects, namespace as namespace_object, scope_of_label, values_secret, volume_claims,
     volumes_init_container, ClaimMount, EnvironmentWorkload, Rendered, VolumeClaim, APP, CLAIM_OFFERING, STATE_ROOT,
 };
+use super::namespace_access::{Access, ROOT_CA};
+use super::offerings::{namespace_peers, ClaimedPort};
 use super::pods::{container, deployment_of, instance_of, unschedulable, Pods};
 use super::routing::{health, object_routing, verdict, CertificateSource, Protocol, RoutedPort};
 use super::scale_to_zero::Sleeping;
@@ -45,11 +46,11 @@ use crate::instants::{instant, now, this_instant};
 use crate::ledger::{read_document, write_document, Kind};
 use crate::machine::admission::Claim;
 use crate::machine::environment::CLOSURE_ROOT;
-use crate::machine::run::{health_port, pod_health_listen, port_of, Version};
+use crate::machine::run::{health_port, pod_health_listen, port_of, NetworkPorts, Version, PROVISIONER_PORT_UNROUTED};
 use crate::scale_to_zero::sleep::Turn;
 use crate::scale_to_zero::{Asleep, Waking};
 
-const PUT_IN_PLACE: &str = "The version could not be put in place.";
+pub(super) const PUT_IN_PLACE: &str = "The version could not be put in place.";
 /// What a container's waiting says where it will never start as it is.
 const NEVER_STARTS: [&str; 4] = ["InvalidImageName", "CreateContainerConfigError", "CreateContainerError", "ErrImageNeverPull"];
 
@@ -83,6 +84,16 @@ pub struct ClusterRun {
     /// port's name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub activator_ports: BTreeMap<String, u16>,
+    /// The ports each version's contract lets a network reach, by deployment id.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub network_ports: BTreeMap<String, NetworkPorts>,
+    /// The port of the Service at which claimants reach each port of its offering, for the life of the port's name.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub claimed_ports: BTreeMap<String, ClaimedPort>,
+    /// What each version that asked for it is given of its namespace, by deployment id, pinned as it rolled out, so
+    /// that no setting changes a pod.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub accesses: BTreeMap<String, Access>,
     /// The label its namespace and objects are named after, for life.
     pub label: Option<String>,
 }
@@ -180,7 +191,7 @@ impl From<String> for Failure {
     }
 }
 
-fn failed(code: OutcomeCode, message: &str, detail: impl Into<String>) -> Failure {
+pub(super) fn failed(code: OutcomeCode, message: &str, detail: impl Into<String>) -> Failure {
     Failure::Final(outcome(code, message, Some(detail.into())))
 }
 
@@ -220,6 +231,8 @@ enum Progress {
 }
 
 pub struct ClusterEnvironment {
+    /// When this agent began to look after it.
+    pub(super) began: i64,
     pub(super) id: String,
     pub(super) driver: Rc<Kubernetes>,
     wake: Rc<Notify>,
@@ -231,6 +244,8 @@ pub struct ClusterEnvironment {
     /// When each host's route was first wanted, which its layer has `ROUTE_PROGRAMMED_WITHIN` to take.
     routed_since: RefCell<BTreeMap<String, Instant>>,
     pub(super) sleeping: Sleeping,
+    /// The claimants its policies admit, as they were applied last; `None` before that.
+    pub(super) admits: RefCell<Option<BTreeSet<String>>>,
 }
 
 impl ClusterEnvironment {
@@ -245,6 +260,8 @@ impl ClusterEnvironment {
             pods: RefCell::default(),
             routes: RefCell::default(),
             routed_since: RefCell::default(),
+            admits: RefCell::default(),
+            began: now(),
         })
     }
 
@@ -368,9 +385,12 @@ impl ClusterEnvironment {
         };
         self.driver.admission.borrow_mut().release(&self.id);
         self.hold_no_more();
-        self.driver.activator_ports.borrow_mut().release(&self.id);
+        self.admit_nobody(run).await?;
+        self.driver.callers.forget(&self.id);
+        self.driver.release_activator_ports(&self.id);
         self.pods.borrow_mut().take();
         *self.view.borrow_mut() = None;
+        self.driver.note_offered(&self.id, None);
         if kept {
             // Its volumes outlive it: the label their namespace is named after is kept with them.
             let left = ClusterRun { label, ..ClusterRun::default() };
@@ -452,9 +472,14 @@ impl ClusterEnvironment {
         let label = run.label.get_or_insert_with(|| environment.names.label.clone()).clone();
         self.choose(environment, run);
         self.leave(run);
+        self.withdraw(environment, run, &label).await?;
+        if let Some(serving) = run.serving.clone().filter(|serving| !run.network_ports.contains_key(&serving.deployment.id)) {
+            self.note_network_ports(run, &serving).await?;
+        }
+        self.keep_offered_ports(environment, run).await?;
         let turn = self.turn(environment, run).await?;
         match (turn, run.serving.clone()) {
-            (Turn::Suspended, _) => return self.suspend(run, &label).await,
+            (Turn::Suspended, _) => return self.suspend(environment, run, &label).await,
             (Turn::Stops, Some(serving)) => return self.stop(environment, run, &serving).await,
             (Turn::Sleeps(again), Some(serving)) => return self.sleep_on(environment, run, &serving, again).await,
             (Turn::Starts, Some(serving)) => return self.start_for_connections(environment, run, &serving).await,
@@ -528,6 +553,8 @@ impl ClusterEnvironment {
         let ids: Vec<String> = running.map(|version| version.deployment.id.clone()).collect();
         run.closure_images.retain(|id, _| ids.contains(id));
         run.counters.retain(|id, _| ids.contains(id));
+        run.network_ports.retain(|id, _| ids.contains(id));
+        run.accesses.retain(|id, _| ids.contains(id));
     }
 
     async fn fail(&self, environment: &PresentEnvironment, run: &mut ClusterRun, outcome: Outcome) -> Result<Next, String> {
@@ -557,7 +584,7 @@ impl ClusterEnvironment {
         Ok(Next::Now)
     }
 
-    async fn suspend(&self, run: &mut ClusterRun, label: &str) -> Result<Next, String> {
+    async fn suspend(&self, environment: &PresentEnvironment, run: &mut ClusterRun, label: &str) -> Result<Next, String> {
         if run.rolling.is_some() {
             run.give_up();
             run.last = run.last.take().filter(|last| last.finished_at.is_some());
@@ -573,7 +600,10 @@ impl ClusterEnvironment {
                 Failure::Stopped(why) => why,
                 Failure::Final(outcome) => outcome.detail.unwrap_or(outcome.message),
             })?,
-            None => drop(self.rest(label).await?),
+            None => {
+                self.rest(label).await?;
+                self.admit_to_activator(environment, run).await?;
+            }
         }
         self.hold_no_more();
         Ok(Next::Idle)
@@ -583,11 +613,13 @@ impl ClusterEnvironment {
         let Some(serving) = run.serving.clone() else {
             // What a first rollout that failed left goes.
             self.rest(label).await?;
+            self.admit_to_activator(environment, run).await?;
             return Ok(Next::Idle);
         };
-        if self.driver.scales(environment) {
+        if self.scales(environment, run) {
             // Rolled out by an agent from before the sidecar, its pods are replaced once for it.
             self.pin_counter(run, &serving).await?;
+            self.keep_offered_ports(environment, run).await?;
         }
         let admitted = self.keep_claim(environment, run, &serving);
         let next = self.lead_back(environment, run, &serving).await?;
@@ -647,18 +679,25 @@ impl ClusterEnvironment {
             }
             let volumes = self.volumes().await?;
             self.admissible(environment, run, &rolling, wanted, &volumes)?;
-            if self.driver.waits_for_copy(&rolling.deployment).await? {
-                // Its volume is still being received: what runs goes on, and the copy wakes it once it verified.
+            // While its volume is still being received, or an offering it claims from does not admit it yet, what runs
+            // goes on; the copy wakes it once it verified, and the offering's environment once it admits it.
+            let waits = match self.driver.waits_for_copy(&rolling.deployment).await? {
+                true => Some(Next::Idle),
+                false => self.waits_to_be_admitted(&rolling)?.map(Next::After),
+            };
+            if let Some(next) = waits {
                 let label = run.label.clone().unwrap_or_default();
                 match run.serving.clone() {
                     Some(serving) => self.want(run, &serving, if asleep { 0 } else { run.admitted }, None).await?,
                     None => drop(self.rest(&label).await?),
                 }
-                return Ok(Next::Idle);
+                return Ok(next);
             }
-            self.materials(run, &rolling).await?;
-            // Now that what runs beside its instances is known.
+            self.materials(environment, run, &rolling).await?;
+            // Now that what runs beside its instances is known, and what its ports are.
             self.admit(run, &rolling, wanted)?;
+            Self::unrouted_provisioner(environment, run, &rolling)?;
+            self.keep_offered_ports(environment, run).await?;
             if let Some(last) = &mut run.last {
                 last.status = DeploymentProgress::Progressing;
             }
@@ -730,7 +769,7 @@ impl ClusterEnvironment {
             let detail = "its runtime is had in no form this target runs";
             return Err(failed(OutcomeCode::AgentUnsupported, "The target does not run this version.", detail));
         }
-        let (_, refused) = routed_ports(environment, deployment);
+        let (_, refused) = routed_ports(environment, deployment, &run.provisioners(&deployment.id));
         if let Some((_, why)) = refused.iter().find(|(at, _)| environment.routes[*at].r#use == RouteUse::Address) {
             let message = "The addresses of this environment could not be routed.";
             return Err(failed(OutcomeCode::RoutingUnavailable, message, why.clone()));
@@ -751,8 +790,9 @@ impl ClusterEnvironment {
         Ok(())
     }
 
-    /// Has the version's closure in the store, and its `closure` image and its sidecar pinned.
-    async fn materials(&self, run: &mut ClusterRun, rolling: &Version) -> Result<(), Failure> {
+    /// Has the version's closure in the store, and its `closure` image, its sidecar and what it is given of its
+    /// namespace pinned.
+    async fn materials(&self, environment: &PresentEnvironment, run: &mut ClusterRun, rolling: &Version) -> Result<(), Failure> {
         let driver = &self.driver;
         let (session, holdings) = (driver.session()?, driver.holdings()?);
         let had = driver.closures.ensure(&session.control_plane, holdings.ledger(), &rolling.deployment.closure).await;
@@ -765,7 +805,9 @@ impl ClusterEnvironment {
         }
         run.closure_images.entry(rolling.deployment.id.clone()).or_insert_with(|| driver.agent_image().to_owned());
         self.pin_counter(run, rolling).await?;
-        Ok(())
+        self.note_network_ports(run, rolling).await?;
+        let declared = driver.declared(&rolling.deployment.closure).await?;
+        self.pin_access(environment, run, rolling, declared.access.as_ref()).await
     }
 
     /// Applies the objects of `version` with `replicas` instances, and the values of `beside`, which still runs
@@ -781,10 +823,18 @@ impl ClusterEnvironment {
         if let Some(why) = owner {
             return Err(failed(OutcomeCode::ApplyFailed, PUT_IN_PLACE, why));
         }
-        let (scope, objects, slots) = self.render(run, &label, version, replicas, beside).await?;
+        let claimants = self.driver.claimants_of(&self.id)?;
+        let namespaces: Vec<String> = claimants.values().cloned().collect();
+        let holdings = self.driver.holdings()?;
+        let Some(DesiredEnvironment::Present(environment)) = holdings.environment(&self.id).await.map_err(|error| error.to_string())? else {
+            return Err(Failure::Stopped("it is asked for no more".to_owned()));
+        };
+        let to_activator = self.admit_to_activator(&environment, run).await;
+        let (scope, objects, slots) = self.render(&environment, run, &label, version, replicas, beside, &namespaces).await?;
         let wanted = self.driver.applier.want(&scope, &self.driver.application_kinds(), objects).await;
         wanted.map_err(|error| Failure::Stopped(format!("its objects are not applied: {}", error.why())))?;
         self.watch_pods(&self.driver.settings.app_namespace(&label));
+        self.admitted(claimants.into_keys().collect(), to_activator);
         let mut since = self.routed_since.borrow_mut();
         for host in slots.iter().filter_map(|(host, slot)| matches!(slot, RouteSlot::Object { .. }).then_some(host)) {
             since.entry(host.clone()).or_insert_with(Instant::now);
@@ -793,20 +843,19 @@ impl ClusterEnvironment {
         Ok(())
     }
 
-    /// Everything the environment is in the cluster while `version` runs, and how each of its routes is made.
+    /// Everything the environment is in the cluster while `version` runs, with `claimants` the namespaces its offering's
+    /// policies admit, and how each of its routes is made.
     async fn render(
         &self,
+        environment: &PresentEnvironment,
         run: &ClusterRun,
         label: &str,
         version: &Version,
         replicas: u32,
         beside: Option<&Version>,
+        claimants: &[String],
     ) -> Result<(String, Vec<(Resource, Value)>, Vec<(String, RouteSlot)>), Failure> {
         let driver = &self.driver;
-        let holdings = driver.holdings()?;
-        let Some(DesiredEnvironment::Present(environment)) = holdings.environment(&self.id).await.map_err(|error| error.to_string())? else {
-            return Err(Failure::Stopped("it is asked for no more".to_owned()));
-        };
         let deployment = &version.deployment;
         let namespace = driver.settings.app_namespace(label);
         let refused = |detail: String| failed(OutcomeCode::ApplyFailed, PUT_IN_PLACE, detail);
@@ -834,13 +883,22 @@ impl ClusterEnvironment {
             init.push(counter_container(&counted.image, &agent_ports, health, status));
             agent_ports.push(status);
         }
-        let activator = self.activator_slice(run, version);
+        let activator = self.activator_slice(environment, run, version);
         let entry = match deployment.entry.starts_with("oci://") {
             true => deployment.entry.clone(),
             false => format!("{CLOSURE_ROOT}/{}", deployment.entry),
         };
         let arguments = ["run".to_owned(), "--no-input".to_owned(), entry];
-        let (routes, mut refused_at) = routed_ports(&environment, deployment);
+        let (routes, mut refused_at) = routed_ports(environment, deployment, &run.provisioners(&deployment.id));
+        let versions: Vec<&Version> = [Some(version), beside].into_iter().flatten().collect();
+        let granted = self.granted(environment, run, &namespace, &versions, claimants).await?;
+        let claimed_from = driver.claimed_from(&self.id)?;
+        let mut egress = Vec::new();
+        if !claimed_from.is_empty() {
+            egress.push(json!({ "to": namespace_peers(&claimed_from) }));
+            egress.extend(driver.to_activator());
+        }
+        egress.extend(granted.iter().map(|granted| granted.egress.clone()));
         let withheld = driver.edge.withheld();
         let copied = driver.copied_into_applications();
         let pull = driver.settings.pull_secrets(true, true);
@@ -866,6 +924,9 @@ impl ClusterEnvironment {
                 volumes: &kept,
                 init_containers: &init,
                 routes: &routes,
+                claimed: &run.claimed_entries(environment, &versions),
+                egress: &egress,
+                access: run.accesses.get(&deployment.id),
                 copied: &copied,
                 pull_secrets: &pull,
                 agent: &driver.agent_place(),
@@ -875,6 +936,11 @@ impl ClusterEnvironment {
         );
         let Rendered { namespace, scope, mut objects, refused: unrouted } = rendered;
         objects.push((Resource::secrets(), token));
+        objects.extend(granted.into_iter().flat_map(|granted| granted.objects));
+        if environment.need_offering_id.is_some() {
+            let policy = run.offering_policy(&namespace, &versions, &driver.agent_place(), claimants);
+            objects.push((Resource::network_policies(), policy));
+        }
         if let Some(beside) = beside.filter(|beside| beside.deployment.id != deployment.id) {
             // What a pod of it reads if it starts again before it is replaced.
             let values = self.values(&beside.deployment).map_err(refused)?;
@@ -1059,6 +1125,7 @@ impl ClusterEnvironment {
             instances,
             routes: self.observed_routes(environment, run),
         };
+        self.driver.note_offered(&self.id, self.offering(environment, run));
         let changed = self.view.borrow().as_ref() != Some(&view);
         if changed {
             *self.view.borrow_mut() = Some(view);
@@ -1132,13 +1199,22 @@ fn host_of(route: &telo_agent_protocol::Route) -> Option<&str> {
 }
 
 /// The routed ports of an environment's routes, and the index of each route none can be made of, with why.
-fn routed_ports(environment: &PresentEnvironment, deployment: &Deployment) -> (Vec<RoutedPort>, Vec<(usize, String)>) {
+/// The port a provisioner is called on is never one of them.
+fn routed_ports(
+    environment: &PresentEnvironment,
+    deployment: &Deployment,
+    provisioners: &BTreeSet<String>,
+) -> (Vec<RoutedPort>, Vec<(usize, String)>) {
     let (mut routed, mut refused) = (Vec::new(), Vec::new());
     for (at, route) in environment.routes.iter().enumerate() {
         let Some(port) = deployment.ports.iter().find(|port| port.name == route.port) else {
             refused.push((at, format!("its port {} is none of the version's", route.port)));
             continue;
         };
+        if provisioners.contains(&route.port) {
+            refused.push((at, PROVISIONER_PORT_UNROUTED.to_owned()));
+            continue;
+        }
         let host = match &route.at {
             RouteAddress::Host(host) => host.host.clone(),
             // A port of the machine is answered by an edge of the agent's own, which this driver does not run.
@@ -1176,8 +1252,11 @@ pub(super) fn pod_failure(pod: &Value) -> Option<Outcome> {
         }
     }
     let app = container(pod, APP, false)?;
-    if let Some(reason) = app["state"]["waiting"]["reason"].as_str().filter(|reason| NEVER_STARTS.contains(reason)) {
-        let detail = format!("{reason}: {}", app["state"]["waiting"]["message"].as_str().unwrap_or_default());
+    let said = app["state"]["waiting"]["message"].as_str().unwrap_or_default();
+    // Kubernetes puts it in a namespace a moment after that was made.
+    let comes = said.contains(ROOT_CA);
+    if let Some(reason) = app["state"]["waiting"]["reason"].as_str().filter(|reason| NEVER_STARTS.contains(reason) && !comes) {
+        let detail = format!("{reason}: {said}");
         return Some(outcome(OutcomeCode::InstanceStartFailed, "An instance could not be started.", Some(detail)));
     }
     let ended = [&app["state"]["terminated"], &app["lastState"]["terminated"]].into_iter().find(|ended| ended.is_object())?;

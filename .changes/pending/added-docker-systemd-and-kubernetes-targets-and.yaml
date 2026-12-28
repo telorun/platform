@@ -1,0 +1,22 @@
+units:
+  apps/agent: Added
+body: >-
+  Docker, systemd and Kubernetes targets and This computer host need offerings, and
+  instances have a user name:
+
+  - The agent calls an offering's provisioner for claims.
+
+  - On Docker, claiming apps reach an offering by a stable name no other app resolves.
+
+  - Docker and systemd instances run as `telo`, so `initdb` starts.
+
+  - On Kubernetes, network policies admit claiming apps alone to an offering's Service.
+
+  - On Kubernetes, a claiming app's connection starts an offering scaled to zero; `helm
+  upgrade` brings it.
+
+  - The Kubernetes setting `namespaceAccess.allowedProjectIds` lets projects' apps act
+  in their own namespace, and in no other.
+
+  - On Kubernetes, a deployment no longer fails now and then with "was written by
+  another agent".

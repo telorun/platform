@@ -135,3 +135,13 @@ pub const SESSION_AGENT_REASON_BYTES: usize = 1024;
 /// `[<IPv6>]:<port>`.
 pub const SHARE_HOSTS: usize = 64;
 pub const SHARE_UPSTREAM_CHARACTERS: usize = 47;
+
+/// Need claims (feature `needClaims`): what a target holds of them, the claims one deployment uses, and what one need
+/// asks of a provisioner.
+pub const NEED_CLAIMS: usize = 50_000;
+pub const NEED_CLAIM_IDS: usize = 256;
+pub const NEED_FEATURES: usize = 64;
+pub const NEED_FEATURE_CHARACTERS: usize = 128;
+pub const NEED_PARAMETERS_BYTES: usize = 65_536;
+/// The need types a driver supplies itself.
+pub const SUPPLIED_NEEDS: usize = 16;

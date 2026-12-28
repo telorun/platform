@@ -7,7 +7,7 @@ import { DeployClient } from "../deploy-client";
 const identity: WorkspaceIdentity = { issuer: "https://cp.test", credentials: () => ({ headers: async () => ({}) }) };
 
 /** A control plane answering `getAccess` with `answer`. */
-function controlPlane(name: string, answer: Response): DeployControlPlane {
+function controlPlane(name: string, answer: Response, features: string[] = []): DeployControlPlane {
   const address = `https://${name.toLowerCase()}.test`;
   const fetchImpl = (async (input: RequestInfo | URL) => {
     expect(String(input)).toBe(`${address}/v1/access`);
@@ -17,7 +17,7 @@ function controlPlane(name: string, answer: Response): DeployControlPlane {
     address,
     name,
     client: new DeployClient(
-      { address, name, api: { url: `${address}/v1/`, features: [], versionTypes: ["source"] } },
+      { address, name, api: { url: `${address}/v1/`, features, versionTypes: ["source"] } },
       { headers: async () => ({ authorization: "DPoP token" }) },
       fetchImpl,
       async () => undefined,
@@ -52,6 +52,19 @@ describe("where Deploy to… offers to deploy", () => {
     expect(withCloud.failures).toEqual([expect.stringMatching(/^Broken: .*internal_error/)]);
     expect(deployHostsOf(hosts, verdicts, false).withoutAccess[0]?.words).toBe("Trial runs your apps while you try them.");
     expect(deployHostsOf(hosts, new Map(), true)).toMatchObject({ controlPlanes: [], checking: true });
+  });
+});
+
+describe("whose need offerings are offered", () => {
+  it("is a host's that serves them to its admin, one limited to nothing", async () => {
+    const hosts = [
+      controlPlane("Owner", access("admin"), ["needOfferings"]),
+      controlPlane("Limited", access("admin", ["prj_1"]), ["needOfferings"]),
+      controlPlane("Member", access("deployer"), ["needOfferings"]),
+      controlPlane("Older", access("admin")),
+    ];
+    const verdicts = new Map(await Promise.all(hosts.map(async (host) => [host, await readDeployAccess(host, identity)] as const)));
+    expect(deployHostsOf(hosts, verdicts, false).offeringHosts.map((host) => host.name)).toEqual(["Owner"]);
   });
 });
 

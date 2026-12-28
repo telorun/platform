@@ -52,10 +52,10 @@ const INSTALL: &str = "acme";
 pub(super) const ENVIRONMENT: &str = "env_aaaaaaaaaa";
 const LABEL: &str = "shop-x7";
 pub(super) const APPLICATIONS: &str = "telo-app-shop-x7";
-const RELAY: &str = "telo-agent-relay";
+pub(super) const RELAY: &str = "telo-agent-relay";
 pub(super) const NEXT_IMAGE: &str = "registry.example.com/telo-agent@sha256:2";
 const AUTHORIZATION: &str = "Basic YWd0XzE6cw==";
-const ROLE: &str = "telo-agent-namespace";
+pub(super) const ROLE: &str = "telo-agent-namespace";
 const EDGE: &str = "telo-edge";
 
 #[derive(Default)]
@@ -272,7 +272,12 @@ fn closure_of(version: &str) -> (Vec<u8>, ClosureReference) {
 
 /// The same, of an application that declares `inputs`.
 pub(super) fn closure_declaring(version: &str, inputs: &Value) -> (Vec<u8>, ClosureReference) {
-    let contract = json!({ "format": 1, "entry": "app/telo.yaml", "application": { "name": "Shop", "version": version }, "inputs": inputs, "needs": {} });
+    closure_needing(version, inputs, &json!({}))
+}
+
+/// The same, whose needs report is `needs`.
+pub(super) fn closure_needing(version: &str, inputs: &Value, needs: &Value) -> (Vec<u8>, ClosureReference) {
+    let contract = json!({ "format": 1, "entry": "app/telo.yaml", "application": { "name": "Shop", "version": version }, "inputs": inputs, "needs": needs });
     let (bytes, digest) = closure(&[("closure.json", &contract.to_string()), ("app/telo.yaml", "kind: Telo.Application\n")]);
     let reference = ClosureReference { key: digest.clone(), digest, bytes: bytes.len() as u64, missing: false };
     (bytes, reference)
@@ -305,6 +310,7 @@ pub(super) fn deployment(id: &str, closure: &ClosureReference) -> Deployment {
         main_port: Some("http".into()),
         environment: Vec::new(),
         inputs: None,
+        need_claim_ids: None,
         host_values: HostValues { public_url_template: None, public_url_secondary_template: None },
         mounts: Vec::new(),
         resources: Resources { cpu_millicores: 500, memory_mib: 512 },
@@ -321,6 +327,8 @@ pub(super) fn desired(generation: u64, deployment: Option<Deployment>, others: b
         retained: Vec::new(),
         replicas: 2,
         suspended: false,
+        project_id: None,
+        need_offering_id: None,
         scale_to_zero: None,
         routes: vec![Route {
             need: "web".into(),
@@ -361,6 +369,7 @@ pub(super) fn desired(generation: u64, deployment: Option<Deployment>, others: b
         session_base_domain: None,
         sessions: None,
         shares: None,
+        need_claims: None,
         edge_intermediate: None,
         edge_host: None,
         control_plane_hosts: None,
@@ -400,8 +409,9 @@ impl World {
 
 pub(super) async fn world(enforced: bool) -> World {
     let fake = Rc::new(FakeCluster::start_apart());
-    // The agent holds rights inside a namespace only where it bound its role; its own namespace's are the chart's.
-    fake.enforce_bindings(ROLE, &[OWN]);
+    // The agent holds rights inside a namespace only where it bound its role; its own namespace's are the chart's, as reading the API
+    // server's slice in `default` is.
+    fake.enforce_bindings(ROLE, &[OWN, "default"]);
     fake.enforce_install("telo-agent-confinement", INSTALL, &Ownership::ALL);
     fake.put(&Resource::namespaces(), None, json!({ "metadata": { "name": OWN } }));
     let node = json!({
@@ -817,9 +827,9 @@ async fn nothing_is_scheduled_while_the_network_does_not_enforce_policies_and_a_
     assert_eq!(labelled.collect::<Vec<_>>(), Vec::<String>::new());
 }
 
-const VOLUME: &str = "vol_aaaaaaaaaa";
+pub(super) const VOLUME: &str = "vol_aaaaaaaaaa";
 
-fn volume(access: VolumeAccess) -> DesiredVolume {
+pub(super) fn volume(access: VolumeAccess) -> DesiredVolume {
     DesiredVolume::Present(PresentVolume {
         volume_id: VOLUME.into(),
         generation: 1,
@@ -833,7 +843,7 @@ fn volume(access: VolumeAccess) -> DesiredVolume {
 }
 
 /// The objects of the agent's in `namespace` of each of `kinds`.
-fn agent_objects(world: &World, namespace: &str, kinds: &[Resource]) -> Vec<String> {
+pub(super) fn agent_objects(world: &World, namespace: &str, kinds: &[Resource]) -> Vec<String> {
     let fake = &world.fake;
     let mine = |kind: &Resource, name: &String| {
         fake.object(kind, Some(namespace), name).is_some_and(|object| object["metadata"]["labels"][MACHINE_LABEL] == world.machine.as_str())

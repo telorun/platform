@@ -1,0 +1,276 @@
+kind: Telo.Application
+metadata:
+  name: CnpgProvisioner
+  version: 0.1.0
+  repository: https://github.com/telorun/platform
+  description: >-
+    Gives the applications of a Kubernetes host their own PostgreSQL databases on a
+    CloudNativePG cluster it makes and keeps: one database and one login role per claim.
+requires: { telo: ">=0.150.0" }
+imports:
+  Http: oci://ghcr.io/telorun/http-server@0.52.0#sha256-uIm9HE3f_jnxy52PupReuz3kc-TJwgQh8fJQTEIB3ew
+  Kubernetes: oci://ghcr.io/telorun/kubernetes@0.2.0#sha256-KOrEic4o7ae-gtrLjLwuVo3qo16HPIlMPzRiucySZCc
+  Crypto: oci://ghcr.io/telorun/crypto@0.3.0#sha256-GJHtIaRD5eax1Hpbc3A1yQ0Hb76dKiHyAof5qW1cuLw
+variables:
+  image:
+    env: CNPG_IMAGE
+    type: string
+    pattern: "^([^/@]+/)*[^/:@]+:[0-9]+(\\.[0-9]+)*(-[A-Za-z0-9._-]+)?(@sha256:[0-9a-f]{64})?$"
+  instances: { env: CNPG_INSTANCES, type: integer, minimum: 1, default: 1 }
+  maxConnections: { env: CNPG_MAX_CONNECTIONS, type: integer, minimum: 20, default: 200 }
+  memory: { env: CNPG_MEMORY, type: string, pattern: "^[1-9][0-9]*(Mi|Gi)$", default: 1Gi }
+  storageSize: { env: CNPG_STORAGE_SIZE, type: string, default: 10Gi }
+  storageClass: { env: CNPG_STORAGE_CLASS, type: string, default: "" }
+  features: { env: CNPG_FEATURES, type: array, items: { type: string, enum: [pgvector, postgis] }, default: [] }
+  externalSourceRanges: { env: CNPG_EXTERNAL_SOURCE_RANGES, type: array, items: { type: string }, default: [] }
+  operatorNamespace: { env: CNPG_OPERATOR_NAMESPACE, type: string, default: cnpg-system }
+needs:
+  access:
+    kind: Kubernetes.NamespaceAccess
+    parameters:
+      rules:
+        - { apiGroups: [postgresql.cnpg.io], resources: [clusters], verbs: [get, create, patch] }
+        - { apiGroups: [postgresql.cnpg.io], resources: [databases, databaseroles], verbs: [get, create, patch, delete] }
+        - { apiGroups: [""], resources: [secrets], verbs: [get, create, patch, delete] }
+        - { apiGroups: [""], resources: [services], verbs: [get] }
+        - { apiGroups: [networking.k8s.io], resources: [networkpolicies], verbs: [create, patch] }
+  claimSecret: { kind: Telo.GeneratedSecretKey, parameters: { bytes: 32, encoding: base64url } }
+ports:
+  provisioner: { env: PROVISIONER_PORT, protocol: telo.run/provisioner+http, transport: tcp, exposure: network, default: 8099 }
+targets:
+  - name: cluster
+    invoke: { kind: Kubernetes.Apply, connection: !ref ownNamespace }
+    inputs:
+      object:
+        apiVersion: postgresql.cnpg.io/v1
+        kind: Cluster
+        metadata: { name: postgres }
+        spec:
+          instances: !cel "variables.instances"
+          imageName: !cel "variables.image"
+          resources: { requests: { memory: !cel "variables.memory" }, limits: { memory: !cel "variables.memory" } }
+          storage: !cel >-
+            variables.storageClass == '' ? {'size': variables.storageSize}
+            : {'size': variables.storageSize, 'storageClass': variables.storageClass}
+          postgresql:
+            parameters: { max_connections: !cel "string(variables.maxConnections)" }
+            pg_hba: [hostssl sameuser all all scram-sha-256, host all all all reject]
+          managed: !cel >-
+            size(variables.externalSourceRanges) == 0 ? {} : {'services': {'additional': [{
+              'selectorType': 'rw',
+              'serviceTemplate': {
+                'metadata': {'name': 'postgres-external'},
+                'spec': {'type': 'LoadBalancer', 'externalTrafficPolicy': 'Local', 'loadBalancerSourceRanges': variables.externalSourceRanges}}}]}}
+  - name: admission
+    invoke: { kind: Kubernetes.Apply, connection: !ref ownNamespace }
+    inputs:
+      object:
+        apiVersion: networking.k8s.io/v1
+        kind: NetworkPolicy
+        metadata: { name: postgres }
+        spec:
+          podSelector: { matchLabels: { cnpg.io/cluster: postgres } }
+          policyTypes: [Ingress]
+          ingress: !cel >-
+            [{'from': [{'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': variables.operatorNamespace}}}]}]
+            + (size(variables.externalSourceRanges) == 0 ? [] : [{
+                'from': variables.externalSourceRanges.map(r, {'ipBlock': {'cidr': r}}),
+                'ports': [{'port': 5432}]}])
+  - !ref api
+---
+kind: Kubernetes.Connection
+metadata: { name: ownNamespace }
+access: !ref access
+---
+kind: Http.Server
+metadata: { name: api }
+listen:
+  port: !cel "ports.provisioner"
+mounts:
+  - path: /v1
+    mount: !ref protocol
+---
+kind: Http.Api
+metadata: { name: protocol }
+routes:
+  - request: { path: /offering, method: GET }
+    handler:
+      kind: Telo.Value
+      value:
+        type: { module: oci://ghcr.io/telorun/postgres, name: DatabaseAccess }
+        version: !cel >-
+          cel.bind(segments, variables.image.split('@')[0].split('/'),
+            cel.bind(numbers, segments[size(segments) - 1].split(':')[1].split('-')[0].split('.') + ['0', '0'],
+              numbers[0] + '.' + numbers[1] + '.' + numbers[2]))
+        features: !cel "variables.features"
+        external: !cel "size(variables.externalSourceRanges) > 0"
+    returns:
+      - status: 200
+        content: { application/json: { body: !cel "result" } }
+  - request:
+      path: /claims/{claimId}
+      method: PUT
+      schema:
+        params: { type: object, required: [claimId], properties: { claimId: { type: string } } }
+        body:
+          type: object
+          required: [need]
+          properties:
+            need:
+              type: object
+              required: [features]
+              properties: { features: { type: array, items: { type: string } } }
+    handler:
+      kind: Telo.Sequence
+      inputType:
+        kind: Telo.JsonSchema
+        schema:
+          type: object
+          required: [claimId, features]
+          properties: { claimId: { type: string }, features: { type: array, items: { type: string } } }
+      outputType:
+        kind: Telo.JsonSchema
+        schema:
+          type: object
+          required: [ready, message, url, external]
+          properties:
+            ready: { type: boolean }
+            message: { type: string }
+            url: { type: string, x-telo-sensitive: true }
+            external:
+              type: [object, "null"]
+              required: [url]
+              properties: { url: { type: string, x-telo-sensitive: true } }
+      steps:
+        - name: password
+          invoke: { kind: Crypto.DeriveKey }
+          inputs:
+            secret: !cel "resources.claimSecret.key"
+            info: !cel "inputs.claimId"
+            length: 24
+        - name: credentials
+          invoke: { kind: Kubernetes.Apply, connection: !ref ownNamespace }
+          inputs:
+            object:
+              apiVersion: v1
+              kind: Secret
+              metadata: { name: !interpolate "${{ inputs.claimId }}-credentials" }
+              type: kubernetes.io/basic-auth
+              stringData:
+                username: !cel "inputs.claimId"
+                password: !cel "steps.password.result.key"
+        - name: role
+          invoke: { kind: Kubernetes.Apply, connection: !ref ownNamespace }
+          inputs:
+            object:
+              apiVersion: postgresql.cnpg.io/v1
+              kind: DatabaseRole
+              metadata: { name: !cel "inputs.claimId" }
+              spec:
+                cluster: { name: postgres }
+                name: !cel "inputs.claimId"
+                login: true
+                passwordSecret: { name: !interpolate "${{ inputs.claimId }}-credentials" }
+                databaseRoleReclaimPolicy: delete
+        - name: database
+          invoke: { kind: Kubernetes.Apply, connection: !ref ownNamespace }
+          inputs:
+            object:
+              apiVersion: postgresql.cnpg.io/v1
+              kind: Database
+              metadata: { name: !cel "inputs.claimId" }
+              spec:
+                cluster: { name: postgres }
+                name: !cel "inputs.claimId"
+                owner: !cel "inputs.claimId"
+                databaseReclaimPolicy: delete
+                extensions: !cel "inputs.features.map(f, {'name': f == 'pgvector' ? 'vector' : f, 'ensure': 'present'})"
+        - name: cluster
+          invoke: { kind: Kubernetes.Get, connection: !ref ownNamespace }
+          inputs: { apiVersion: postgresql.cnpg.io/v1, kind: Cluster, name: postgres }
+        - name: externalService
+          invoke: { kind: Kubernetes.Get, connection: !ref ownNamespace }
+          inputs: { apiVersion: v1, kind: Service, name: postgres-external }
+        - name: externalHost
+          value: !cel >-
+            steps.externalService.result.object == null ? ''
+            : cel.bind(ingress, steps.externalService.result.object.?status.?loadBalancer.?ingress[?0],
+                cel.bind(ip, ingress.?ip.orValue(''),
+                  ip == '' ? ingress.?hostname.orValue('')
+                  : ip.contains(':') ? '[' + ip + ']' : ip))
+      outputs:
+        ready: !cel >-
+          steps.role.result.object.?status.?applied.orValue(false)
+          && steps.role.result.object.?status.?observedGeneration.orValue(0) == steps.role.result.object.metadata.generation
+          && steps.database.result.object.?status.?applied.orValue(false)
+          && steps.database.result.object.?status.?observedGeneration.orValue(0) == steps.database.result.object.metadata.generation
+          && (size(variables.externalSourceRanges) == 0 || steps.externalHost.result != '')
+        message: !cel >-
+          steps.cluster.result.object == null ? 'the cluster postgres does not exist'
+          : !steps.cluster.result.object.?status.?conditions.orValue([]).exists(c, c.type == 'Ready' && c.status == 'True')
+          ? steps.cluster.result.object.?status.?phase.orValue('the cluster is being made')
+          : !(steps.role.result.object.?status.?applied.orValue(false)
+              && steps.role.result.object.?status.?observedGeneration.orValue(0) == steps.role.result.object.metadata.generation)
+          ? (steps.role.result.object.?status.?applied.orValue(false)
+              ? 'the role is being changed'
+              : steps.role.result.object.?status.?message.orValue('the role is being made'))
+          : !(steps.database.result.object.?status.?applied.orValue(false)
+              && steps.database.result.object.?status.?observedGeneration.orValue(0) == steps.database.result.object.metadata.generation)
+          ? (steps.database.result.object.?status.?applied.orValue(false)
+              ? 'the database is being changed'
+              : steps.database.result.object.?status.?message.orValue('the database is being made'))
+          : 'the service postgres-external has no address yet'
+        url: !interpolate "postgresql://${{ inputs.claimId }}:${{ steps.password.result.key }}@postgres-rw.${{ resources.access.namespace }}.svc:5432/${{ inputs.claimId }}?sslmode=require"
+        external: !cel >-
+          size(variables.externalSourceRanges) == 0 ? null
+          : {'url': 'postgresql://' + inputs.claimId + ':' + steps.password.result.key + '@' + steps.externalHost.result + ':5432/' + inputs.claimId + '?sslmode=require'}
+    inputs:
+      claimId: !cel "request.params.claimId"
+      features: !cel "request.body.need.features"
+    returns:
+      - when: !cel "!result.ready"
+        status: 202
+        headers: { Retry-After: "10" }
+        content: { application/json: { body: { message: !cel "result.message" } } }
+      - status: 200
+        content: { application/json: { body: { internal: { url: !cel "result.url" }, external: !cel "result.external" } } }
+    catches:
+      - status: 503
+        headers: { Retry-After: "10" }
+        content: { application/problem+json: {} }
+  - request:
+      path: /claims/{claimId}
+      method: DELETE
+      schema:
+        params: { type: object, required: [claimId], properties: { claimId: { type: string } } }
+    handler:
+      kind: Telo.Sequence
+      inputType:
+        kind: Telo.JsonSchema
+        schema: { type: object, required: [claimId], properties: { claimId: { type: string } } }
+      steps:
+        - name: database
+          invoke: { kind: Kubernetes.Delete, connection: !ref ownNamespace }
+          inputs: { apiVersion: postgresql.cnpg.io/v1, kind: Database, name: !cel "inputs.claimId" }
+        - name: role
+          when: !cel "steps.database.result.deleted"
+          invoke: { kind: Kubernetes.Delete, connection: !ref ownNamespace }
+          inputs: { apiVersion: postgresql.cnpg.io/v1, kind: DatabaseRole, name: !cel "inputs.claimId" }
+        - name: credentials
+          when: !cel "steps.database.result.deleted && steps.role.result.deleted"
+          invoke: { kind: Kubernetes.Delete, connection: !ref ownNamespace }
+          inputs: { apiVersion: v1, kind: Secret, name: !interpolate "${{ inputs.claimId }}-credentials" }
+      outputs:
+        gone: !cel "steps.database.result.deleted && steps.role.result.deleted && steps.credentials.result.deleted"
+    inputs:
+      claimId: !cel "request.params.claimId"
+    returns:
+      - when: !cel "!result.gone"
+        status: 202
+        headers: { Retry-After: "10" }
+        content: { application/json: { body: { message: the database is being removed } } }
+      - { status: 204 }
+    catches:
+      - status: 503
+        headers: { Retry-After: "10" }
+        content: { application/problem+json: {} }

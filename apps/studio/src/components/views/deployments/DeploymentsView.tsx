@@ -1,7 +1,8 @@
-import { useDeployHosts } from "../../../deploy/control-planes";
-import { useDeployments, type DeploymentsContext } from "../../../deploy/use-deployments";
+import { useDeployHosts, type DeployHosts } from "../../../deploy/control-planes";
+import { useDeployments, type DeploymentsContext, type DeploymentsState } from "../../../deploy/use-deployments";
 import { Button } from "../../ui/button";
 import { EnvironmentPanel } from "../../deploy/EnvironmentPanel";
+import { NeedOfferings } from "../../deploy/NeedOfferingsDialog";
 
 function Notice({ children }: { children: React.ReactNode }) {
   return (
@@ -14,11 +15,38 @@ function Notice({ children }: { children: React.ReactNode }) {
 /**
  * What the application runs in each environment of its `telo-workspace.yaml`: the address, the history,
  * the logs, the variables, rollback, and Resume for a suspended environment. Deploying is Deploy to…;
- * targets, tokens and removing an app stay in the CLI and on the host.
+ * targets, tokens and removing an app stay in the CLI and on the host. A host's admin also has Need
+ * offerings, whatever the application runs.
  */
 export function DeploymentsView({ context, onDeploy }: { context: DeploymentsContext; onDeploy: () => void }) {
   const { state, reload } = useDeployments(context);
   const hosts = useDeployHosts();
+  // Outside the state's content, so the dialog stays open as that changes.
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      {hosts.offeringHosts.length > 0 && (
+        <div className="flex justify-end border-b border-zinc-200 px-4 py-2 dark:border-zinc-800">
+          <NeedOfferings controlPlanes={hosts.offeringHosts} onChanged={reload} />
+        </div>
+      )}
+      <Deployments context={context} state={state} hosts={hosts} reload={reload} onDeploy={onDeploy} />
+    </div>
+  );
+}
+
+function Deployments({
+  context,
+  state,
+  hosts,
+  reload,
+  onDeploy,
+}: {
+  context: DeploymentsContext;
+  state: DeploymentsState;
+  hosts: DeployHosts;
+  reload: () => void;
+  onDeploy: () => void;
+}) {
   const name = context.application.name;
   // A server that runs the user's apps but lets them deploy none says so, in place of a sign-in.
   const withoutAccess = hosts.withoutAccess.map((host) => host.words).join("\n");

@@ -9,6 +9,7 @@ use crate::model::deployments::{self, finish, parsed};
 use crate::model::drains::cut_over;
 use crate::model::environments::environment_by_id;
 use crate::model::forwards;
+use crate::model::need_claims::settle_claims;
 use crate::model::publication::{drop_seals, is_applied, publish_environment, RecordedMount};
 use crate::model::rows::DeploymentRow;
 use crate::model::volumes::settle_volumes;
@@ -80,6 +81,7 @@ pub async fn succeed(tx: &Tx<'_>, keys: &DataKeys, row: &DeploymentRow) -> Resul
     let environment = environment_by_id(tx, &row.environment_id).await?;
     let mounts: Vec<RecordedMount> = parsed(row.mounts_json.as_deref())?.unwrap_or_default();
     settle_volumes(tx, &environment, &mounts).await?;
+    settle_claims(tx, &environment, row).await?;
     drop_seals(tx, &environment).await?;
     publish_environment(tx, keys, &row.environment_id).await
 }

@@ -1,5 +1,8 @@
 //! Sealed inputs. The RFC's own vectors are beside the code, which nothing outside reaches.
 
+use std::collections::BTreeMap;
+
+use serde_json::Value;
 use telo_agent_protocol::*;
 use telorun_deploy_protocol::{decode_base64url, encode_base64url};
 
@@ -105,6 +108,46 @@ fn what_an_agent_holds_opens_with_the_control_planes_key_as_held_alone() {
     assert!(control_plane
         .open_held_inputs(&HeldFor { deployment_id: "dpl_bbbbbbbbbb", ..held_for }, &envelope)
         .is_err());
+}
+
+/// What a row of the vectors is sealed for: it names a target and a claim only where they are others.
+fn need_claim_sealed_for<'a>(vectors: &'a Value, row: &'a Value) -> NeedClaimSealedFor<'a> {
+    let of = |member: &str| row.get(member).unwrap_or(&vectors[member]).as_str().unwrap();
+    match row["set"].as_str().unwrap() {
+        "internal" => NeedClaimSealedFor::internal(of("targetId"), of("needClaimId")),
+        "external" => NeedClaimSealedFor::external(of("targetId"), of("needClaimId")),
+        other => panic!("no value set {other}"),
+    }
+}
+
+#[test]
+fn a_need_claims_values_open_as_the_set_they_were_sealed_as_alone() {
+    let vectors: Value = serde_json::from_str(include_str!("../conformance/need-claims.json")).unwrap();
+    let vectors = &vectors["sealing"];
+    let pair = SealingKeyPair::from_private_key(vectors["privateKey"].as_str().unwrap()).unwrap();
+    let sealed_for = |row| need_claim_sealed_for(vectors, row);
+    let envelope = |row: &Value| serde_json::from_value::<SealedInputs>(row["envelope"].clone()).unwrap();
+    for row in vectors["opened"].as_array().unwrap() {
+        let fields: BTreeMap<String, String> = serde_json::from_value(row["fields"].clone()).unwrap();
+        let secrets = fields.iter().map(|(name, value)| (name.clone(), Input { value: value.as_str().into(), secret: true }));
+        let wanted = Ok(Inputs { values: secrets.collect() });
+        assert_eq!(pair.open_need_claim_values(&sealed_for(row), &envelope(row)), wanted, "{}", row["name"]);
+        let sealed = seal_need_claim_values(&pair.sealing_key(), &sealed_for(row), &fields).unwrap();
+        assert_eq!(pair.open_need_claim_values(&sealed_for(row), &sealed), wanted, "{}", row["name"]);
+    }
+    for row in vectors["refused"].as_array().unwrap() {
+        assert!(pair.open_need_claim_values(&sealed_for(row), &envelope(row)).is_err(), "{}", row["name"]);
+    }
+}
+
+#[test]
+fn a_need_claims_field_that_cannot_be_sealed_is_named_and_its_value_is_not() {
+    let key = SealingKeyPair::generate().unwrap().sealing_key();
+    let sealed_for = NeedClaimSealedFor::internal("tgt_aaaaaaaaaa", "clm_c8f3k2m1x7qz4n6t0w5y9r3hb2");
+    let fields = [("url", "postgresql://"), ("user-name", "sk_live")].map(|(name, value)| (name.into(), value.into()));
+    let refused = seal_need_claim_values(&key, &sealed_for, &fields.into()).unwrap_err();
+    assert_eq!(refused, NeedClaimValuesError::Field("user-name".into()));
+    assert!(!refused.to_string().contains("sk_live"), "{refused}");
 }
 
 #[test]

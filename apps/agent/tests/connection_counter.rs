@@ -106,10 +106,15 @@ fn within() {
         assert_eq!(ask("/readyz").unwrap().0, 200);
         assert!(began.elapsed() < Duration::from_secs(2), "a probe is answered after {:?}", began.elapsed());
     }
+    // What it has to hold: pages of its executable, hundreds of megabytes in a debug build, are read again when the
+    // container runs short.
     let status = std::fs::read_to_string(format!("/proc/{}/status", sidecar.0.id())).unwrap();
-    let most = status.lines().find_map(|line| line.strip_prefix("VmHWM:")).unwrap();
-    let most: u64 = most.trim().trim_end_matches(" kB").parse().unwrap();
-    assert!(most < COUNTER_MEMORY_MIB * 1024, "it took {most} KiB");
+    let kib = |of: &str| -> u64 {
+        let line = status.lines().find_map(|line| line.strip_prefix(of)).unwrap();
+        line.trim().trim_end_matches(" kB").parse().unwrap()
+    };
+    let held = kib("VmHWM:") - kib("RssFile:");
+    assert!(held < COUNTER_MEMORY_MIB * 1024, "it took {held} KiB");
     drop(open);
     until_idle_for(1, "the last was closed");
 }

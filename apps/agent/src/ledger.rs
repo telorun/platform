@@ -40,6 +40,12 @@ pub enum Kind {
     Share,
     /// The token of a session's container engine in a cluster, kept until its workload stops; by the session's id.
     SessionEngine,
+    /// A need claim, as it was asked for.
+    NeedClaim,
+    /// What stands of the calls made for a need claim: what its values were answered for, or that it is gone.
+    NeedClaimRecord,
+    /// What the provisioner of an environment holding a need offering said it supplies; by the environment's id.
+    NeedOffering,
 }
 
 impl Kind {
@@ -59,6 +65,9 @@ impl Kind {
             Self::SessionWorkload => "session-workloads",
             Self::Share => "shares",
             Self::SessionEngine => "session-engines",
+            Self::NeedClaim => "need-claims",
+            Self::NeedClaimRecord => "need-claim-records",
+            Self::NeedOffering => "need-offerings",
         }
     }
 }

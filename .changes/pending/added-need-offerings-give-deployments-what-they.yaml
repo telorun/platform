@@ -1,0 +1,7 @@
+units:
+  apps/control-plane: Added
+body: |-
+  Need offerings give deployments what they need with nothing set by hand:
+  - register a provisioner's environment once
+  - TELO_CONTROL_PLANE_SEED_OFFERINGS has one deployed and registered
+  - the chart's agent may give listed projects' apps rights in their own namespace

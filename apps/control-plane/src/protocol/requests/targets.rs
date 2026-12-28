@@ -21,6 +21,7 @@ use crate::model::desired_items::{drop_item, put_item, target_topic, touch_targe
 use crate::model::drains::{self, is_destination, Drain};
 use crate::model::environments::{environment_by_id, environment_views, environments_where};
 use crate::model::forwards;
+use crate::model::need_offerings::refuse_held;
 use crate::model::placements::{any_target_by_id, facts_of, target_by_id};
 use crate::model::projects::project_view;
 use crate::model::rows::{AppRow, EnvironmentRow, ProjectRow, TargetRow};
@@ -303,6 +304,7 @@ pub async fn delete(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
 pub async fn drain(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
     let target = named(tx, call).await?;
     let body: SetDrain = call.body()?;
+    refuse_held(tx, "target_id", &target.id, "The target holds the environment of the need offering").await?;
     drains::drain(tx, &target, &body, &call.caller.principal, call.origin).await?;
     let drained = target_by_id(tx, &target.id).await?.ok_or_else(|| Failure::internal("a target is gone"))?;
     let to = drained.drain_to_target_id.clone();
@@ -545,6 +547,7 @@ pub async fn revoke(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
     tx.run("DELETE FROM agents WHERE target_id = ?", values![&target.id]).await?;
     tx.run("DELETE FROM enrollments WHERE target_id = ? AND used_at IS NULL", values![&target.id]).await?;
     call.audited(tx, "agent.revoked", ("target", &target.id), json!({})).await?;
+    crate::model::need_claims::agent_gone(tx, &target.id).await?;
     touch_target(tx, &target.id).await?;
     Ok(Answer::none())
 }

@@ -1,12 +1,13 @@
 # Claude
 
-This is the Telo platform: the control plane, the agent, the session router, Studio, the studio server
-and the authoring agent. It reads Telo's runtime, CLI, SDK and libraries as source from `telo/`, a git
+This is the Telo platform: the control plane, the agent, the session router, Studio, the studio server,
+the authoring agent and Telo's need provisioners. It reads Telo's runtime, CLI, SDK and libraries as source from `telo/`, a git
 submodule of `telorun/telo`.
 
 | Path | Holds |
 |---|---|
 | `apps/`, `packages/` | the platform's programs and crates |
+| `provisioners/` | need provisioners, one application per directory, deployed onto the platform like any host's own |
 | `docs/` | their user documentation, read where GitHub renders it |
 | `scripts/` | this repository's own scripts |
 | `telo/` | Telo, at the pinned commit |
@@ -67,7 +68,7 @@ A decided question leaves the plan: it reflects the current state, not its histo
 - **Every change to a released unit ships a fragment**:
   `node telo/cli/nodejs/bin/telo.mjs release add --unit <path> --kind <Kind> --body "…"` (`Added` | `Changed` | `Deprecated` | `Removed` | `Fixed` | `Security`). Never write or edit a fragment by hand — delete it and run the command again.
 - A body is one sentence, at most 200 characters, saying what a user can now do or no longer hits, named by its observable surface; several changes follow one summing sentence as `- ` lines. A session adds at most one fragment per unit and kind, merging into an uncommitted one.
-- Units: `apps/studio`, `apps/control-plane` and `apps/agent` (one version), `apps/studio-server`, `apps/authoring-agent`, `packages/agent-protocol`. A change to `apps/router`, `packages/sessions` or `packages/process-containment` ships its fragment on `apps/agent`, which carries them.
+- Units: `apps/studio`, `apps/control-plane` and `apps/agent` (one version), `apps/studio-server`, `apps/authoring-agent`, `packages/agent-protocol`, `provisioners/cnpg`. A change to `apps/router`, `packages/sessions` or `packages/process-containment` ships its fragment on `apps/agent`, which carries them.
 - **Breaking changes ship as minors** (`maxBump: minor`): write one as `Added` and describe the break. Never hand-edit a version.
 - `requires.telo` is never hand-written: `node telo/cli/nodejs/bin/telo.mjs release floor` measures it and `release check` holds it.
 - The platform releases from `main`: no release branches, candidates or cherry-picks. Only the merge of the release pull request releases; `RELEASING.md` holds the procedure, the credentials and the recovery.
@@ -95,7 +96,7 @@ The system prompt is Telo's `docs/authoring-primer.md`, staged from `telo/` at i
 
 ## Licensing
 
-Everything here is under the Sustainable Use License (`LICENSE`), and every directory under `apps/` and `packages/` carries its own copy. Telo's MIT packages never depend on anything here. Never relicense a package.
+Everything here is under the Sustainable Use License (`LICENSE`), and every directory under `apps/`, `packages/` and `provisioners/` carries its own copy. Telo's MIT packages never depend on anything here. Never relicense a package.
 
 ## Communicating
 

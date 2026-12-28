@@ -11,7 +11,7 @@ name: Release checks
 #   - every Studio server executable, each target on its own OS, and its files;
 #   - Studio's four desktop builds (Tauri) and the web build, held to the list of the release's assets:
 #     the same jobs the release runs, so a broken bundle is found before the merge;
-#   - the authoring agent's module, pushed to nowhere (`telo publish --dry-run`).
+#   - every moved unit's module, its `sources:` staged, pushed to nowhere (`telo publish --dry-run`).
 #
 # Only the units the pull request moves are built. A pull request that is not the release's passes
 # `Release PR results` at once. Merging the release pull request is what releases (`publish.yml`).
@@ -40,7 +40,7 @@ jobs:
       control-plane: ${{ steps.moved.outputs.control-plane }}
       studio-server: ${{ steps.moved.outputs.studio-server }}
       studio: ${{ steps.moved.outputs.studio }}
-      authoring-agent: ${{ steps.moved.outputs.authoring-agent }}
+      modules: ${{ steps.moved.outputs.modules }}
     steps:
       - name: Read the head
         id: scope
@@ -108,7 +108,7 @@ jobs:
             echo "control-plane=$(version apps/control-plane)"
             echo "studio-server=$(version apps/studio-server)"
             echo "studio=$(version apps/studio)"
-            echo "authoring-agent=$(version apps/authoring-agent)"
+            echo "modules=$(jq -r '[.[] | select(.ecosystem == "telo") | .key] | join(" ")' <<<"$UNITS")"
           } >> "$GITHUB_OUTPUT"
 
   # Called with `publish: false`: the publishing jobs of these workflows are skipped, so nothing is pushed.
@@ -149,10 +149,10 @@ jobs:
       commit: ${{ needs.scope.outputs.commit }}
       publish: false
 
-  authoring-agent:
-    name: The authoring agent's module
+  modules:
+    name: Modules
     needs: scope
-    if: needs.scope.outputs.authoring-agent != ''
+    if: needs.scope.outputs.modules != ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -169,13 +169,20 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       # Analyzes the manifest, measures its floor and compares its pin with the published one; pushes nothing.
-      - name: Publish the module as a dry run
-        run: node scripts/publish-module.mjs --unit apps/authoring-agent --dry-run
+      - name: Publish the modules as a dry run
+        env:
+          MODULES: ${{ needs.scope.outputs.modules }}
+        run: |
+          set -euo pipefail
+          for unit in $MODULES; do
+            node telo/cli/nodejs/bin/telo.mjs release stage --module "$unit"
+            node scripts/publish-module.mjs --unit "$unit" --dry-run
+          done
 
   # The one check to require: it passes at once on a pull request that is not the release's.
   results:
     name: Release PR results
-    needs: [scope, control-plane, studio-server, studio, authoring-agent]
+    needs: [scope, control-plane, studio-server, studio, modules]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:

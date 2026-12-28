@@ -1,0 +1,49 @@
+{
+  "description": "Frozen across agent releases by its generation: a claim relay is pinned to the agent image it was made of, so a newer agent writes this table and speaks these lines to an older program. The agent listens at `socketFile` and the relay connects; one JSON document a line each way. A change of any of it, or of what confines a relay, raises the generation, and an agent makes a relay of another generation anew.",
+  "generation": 1,
+  "arguments": [
+    "claim-relay",
+    "--directory",
+    "/claim-relay"
+  ],
+  "tableFile": "table.json",
+  "socketFile": "agent.sock",
+  "tables": [
+    {
+      "file": "{\"held\":false,\"ports\":{\"5432\":[\"10.214.0.2:5432\"],\"5433\":[]}}",
+      "digest": "c28c9ad5a6d2fe248deb09775b3c9c1bf15d8685720fe8935d24d2849bb16476"
+    },
+    {
+      "file": "{\"held\":true,\"ports\":{\"5432\":[]}}",
+      "digest": "b33b87ef9c31620aef64eb86ec29bb8702ac32aede4c79b063ffe93714db35e0"
+    }
+  ],
+  "requests": [
+    {
+      "request": 1,
+      "close": false
+    },
+    {
+      "request": 2,
+      "close": true
+    }
+  ],
+  "says": [
+    {
+      "answered": 0,
+      "table": null,
+      "failure": "the table cannot be read: no such file",
+      "taken": 0,
+      "carries": false,
+      "asked": false
+    },
+    {
+      "answered": 2,
+      "table": "b33b87ef9c31620aef64eb86ec29bb8702ac32aede4c79b063ffe93714db35e0",
+      "failure": null,
+      "taken": 7,
+      "carries": true,
+      "asked": true
+    }
+  ]
+}

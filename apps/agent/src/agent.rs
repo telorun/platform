@@ -30,6 +30,7 @@ use crate::holdings::Holdings;
 use crate::identity::Identity;
 use crate::ledger::LedgerError;
 use crate::log_tails::Tails;
+use crate::need_claims::NeedClaims;
 use crate::outbound::Trust;
 use crate::preparations::Preparations;
 use crate::random::random_hex;
@@ -84,6 +85,8 @@ pub struct Agent {
     reporting: Rc<Reporting>,
     preparations: Rc<Preparations>,
     updates: Rc<Updates>,
+    /// Where the driver lets claimants reach an offering.
+    need_claims: Option<Rc<NeedClaims>>,
     tails: Tails,
     options: Options,
     state: AgentState,
@@ -160,9 +163,18 @@ impl Agent {
         preparations.take().await;
         let run = random_hex::<16>()?;
         let updates = Rc::new(Updates::load(&state, options.config.update, replacement, context.clone()).await?);
-        let reporting =
-            Reporting::new(Rc::clone(&driver), context.clone(), Rc::clone(&preparations), Rc::clone(&updates), &state, run)
-                .await;
+        let faults = options.replaced.faults.clone();
+        let need_claims = NeedClaims::start(Rc::clone(&driver), context.clone(), faults).await.map_err(ledger)?;
+        let reporting = Reporting::new(
+            Rc::clone(&driver),
+            context.clone(),
+            Rc::clone(&preparations),
+            Rc::clone(&updates),
+            need_claims.clone(),
+            &state,
+            run,
+        )
+        .await;
         let reporting = Rc::new(reporting);
         tracing::info!(target = enrolled.target_name, control_plane = enrolled.control_plane, "running");
         Ok(Opening::Agent(Self {
@@ -175,6 +187,7 @@ impl Agent {
             reporting,
             preparations,
             updates,
+            need_claims,
             options,
             state,
             torn: Notify::new(),
@@ -342,11 +355,12 @@ impl Agent {
             self.torn.notify_one();
             return std::future::pending().await;
         }
-        let changed = self.context.holdings.take(&desired).await.map_err(ledger)?;
+        // Before the items: a task that looks meanwhile judges none of them by the settings before.
         if self.context.settings.borrow().as_ref() != Some(&desired.settings) {
             keep_settings(&self.state, &desired.settings).await?;
             *self.context.settings.borrow_mut() = Some(desired.settings.clone());
         }
+        let changed = self.context.holdings.take(&desired).await.map_err(ledger)?;
         // Every answer to an agent with the feature `sessions` names it, where the target has one.
         let base_domain_changed = *self.context.session_base_domain.borrow() != desired.session_base_domain;
         if base_domain_changed {
@@ -368,6 +382,9 @@ impl Agent {
         self.reporting.take(&desired).await;
         self.driver.features(&desired.features);
         self.driver.apply(&changed);
+        if let Some(need_claims) = &self.need_claims {
+            need_claims.take(&desired, &changed).await.map_err(ledger)?;
+        }
         // What is routed for each (the session hosts' route, the edge's own, the control plane's) follows it now,
         // not at the next tick.
         if edge_host_changed || base_domain_changed || control_plane_hosts_changed {

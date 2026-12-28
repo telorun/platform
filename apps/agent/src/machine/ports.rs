@@ -1,10 +1,11 @@
 //! **Loopback ports**, where a driver's workloads share the machine's own loopback (`Instances::host`): one
 //! allocator gives every port a workload listens on there — each declared port and the health listener of each
 //! instance — so that sessions, overlapping versions and the user's own programs never meet on one. What it gave
-//! is kept in the record of whoever holds it (an environment's run record, per version and slot) for as long as
-//! that is there; this is the machine-wide view of it, rebuilt from those records at each start. A port is
-//! looked at before every start, and one another program holds is given up for another. What the activator listens
-//! at on a machine is given the same way, of a range of its own. No Node twin.
+//! is kept in the record of whoever holds it (an environment's run record, per version and slot, or, for one that
+//! writes alone, from one version to the next) for as long as that is there; this is the machine-wide view of it,
+//! rebuilt from those records at each start. A port is looked at before every start, and one another program holds
+//! is given up for another. What the activator listens at on a machine is given the same way, of a range of its own.
+//! No Node twin.
 
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, TcpListener};

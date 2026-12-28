@@ -151,6 +151,7 @@ fn an_item_is_checked_as_its_agent_reads_it_in_an_answer() {
         ("forwards", DesiredKind::Forward),
         ("sessions", DesiredKind::Session),
         ("shares", DesiredKind::Share),
+        ("needClaims", DesiredKind::NeedClaim),
     ];
     let of_desired = |row: &&Value| row.get("document").is_none_or(|document| document == "desired");
     let answers = ["accepted", "carried", "strict"]
@@ -244,6 +245,31 @@ fn closures_are_named_by_what_they_are_made_from() {
             contract: identity["contract"].as_u64().unwrap(),
         });
         assert_eq!(key, row["key"], "{}", row["name"]);
+    }
+}
+
+#[test]
+fn a_need_claim_is_called_by_what_its_last_call_was_made_for() {
+    let vectors = vectors(include_str!("../conformance/need-claims.json"));
+    let basis = |given: &Value| NeedClaimBasis {
+        request: given["request"].as_str().unwrap().into(),
+        attempt: given["attempt"].as_u64().unwrap(),
+        sealing_key: given["sealingKey"].as_str().unwrap().into(),
+        offering_deployment_id: given["offeringDeploymentId"].as_str().unwrap().into(),
+    };
+    let state = |word: &Value| {
+        let states = [NeedClaimState::Pending, NeedClaimState::Ready, NeedClaimState::Failing];
+        states.into_iter().find(|state| state.as_str() == word).unwrap()
+    };
+    for row in rows(&vectors["calls"]) {
+        let last = row["last"].as_object().map(|last| (state(&last["state"]), basis(&last["madeFor"])));
+        let standing = need_claim_standing(
+            last.as_ref().map(|(state, basis)| (state, basis)),
+            row["askedAgain"].as_bool().unwrap(),
+            &basis(&row["now"]),
+        );
+        let wanted = NeedClaimStanding { state: state(&row["state"]), call: row["call"].as_bool().unwrap() };
+        assert_eq!(standing, wanted, "{}", row["name"]);
     }
 }
 

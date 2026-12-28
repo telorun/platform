@@ -32,7 +32,7 @@ async fn visit(bench: &Bench, running: &Running) -> TcpStream {
         let (port, to) = service.ports.first_key_value().unwrap();
         (service.address, *port, to[0])
     };
-    *bench.world.opened.borrow_mut().entry((service, port)).or_default() += 1;
+    *bench.world.opened.borrow_mut().entry((service, port, Whose::TheMachines)).or_default() += 1;
     running.tasks.run_until(TcpStream::connect(to)).await.unwrap()
 }
 

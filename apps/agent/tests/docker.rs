@@ -51,7 +51,9 @@ fn an_app_is_prepared_deployed_confined_and_rolled_back() {
             .iter()
             .map(|mount| (text(mount, "Destination"), mount["RW"] == true))
             .collect();
-        assert_eq!(mounts.iter().filter(|(_, writable)| !writable).collect::<Vec<_>>(), [&("/telo".to_owned(), false)]);
+        let mut read_only: Vec<_> = mounts.iter().filter(|(_, writable)| !writable).map(|(at, _)| at.as_str()).collect();
+        read_only.sort_unstable();
+        assert_eq!(read_only, ["/etc/group", "/etc/passwd", "/telo"]);
 
         let address = of.machine.address(&instances[0]);
         let shown = fetch(&format!("http://{address}:8080/env")).await.unwrap();
@@ -66,8 +68,8 @@ fn an_app_is_prepared_deployed_confined_and_rolled_back() {
             assert!(shown.lines().any(|shown| shown == line), "{line} in {shown}");
         }
         assert!(shown.lines().any(|line| line.starts_with("TELO_HOST_SECRET_SEED=") && line.len() > 40));
-        let wrote = docker(&["exec", &instances[0], "sh", "-c", "id -u; touch /x 2>/dev/null; touch /telo/x 2>/dev/null; ls /x /telo/x 2>&1 | wc -l; touch /tmp/x /state/x && echo written"]);
-        assert_eq!(wrote, format!("{uid}\n2\nwritten"));
+        let wrote = docker(&["exec", &instances[0], "sh", "-c", "id -u; id -un; touch /x 2>/dev/null; touch /telo/x 2>/dev/null; ls /x /telo/x 2>&1 | wc -l; touch /tmp/x /state/x && echo written"]);
+        assert_eq!(wrote, format!("{uid}\ntelo\n2\nwritten"));
 
         // Its output, without the secret.
         let logs = of.admin.read(&format!("environments/{}/logs?follow=false", of.environment)).await;

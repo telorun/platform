@@ -122,7 +122,23 @@ fn facts() -> Value {
         "certificateHosts": vec![host(); HOSTS],
         "refusedHosts": vec![host(); HOSTS],
         "details": json_of(DETAILS_BYTES),
+        "suppliedNeeds": vec![json!({ "type": need_type(), "label": free(64), "projectsSetting": word(256) }); SUPPLIED_NEEDS],
     })
+}
+
+fn need_type() -> Value {
+    json!({ "module": free(2048), "name": word(256) })
+}
+
+fn claimed_need() -> Value {
+    json!({
+        "path": word(1024), "version": free(256), "features": vec![free(NEED_FEATURE_CHARACTERS); NEED_FEATURES],
+        "parameters": json_of(NEED_PARAMETERS_BYTES),
+    })
+}
+
+fn need_claim_id() -> String {
+    format!("clm_{}", word(32))
 }
 
 /// The longest IP address there is.
@@ -224,6 +240,24 @@ fn share_item() -> Value {
     json!({ "shareId": word(12), "generation": 9_007_199_254_740_991_u64, "routes": vec![route; SHARE_HOSTS] })
 }
 
+fn need_claim_item() -> Value {
+    let envelope = json!({ "enc": word(64), "ciphertext": word(CIPHERTEXT_CHARACTERS) });
+    json!({
+        "needClaimId": need_claim_id(), "generation": 9_007_199_254_740_991_u64, "relation": "unlisted",
+        "state": "ready", "message": null, "internal": envelope, "external": envelope,
+        "held": {
+            "offeringEnvironmentId": id("env"), "claimantEnvironmentId": id("env"), "need": claimed_need(),
+        },
+    })
+}
+
+fn need_offering_item() -> Value {
+    json!({
+        "needOfferingId": id("nof"), "type": need_type(), "version": free(256),
+        "features": vec![free(NEED_FEATURE_CHARACTERS); NEED_FEATURES], "external": false, "message": null,
+    })
+}
+
 fn check_item() -> Value {
     let result = json!({ "code": free(64), "status": "fail", "message": free(MESSAGE_CHARACTERS) });
     json!({ "id": id("chk"), "generation": 1, "finishedAt": AT, "results": vec![result; CHECK_RESULTS] })
@@ -239,6 +273,8 @@ fn a_report_holds_its_worst_item_beside_the_agents_worst_facts() {
         ("forwards", forward_item()),
         ("sessions", session_item()),
         ("shares", share_item()),
+        ("needClaims", need_claim_item()),
+        ("needOfferings", need_offering_item()),
     ];
     let mut worst = 0;
     for (list, item) in items {
@@ -259,6 +295,8 @@ fn a_report_holds_its_worst_item_beside_the_agents_worst_facts() {
     body["forwards"] = json!([]);
     body["sessions"] = json!([]);
     body["shares"] = json!([]);
+    body["needClaims"] = json!([]);
+    body["needOfferings"] = json!([]);
     body["volumes"] = json!(vec![small; OBSERVED_ITEMS]);
     let bytes = serde_json::to_vec(&body).unwrap();
     assert!(read_observed(&bytes).is_ok() && bytes.len() <= OBSERVED_BYTES);
@@ -298,6 +336,7 @@ fn present_environment() -> Value {
     });
     json!({
         "state": "present", "environmentId": id("env"), "generation": 9_007_199_254_740_991_u64,
+        "projectId": id("prj"), "needOfferingId": id("nof"),
         "names": { "project": free(128), "stage": free(128), "app": free(128), "label": word(24) },
         "deployment": deployment_of(DEPLOYMENT_BYTES),
         "retained": [retained],
@@ -308,7 +347,7 @@ fn present_environment() -> Value {
 /// An answer at its worst but for its items.
 fn answer() -> Value {
     let mut answer = documents()["desired"].clone();
-    for list in ["deployments", "volumes", "preparations", "logTails", "checks", "forwards", "removed"] {
+    for list in ["deployments", "volumes", "preparations", "logTails", "checks", "forwards", "needClaims", "removed"] {
         answer[list] = json!([]);
     }
     answer["cursor"] = json!(free(256));
@@ -345,6 +384,20 @@ fn a_forward_with_every_route_is_an_item_within_its_bound() {
     let mut body = answer();
     body["forwards"] = json!([item]);
     read_desired(&serde_json::to_vec(&body).unwrap()).unwrap();
+}
+
+#[test]
+fn a_deployment_holds_the_longest_claim_ids_and_a_claim_the_most_a_need_asks() {
+    let mut deployment = documents()["desired"]["deployments"][0]["deployment"].clone();
+    let ids: Map<String, Value> =
+        (0..NEED_CLAIM_IDS).map(|at| (format!("a{at:01023}"), json!(need_claim_id()))).collect();
+    deployment["needClaimIds"] = Value::Object(ids);
+    check_deployment(&serde_json::to_vec(&deployment).unwrap()).unwrap();
+    let item = json!({
+        "state": "present", "needClaimId": need_claim_id(), "generation": 1, "attempt": 9_007_199_254_740_991_u64,
+        "offeringEnvironmentId": id("env"), "claimantEnvironmentId": id("env"), "need": claimed_need(),
+    });
+    check_desired_item(DesiredKind::NeedClaim, &serde_json::to_vec(&item).unwrap()).unwrap();
 }
 
 #[test]

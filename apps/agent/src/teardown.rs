@@ -239,6 +239,8 @@ async fn tell(identity: &Identity, config: &Config, certificates: Option<PathBuf
             forwards: Vec::new(),
             sessions: None,
             shares: None,
+            need_claims: None,
+            need_offerings: None,
         };
         match control_plane.observed(&observed).await {
             Ok(_) | Err(CallError::Unauthorized) => return,

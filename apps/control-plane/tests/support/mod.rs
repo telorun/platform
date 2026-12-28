@@ -518,9 +518,14 @@ pub struct Archive {
 }
 
 pub fn archive(name: &str, content: &[u8]) -> Archive {
+    archive_at(name, "app/telo.yaml", content)
+}
+
+/// The same, its manifest at `entry`.
+pub fn archive_at(name: &str, entry: &str, content: &[u8]) -> Archive {
     use telorun_application_archive::*;
     let module = ArchiveModule {
-        path: "app/telo.yaml".to_owned(),
+        path: entry.to_owned(),
         name: name.to_owned(),
         kind: ArchiveModuleKind::Application,
     };
@@ -530,11 +535,11 @@ pub fn archive(name: &str, content: &[u8]) -> Archive {
             name: name.to_owned(),
             version: None,
         },
-        entry: "app/telo.yaml".to_owned(),
+        entry: entry.to_owned(),
         modules: vec![module],
     };
     let file = ArchiveFile {
-        path: "app/telo.yaml".to_owned(),
+        path: entry.to_owned(),
         executable: false,
         size: content.len() as u64,
     };
@@ -1136,6 +1141,7 @@ pub async fn every_item_reads(running: &Running) {
             "log_tail" => "logTails",
             "check" => "checks",
             "forward" => "forwards",
+            "need_claim" => "needClaims",
             other => panic!("an item of the kind {other}"),
         };
         let item: Value = serde_json::from_str(
@@ -1148,6 +1154,7 @@ pub async fn every_item_reads(running: &Running) {
             "controlPlaneSealingKey": { "kty": "OKP", "crv": "X25519", "x": "A".repeat(43) },
             "release": null, "settings": { "generation": 1, "values": {}, "grants": [] }, "teardown": null,
             "deployments": [], "volumes": [], "preparations": [], "logTails": [], "checks": [], "forwards": [],
+            "needClaims": [],
         });
         answer[list] = json!([item]);
         if let Err(refused) = telo_agent_protocol::read_desired(answer.to_string().as_bytes()) {

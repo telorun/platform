@@ -13,16 +13,20 @@ import { pathJoin } from "../../loader/paths";
 import { useDiagnosticsContext } from "../diagnostics/DiagnosticsContext";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { NeedClaimsSection } from "./NeedClaimsSection";
+import { NeedsPanel } from "./NeedsPanel";
 import { ScaleToZeroControl } from "./ScaleToZeroControl";
 
-type Panel = "history" | "logs" | "variables";
+type Panel = "history" | "logs" | "variables" | "needs" | "claims";
+
+const PANEL_NAMES: Record<Panel, string> = { history: "History", logs: "Logs", variables: "Variables", needs: "Needs", claims: "Need claims" };
 
 const MAX_LOG_LINES = 500;
 
 /**
  * One environment of the application: where it runs, its address, what it is doing and the actions a
- * deployer takes — history, logs followed live, variables (names only), rollback, and Resume for a
- * suspended one. Targets, tokens and removing an app stay in the CLI and on the host.
+ * deployer takes — history, logs followed live, variables (names only), needs and their claims, rollback,
+ * and Resume for a suspended one. Targets, tokens and removing an app stay in the CLI and on the host.
  */
 export function EnvironmentPanel({ view, onChanged, rootDir }: { view: EnvironmentView; onChanged: () => void; rootDir?: string }) {
   const { controlPlane, environment, stage, project } = view;
@@ -32,6 +36,13 @@ export function EnvironmentPanel({ view, onChanged, rootDir }: { view: Environme
   const [message, setMessage] = useState<string | null>(null);
   const [isolated, setIsolated] = useState<boolean | null>(null);
   const rollbackable = client.supports("rollback");
+  const panels: Panel[] = [
+    "history",
+    "logs",
+    "variables",
+    ...(client.supports("needs") && client.supports("needOfferings") ? (["needs"] as const) : []),
+    ...(client.supports("needClaims") ? (["claims"] as const) : []),
+  ];
 
   useEffect(() => {
     const control = new AbortController();
@@ -111,10 +122,10 @@ export function EnvironmentPanel({ view, onChanged, rootDir }: { view: Environme
             Roll back
           </Button>
         )}
-        {(["history", "logs", "variables"] as const).map((name) => (
-          <Button key={name} size="xs" variant="ghost" onClick={() => setPanel(panel === name ? null : name)}>
+        {panels.map((name) => (
+          <Button key={name} size="xs" variant="ghost" aria-expanded={panel === name} onClick={() => setPanel(panel === name ? null : name)}>
             {panel === name ? <ChevronDown /> : <ChevronRight />}
-            {name === "history" ? "History" : name === "logs" ? "Logs" : "Variables"}
+            {PANEL_NAMES[name]}
           </Button>
         ))}
       </div>
@@ -122,6 +133,8 @@ export function EnvironmentPanel({ view, onChanged, rootDir }: { view: Environme
       {panel === "history" && <HistoryPanel view={view} rootDir={rootDir} />}
       {panel === "logs" && <LogsPanel view={view} />}
       {panel === "variables" && <VariablesPanel view={view} onChanged={onChanged} />}
+      {panel === "needs" && <NeedsPanel view={view} onChanged={onChanged} />}
+      {panel === "claims" && <NeedClaimsSection view={view} />}
     </section>
   );
 }

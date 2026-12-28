@@ -41,6 +41,8 @@
 !telo/packages/http-transport/src
 !telo/packages/oci-client/rust/Cargo.toml
 !telo/packages/oci-client/rust/src
+!telo/packages/provisioner-protocol/Cargo.toml
+!telo/packages/provisioner-protocol/src
 !telo/packages/release-signature/rust/Cargo.toml
 !telo/packages/release-signature/rust/src
 !telo/packages/release-signature/rust/build.rs

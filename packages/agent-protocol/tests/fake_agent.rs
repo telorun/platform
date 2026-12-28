@@ -184,9 +184,13 @@ async fn started() -> Running {
 
 impl Running {
     async fn agent(&self) -> FakeAgent {
+        self.agent_of(FakeAgentOptions::default()).await
+    }
+
+    async fn agent_of(&self, options: FakeAgentOptions) -> FakeAgent {
         let token = self.plane.lock().unwrap().token.clone();
         let client = HttpClient::tcp(None, EgressPolicy::open());
-        FakeAgent::enroll(client, &token, FakeAgentOptions::default()).await.unwrap()
+        FakeAgent::enroll(client, &token, options).await.unwrap()
     }
 
     /// The desired state of the vectors, sealed to the agent, changed by `change`.
@@ -224,6 +228,13 @@ impl Running {
         let plane = self.plane.lock().unwrap();
         let carried = plane.observed.iter().rev().flat_map(|observed| &observed.environments);
         carried.into_iter().find(|one| one.environment_id == id).cloned()
+    }
+
+    /// A need claim as the last report that carried it said.
+    fn need_claim(&self, id: &str) -> ObservedNeedClaim {
+        let plane = self.plane.lock().unwrap();
+        let mut carried = plane.observed.iter().rev().filter_map(|observed| observed.need_claims.as_ref()).flatten();
+        carried.find(|one| one.need_claim_id == id).unwrap().clone()
     }
 
     fn preparation(&self) -> ObservedPreparation {
@@ -406,4 +417,134 @@ async fn it_tears_down_reports_once_and_forgets_who_it_is() {
     running.plane.lock().unwrap().revoked = true;
     assert_eq!(agent.step().await.unwrap_err().code(), Some("unauthorized"));
     assert!(agent.gone());
+}
+
+const CLAIM: &str = "clm_c8f3k2m1x7qz4n6t0w5y9r3hb2";
+/// Absent in the desired state of the vectors.
+const GONE: &str = "clm_c5t0b8n2y6mr1x9d4k7w3qh0zf";
+
+/// An agent that speaks of need claims and supplies a need type itself.
+fn claiming() -> FakeAgentOptions {
+    let mut options = FakeAgentOptions { features: vec![NEED_CLAIMS_FEATURE.into()], ..FakeAgentOptions::default() };
+    let need_type = NeedType { module: "oci://ghcr.io/telorun/kubernetes".into(), name: "NamespaceAccess".into() };
+    let setting = "namespaceAccess.allowedProjectIds".to_owned();
+    options.facts.supplied_needs =
+        Some(vec![SuppliedNeed { r#type: need_type, label: "namespace access".into(), projects_setting: setting }]);
+    options
+}
+
+#[tokio::test]
+async fn it_answers_need_claims_as_its_script_says_and_keeps_what_was_answered() {
+    let running = started().await;
+    let mut agent = running.agent_of(claiming()).await;
+    let keys = SealingKeyPair::generate().unwrap();
+    let want = |revision: &str, change: &dyn Fn(&mut Value)| {
+        running.want(revision, |desired| {
+            desired["features"] = json!([NEED_CLAIMS_FEATURE]);
+            desired["controlPlaneSealingKey"] = serde_json::to_value(keys.sealing_key()).unwrap();
+            change(desired);
+        });
+    };
+    let refusal = Outcome { code: "need_claim_unavailable".into(), message: "no such feature".into(), detail: None };
+    want("r-1", &|_| {});
+    agent.poll().await.unwrap();
+    agent.step().await.unwrap();
+    // The offering's environment serves nothing yet.
+    let waiting = running.need_claim(CLAIM);
+    assert_eq!((waiting.state, waiting.internal), (NeedClaimState::Pending, None));
+    assert!(waiting.message.is_some(), "it says what it waits for");
+    // Nor can a claim it never knew be deleted there, whatever the provisioner would answer.
+    let deleting = running.need_claim(GONE);
+    assert_eq!((deleting.state, deleting.message), (NeedClaimState::Deleting, waiting.message));
+    agent.script().lock().unwrap().need_claim_deletions = Scripted::Waits;
+    agent.step().await.unwrap();
+    agent.step().await.unwrap();
+    let ready = running.need_claim(CLAIM);
+    assert_eq!((ready.state, ready.generation, ready.external), (NeedClaimState::Ready, 3, None));
+    let sealed_for = NeedClaimSealedFor::internal("tgt_0000000001", CLAIM);
+    let opened = keys.open_need_claim_values(&sealed_for, &ready.internal.unwrap()).unwrap();
+    assert!(opened.values["url"].value.contains(CLAIM));
+    let offerings = running.last().need_offerings.unwrap();
+    assert_eq!(offerings[0].need_offering_id, "nof_0000000001");
+    assert_eq!(offerings[0].version.as_deref(), Some("18.7.0"));
+
+    // Once answered the values are let go of, and a restart says that they stand.
+    agent.step().await.unwrap();
+    assert_eq!(running.last().need_claims, None);
+    agent.restarted().unwrap();
+    agent.step().await.unwrap();
+    let again = running.need_claim(CLAIM);
+    assert_eq!((again.state, again.internal), (NeedClaimState::Ready, None));
+    // A control plane that asks for everything is given them again.
+    running.plane.lock().unwrap().resend = true;
+    agent.step().await.unwrap();
+    agent.step().await.unwrap();
+    assert!(running.need_claim(CLAIM).internal.is_some());
+
+    // Another attempt is another call; what refused it is asked again at the next one alone.
+    agent.script().lock().unwrap().need_claims = Scripted::Fails(refusal);
+    let attempt = |generation: u64, attempt: u64| {
+        move |desired: &mut Value| {
+            desired["needClaims"][0]["generation"] = generation.into();
+            desired["needClaims"][0]["attempt"] = attempt.into();
+        }
+    };
+    want("r-2", &attempt(4, 0));
+    agent.poll().await.unwrap();
+    agent.step().await.unwrap();
+    let same = running.need_claim(CLAIM);
+    assert_eq!((same.state, same.generation), (NeedClaimState::Ready, 4));
+    want("r-3", &attempt(5, 1));
+    agent.poll().await.unwrap();
+    agent.step().await.unwrap();
+    let refused = running.need_claim(CLAIM);
+    assert_eq!((refused.state, refused.message.as_deref()), (NeedClaimState::Failing, Some("no such feature")));
+    agent.script().lock().unwrap().need_claims = Scripted::Succeeds;
+    agent.step().await.unwrap();
+    assert_eq!(running.last().need_claims, None);
+    want("r-4", &attempt(6, 1));
+    agent.poll().await.unwrap();
+    agent.step().await.unwrap();
+    assert_eq!(running.need_claim(CLAIM).state, NeedClaimState::Ready);
+
+    // A store that lost the claim is told what takes it back; what is deleted holds nothing.
+    agent.script().lock().unwrap().need_claim_deletions = Scripted::Succeeds;
+    want("r-5", &|desired| desired["needClaims"].as_array_mut().unwrap().truncate(0));
+    agent.poll().await.unwrap();
+    agent.step().await.unwrap();
+    let unlisted = running.need_claim(CLAIM);
+    assert_eq!(unlisted.relation, Relation::Unlisted);
+    assert_eq!(unlisted.held.unwrap().offering_environment_id, "env_0000000001");
+    let gone = running.need_claim(GONE);
+    assert_eq!((gone.state, gone.held), (NeedClaimState::Absent, None));
+}
+
+#[tokio::test]
+async fn it_says_nothing_of_need_claims_until_the_control_plane_speaks_of_them() {
+    let running = started().await;
+    let mut agent = running.agent_of(claiming()).await;
+    assert_eq!(running.plane.lock().unwrap().enrolled.as_ref().unwrap().facts.supplied_needs, None);
+    // The ledger holds the environment ahead, so its deployment is told whole.
+    let ahead = |features: Value| {
+        move |desired: &mut Value| {
+            desired["features"] = features;
+            desired["deployments"][0]["generation"] = 3.into();
+        }
+    };
+    running.want("r-1", |_| {});
+    agent.poll().await.unwrap();
+    running.want("r-2", ahead(json!([])));
+    agent.poll().await.unwrap();
+    let told = |observed: Observed| {
+        let held = observed.environments[0].held.clone().unwrap().deployment.unwrap().need_claim_ids;
+        let said = (observed.need_claims.is_some(), observed.need_offerings.is_some());
+        (held.is_some(), said, observed.facts.supplied_needs.is_some())
+    };
+    for _ in 0..3 {
+        agent.step().await.unwrap();
+    }
+    assert_eq!(told(agent.observed().unwrap()), (false, (false, false), false));
+    running.want("r-3", ahead(json!([NEED_CLAIMS_FEATURE])));
+    agent.poll().await.unwrap();
+    assert_eq!(told(agent.observed().unwrap()), (true, (true, true), true));
 }

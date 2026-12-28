@@ -26,6 +26,7 @@ pub mod log;
 pub mod log_lines;
 pub mod log_tails;
 pub mod machine;
+pub mod need_claims;
 pub mod outbound;
 pub mod platform;
 pub mod preparations;

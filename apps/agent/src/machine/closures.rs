@@ -260,39 +260,48 @@ impl Closures {
         sent
     }
 
-    /// Removes every closure but those of `keep`, and what was left unfinished of any.
-    pub async fn retain(&self, keep: &BTreeSet<String>) -> io::Result<()> {
-        let busy: BTreeSet<String> =
-            self.turns.borrow().keys().chain(keep).filter_map(|digest| hex_of(digest).ok()).collect();
+    /// Everything there is of closures, whole or not.
+    pub async fn there(&self) -> io::Result<Vec<PathBuf>> {
         let directory = self.directory.clone();
-        blocking(move || {
-            let entries = match std::fs::read_dir(&directory) {
-                Ok(entries) => entries,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-                Err(error) => return Err(error),
-            };
-            for entry in entries {
-                let entry = entry?;
-                let name = entry.file_name().to_string_lossy().into_owned();
-                let of = name.split('.').next().unwrap_or_default();
-                if busy.contains(of) {
-                    continue;
-                }
-                if entry.file_type()?.is_dir() {
-                    // Never half there under its name.
-                    let going = directory.join(format!("{of}.going"));
-                    if entry.path() != going {
-                        remove_tree(&going)?;
-                        std::fs::rename(entry.path(), &going)?;
-                    }
-                    remove_tree(&going)?;
-                } else {
-                    remove_file(&entry.path())?;
-                }
-            }
-            Ok(())
+        blocking(move || match std::fs::read_dir(&directory) {
+            Ok(entries) => entries.map(|entry| Ok(entry?.path())).collect(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(error),
         })
         .await
+    }
+
+    /// Takes from under its name each of `there` that is of no closure of `keep` nor of one being fetched: a closure
+    /// is never half there under its name. What [`Self::sweep`] is to remove. Renames and unlinks alone, on the
+    /// caller's thread, so that what `keep` was judged by holds throughout.
+    pub fn retire(&self, keep: &BTreeSet<String>, there: Vec<PathBuf>) -> io::Result<Vec<PathBuf>> {
+        let busy: BTreeSet<String> =
+            self.turns.borrow().keys().chain(keep).filter_map(|digest| hex_of(digest).ok()).collect();
+        let mut going = Vec::new();
+        for path in there {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let of = name.split('.').next().unwrap_or_default();
+            if busy.contains(of) {
+                continue;
+            }
+            if !path.is_dir() {
+                remove_file(&path)?;
+                continue;
+            }
+            let renamed = self.directory.join(format!("{of}.going"));
+            if path == renamed {
+                going.push(renamed);
+            } else if !renamed.exists() {
+                // One left half removed is swept first, and this one by the next collection.
+                std::fs::rename(&path, &renamed)?;
+                going.push(renamed);
+            }
+        }
+        Ok(going)
+    }
+
+    pub async fn sweep(&self, going: Vec<PathBuf>) -> io::Result<()> {
+        blocking(move || going.iter().try_for_each(|path| remove_tree(path))).await
     }
 }
 

@@ -5,6 +5,9 @@ runs in a pod of that cluster, holds the cluster rights alone, and makes each de
 environment a namespace of its own. It drives the cluster it runs in and no other: no
 cluster credential ever leaves it.
 
+[Need offerings](need-offerings.md) give apps there their own databases and the like, with nothing typed by hand
+(see [Need offerings](#need-offerings) for how they work in a cluster).
+
 ## Requirements
 
 - Kubernetes 1.30 or newer, with Linux nodes.
@@ -154,14 +157,17 @@ has no right to delete, and `helm uninstall` finishes the job.
 
 ## The rights it holds
 
-The agent holds rights inside a namespace only in the namespaces it makes and, for the routes of its control plane's hosts and its own Deployment, in its release namespace. The chart gives
+The agent holds rights inside a namespace only in the namespaces it makes and, for the routes of its control plane's hosts and its own Deployment, in its release namespace. Outside those it reads two objects by name: the Gateway `gateway.name` names, and the EndpointSlice `kubernetes` of `default`, which says at which ports the API server is reached. The chart gives
 its service account two ClusterRoles:
 
 - `<helm release>-cluster`, bound across the cluster: making and removing namespaces and
-  watching them, listing nodes and IngressClasses, reading the Gateway `gateway.name` names,
+  watching them, listing nodes and IngressClasses, reading the two objects above,
   and writing a RoleBinding — the one that binds the role below, and no other;
 - `<helm release>-namespace`, which the chart never binds: what the agent does inside a
-  namespace of its own (its objects, its pods, a preparation's or a copy's Job, its Lease).
+  namespace of its own (its objects, its pods, a preparation's or a copy's Job, its Lease), and
+  what gives an application [namespace access](#namespace-access) there: writing ServiceAccounts,
+  Roles and RoleBindings, with `escalate` and `bind` on the Role `app`, since the agent does not
+  hold the rules it gives.
 
 Each namespace it makes is set up in order: made under `restricted`, then the RoleBinding
 `agent` there, binding `<helm release>-namespace` to the agent's own service account, and
@@ -179,6 +185,20 @@ take another's), deleted only when it carries it, and the RoleBinding `agent` is
 only in a namespace that carries it. A namespace without the label is refused like one of
 another install; `deploy.telo.run/machine` decides none of it. `cluster_rights` proves
 this with a dry run of `<prefix>-check-a` labelled with another install's value.
+
+What gives an application rights is confined to that application: a ServiceAccount, a Role and
+a RoleBinding other than `agent` are written, changed and deleted only where they are named `app`
+in a namespace `<prefix>-app-…` of this install, and that RoleBinding binds the Role `app` to the
+account `app` of its own namespace and nothing else. The RoleBinding `agent` is never the agent's
+to delete. What that account may do beyond its namespace is held by the same policy: see
+[Namespace access](#namespace-access).
+
+A NetworkPolicy the agent writes in its release namespace, where they guard its own pod, is an
+offering's (see [Need offerings](#need-offerings)): named `<helm release>-offering-` and 16
+lowercase hex digits, owned by the Service `<helm release>-relay` alone, selecting the agent's pod,
+with no way out and no address range, admitting only namespaces `<prefix>-app-…` labelled with this
+install, each by its name, and only at single TCP ports from 10000 to 29999. The agent changes or
+deletes no other there; a dry run of a NetworkPolicy `x` is refused by the policy.
 
 The routes the agent may write in its release namespace are confined too, since that
 namespace is one you may share with other things: an Ingress or HTTPRoute there is named
@@ -330,7 +350,8 @@ instance is a pod that:
 
 - runs as user and group 1000, never root, with every capability dropped, no privilege
   escalation, the runtime's default seccomp profile and a read-only root;
-- mounts no service-account token;
+- mounts no service-account token, unless its version is given
+  [namespace access](#namespace-access);
 - writes only to its state directory (`/state`, gone with the pod), its volumes below
   it (each its claim's `files/`), and `/tmp`;
 - reads the version it runs at `/telo`, read-only, which its init container `closure`
@@ -361,6 +382,98 @@ cannot be reached, so the volume never has two writers.
 - in, where the version declares a TCP port open to the network: those ports and its
   sidecar's port `status`, from the agent's own pod alone (NetworkPolicy `wakeable`; see
   [Scale to zero](scale-to-zero.md#kubernetes)).
+
+Three more policies, and two more ways out, come with [need offerings](#need-offerings) and
+[namespace access](#namespace-access).
+
+## Need offerings
+
+An environment that holds a [need offering](need-offerings.md) is reached at its Service `app`,
+`app.<prefix>-app-<release>.svc`, which has an entry for every port open to the network but the
+provisioner's. An entry's number is the one the port was first declared with, and stays the same
+for the life of the environment whatever later versions declare; it changes only where a port
+with a public address has to have that number, and claims are then made again. The provisioner's
+own port has no entry: the agent calls it on a pod, and a deployment that gives it a public
+address fails with `routing_unavailable`.
+
+| NetworkPolicy | There while | Selects | Admits |
+| --- | --- | --- | --- |
+| `offering` | the environment holds an offering | the application's pods | in: the agent's pod to the provisioner's port, the namespaces of the environments that claim from it to the other ports |
+| `provisioned` | a version that runs has namespace access | every pod the agent did not make: those a provisioner has made there | in: that namespace and the claimants'; out: the cluster's DNS, that namespace and the API server |
+| `egress` | always | the application's pods | gains the namespaces of the offerings the environment claims from, with the agent's pod at ports 10000 to 29999, and, with namespace access, the API server |
+
+- A deployment that uses a claim starts only once the offering's policies admit its application,
+  what runs going on meanwhile, and fails with `apply_failed` after 15 minutes. It waits only for
+  the offerings of the claims it uses: one that drops a need, or takes it from another offering, is
+  not held back by the offering it leaves. Nobody but the claiming applications reaches the
+  offering, sessions included.
+- **An offering whose environment [scales to zero](scale-to-zero.md#kubernetes) sleeps** while
+  nobody is connected to it, and a connection of an application that claims from it starts it, as a
+  call of the agent's to its provisioner does. Meanwhile the connections are led to the agent's pod,
+  which admits those applications by a NetworkPolicy of its own per offering,
+  `<helm release>-offering-<16 hex digits>` in the release namespace: their namespaces, at the TCP
+  ports held for that offering and no other. It is owned by the Service `<helm release>-relay`, so it
+  goes with the chart and is written again after an install, and a teardown that leaves the chart
+  removes it. A connection held while it starts is carried by the agent until it closes, so an update
+  of the agent cuts it.
+- **PostgreSQL:** [`cnpg-provisioner`](../provisioners/cnpg/README.md) needs the CloudNativePG
+  operator 1.30 or newer in the cluster, and namespace access for its project.
+
+### Namespace access
+
+An application that declares the need
+[`Kubernetes.NamespaceAccess`](https://github.com/telorun/telo/blob/main/modules/kubernetes/docs/namespace-access.md)
+acts in its environment's own namespace, as a provisioner that drives an operator does. It is
+given only to environments of the projects the target lists, by id; with none listed, to nobody:
+
+```sh
+telo deploy targets update k8s-1 --set 'namespaceAccess.allowedProjectIds=["prj_3kLm8NbV0x2Qa7Rt5Yw1Ze"]'
+```
+
+A deployment of any other project that needs it fails with `inputs_missing`, saying that the
+target does not allow namespace access for the project. For one of a listed project the agent
+makes, in that namespace, the ServiceAccount `app`, the Role `app` holding exactly the rules the
+version asks for, and the RoleBinding `app`. The version's pods run as that account, with a token
+the kubelet replaces mounted into the application's container alone, and read the need's fields
+from their variables. An application that does not declare the need runs as any other: no token
+and no rights.
+
+- **Listing a project is trusting it with its namespaces.** An application allowed to read Secrets
+  also reads those the agent copies there: the image pull secrets, and with
+  `routing.ingressTlsSecret` **the certificate and private key of the edge**. One allowed to
+  write NetworkPolicies or pods decides who reaches its namespace.
+- **What would reach beyond its namespace is refused**, whatever its rules allow, by the admission
+  policy `<helm release>-confinement`, as it is to the agent. The account `app`
+  - gives no rights and is routed by the agent alone: it writes no ServiceAccount, Role or
+    RoleBinding, no Ingress, no object of the Gateway API, no EndpointSlice or Endpoints, which it
+    does not delete either, no status of a Service, a pod, a claim, an Ingress or a route, and
+    nothing of its Namespace, its status and finalizers included, so its `restricted` standard
+    stays;
+  - makes Services that lead to its own pods: none with `externalIPs`, `loadBalancerIP`, an
+    `externalName`, or an annotation, which a load balancer or a DNS controller would follow, but
+    the `cloud.google.com/neg: {"ingress":true}` GKE puts on Services itself. One of type
+    `LoadBalancer` is allowed;
+  - claims no volume by name and no data source of another namespace, and neither does a
+    StatefulSet or a pod it makes;
+  - writes NetworkPolicies that let others in, and none with a way out;
+  - changes or deletes no NetworkPolicy, Service or claim the agent made there.
+- **What it asks others to do is not refused.** An operator that acts on a custom resource does so
+  with its own rights: it may make a `LoadBalancer` with any address, a route or a volume, or read a
+  Secret of another namespace, for whatever the resource says. Allow a project whose applications
+  write custom resources only where you would let it ask that operator yourself. Its pods, their
+  priority and what they take of the nodes are bounded by nothing of Telo's: set a ResourceQuota
+  where that matters.
+- **The API server is admitted by its ports, with no address**: 443 and the ports of its
+  endpoints (6443 on many clusters), since networks disagree on whether an address range matches
+  it. An application with the access, and the pods it makes, therefore reach *any* address at
+  those ports, those of `network.egressExcept` included. Where the EndpointSlice `kubernetes` of
+  `default` is not there, the ports are not known and the deployment fails with `apply_failed`.
+- **Taking a project off the list** removes the Role and the RoleBinding at once. Pods run on, and
+  what they ask of the API server is answered 403. What a provisioner made keeps serving, since
+  `provisioned` stays until a version without the need runs or the environment is deleted, and new
+  claims wait. Listing it again gives the rights back. Neither restarts a pod.
+- **An agent that updated itself under a chart from before this** has no right to give it: its
+  target offers no namespace access until `helm upgrade`, which the agent notices by itself.
 
 ## How objects are kept
 
@@ -438,7 +551,9 @@ from a volume copy's pods (`deploy.telo.run/role: copy` in a namespace of
 (`deploy.telo.run/role: session-slot` in a namespace of `deploy.telo.run/role: session`, see
 [Session containers](#session-containers)) alone, every one of those namespaces labelled
 `deploy.telo.run/install: <helm release>` too.
-It also admits ports 20000 to 29999, where the agent holds the connections of environments that [sleep](scale-to-zero.md#kubernetes), from the routing layer's data plane and `telo-edge` alone.
+It also admits ports 20000 to 29999, where the agent holds the connections of environments that [sleep](scale-to-zero.md#kubernetes), from the routing layer's data plane and `telo-edge` alone. The applications that claim from an
+offering reach the ports of that offering there by a policy the agent keeps beside this one (see
+[Need offerings](#need-offerings)).
 The agent answers there only the address of a preparation pod it knows to be running,
 and only what that preparation may ask: registry and source reads through the control
 plane, one read of its own application archive, and one upload of its result.
@@ -642,7 +757,7 @@ Deployment: an image the agent set would be reverted at the controller's next sy
 | Check | Passes when |
 | --- | --- |
 | `cluster_version` | The API server is Kubernetes 1.30 or newer. |
-| `cluster_rights` | The agent's account may do across the cluster what the driver does there, and in `telo-state` what it does in each namespace it makes, binding `<helm release>-namespace` among it. It may not read `kube-system`'s Secrets or pods, create a pod there, list every namespace's Secrets, or bind or escalate any other role. Server-side dry runs of the RoleBinding `agent` in `kube-system`, of deleting the agent's own namespace, of an EndpointSlice there labelled for another Service than the relay, of an EndpointSlice `x` in `telo-state`, and of making `telo-check-a` labelled `deploy.telo.run/install` with another install's value, are refused by its confinement policy. Each right it lacks or holds beyond these is named. |
+| `cluster_rights` | The agent's account may do across the cluster what the driver does there, and in `telo-state` what it does in each namespace it makes, binding `<helm release>-namespace` among it, and, once `namespaceAccess.allowedProjectIds` lists a project, what giving [namespace access](#namespace-access) takes; in its own namespace, it may write the NetworkPolicies of [offerings](#need-offerings). It may not read `kube-system`'s Secrets or pods, create a pod, a ServiceAccount or a Role there, delete a RoleBinding there, list every namespace's Secrets, or bind or escalate any other role. Server-side dry runs of the RoleBinding `agent` in `kube-system`, of deleting the agent's own namespace, of an EndpointSlice there labelled for another Service than the relay, of an EndpointSlice `x` in `telo-state`, of a NetworkPolicy `x` in the agent's own namespace, of a ServiceAccount, a Role and a RoleBinding `app` there, and of making `telo-check-a` labelled `deploy.telo.run/install` with another install's value, are refused by its confinement policy. Each right it lacks or holds beyond these is named. |
 | `cluster_network_policy` | Real connections show policies enforced. A pod listens in `telo-check-a` behind a deny-all policy and a policy admitting `telo-check-c`. A pod in `telo-check-b` must not reach it, and one in `telo-check-c` must. |
 | `cluster_closure_storage` | The closure store's StorageClass is there (the one named, or the cluster's default), its claim is bound, and the store answers. |
 

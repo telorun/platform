@@ -1,0 +1,385 @@
+{
+  "sealing": {
+    "privateKey": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+    "targetId": "tgt_0000000001",
+    "needClaimId": "clm_c8f3k2m1x7qz4n6t0w5y9r3hb2",
+    "opened": [
+      {
+        "name": "the values for claimants on the target",
+        "set": "internal",
+        "envelope": {
+          "enc": "17XoHTNuV4sTuNcG6C0GHjA4yWvOZs3PUNVmuW3buhA",
+          "ciphertext": "UvkEzrFPYtbELhfd9wJ5dbmchgSuvmRYHe5-UUcw0woS2EPoSf4bMmIE4hXaJ48PEzhfX7Dwrb6IqS2EiDwQ8cQ2BlwslAns4YNz31bNoMTbjJrM9bv0N1I4S_SLFBwsXxqAttShWqVWHrWWJEy2Z-wvsmNmvMBvjhsH1mCFKpaQroWgApvCf46AbyzmbCQ9rNW4NskC"
+        },
+        "fields": {
+          "url": "postgresql://c8f3k2m1x7qz4n6t0w5y9r3hb2:p%C5%82@10.70.0.2:5432/c8f3k2m1x7qz4n6t0w5y9r3hb2"
+        }
+      },
+      {
+        "name": "those for claimants on other targets",
+        "set": "external",
+        "envelope": {
+          "enc": "ehpOcJvwhaxJSroEabmx7aCrH3ixaqu3n_7akGI-hSI",
+          "ciphertext": "Huq9Nh51u0R27YFYP_3K3WD2FbAa3-VNR1ztSV2Je7ib7Hf3Fl4yMUZbrSdQi8sogYVttA7Gd0g2WoXmScOWuPpqFR2Xj2x7C4-1jqyCuAI6c3PKyCCZbqBw0r_0wYJVF3K9zEMhrsQeEtR_jmMt8P_DfZcJNrCV4ZExhgfPy6Hdizc0QPGknpKB8elw0QX1FvzfPhXDqh8"
+        },
+        "fields": {
+          "url": "postgresql://c8f3k2m1x7qz4n6t0w5y9r3hb2:p%C5%82@203.0.113.7:5432/c8f3k2m1x7qz4n6t0w5y9r3hb2"
+        }
+      },
+      {
+        "name": "a need type of no field",
+        "set": "internal",
+        "envelope": {
+          "enc": "EyxEK-AQ-9V-cmAzKKp25x_MwVA6riGTJ9FNnJmT9HI",
+          "ciphertext": "rdWotq5BuY3Ti3OcEoB5z9-3doJ_Q-8D3kJfhTU"
+        },
+        "fields": {}
+      }
+    ],
+    "refused": [
+      {
+        "name": "the internal values as the external ones",
+        "set": "external",
+        "envelope": {
+          "enc": "17XoHTNuV4sTuNcG6C0GHjA4yWvOZs3PUNVmuW3buhA",
+          "ciphertext": "UvkEzrFPYtbELhfd9wJ5dbmchgSuvmRYHe5-UUcw0woS2EPoSf4bMmIE4hXaJ48PEzhfX7Dwrb6IqS2EiDwQ8cQ2BlwslAns4YNz31bNoMTbjJrM9bv0N1I4S_SLFBwsXxqAttShWqVWHrWWJEy2Z-wvsmNmvMBvjhsH1mCFKpaQroWgApvCf46AbyzmbCQ9rNW4NskC"
+        }
+      },
+      {
+        "name": "the external values as the internal ones",
+        "set": "internal",
+        "envelope": {
+          "enc": "ehpOcJvwhaxJSroEabmx7aCrH3ixaqu3n_7akGI-hSI",
+          "ciphertext": "Huq9Nh51u0R27YFYP_3K3WD2FbAa3-VNR1ztSV2Je7ib7Hf3Fl4yMUZbrSdQi8sogYVttA7Gd0g2WoXmScOWuPpqFR2Xj2x7C4-1jqyCuAI6c3PKyCCZbqBw0r_0wYJVF3K9zEMhrsQeEtR_jmMt8P_DfZcJNrCV4ZExhgfPy6Hdizc0QPGknpKB8elw0QX1FvzfPhXDqh8"
+        }
+      },
+      {
+        "name": "another claim's",
+        "needClaimId": "clm_c5t0b8n2y6mr1x9d4k7w3qh0zf",
+        "set": "internal",
+        "envelope": {
+          "enc": "17XoHTNuV4sTuNcG6C0GHjA4yWvOZs3PUNVmuW3buhA",
+          "ciphertext": "UvkEzrFPYtbELhfd9wJ5dbmchgSuvmRYHe5-UUcw0woS2EPoSf4bMmIE4hXaJ48PEzhfX7Dwrb6IqS2EiDwQ8cQ2BlwslAns4YNz31bNoMTbjJrM9bv0N1I4S_SLFBwsXxqAttShWqVWHrWWJEy2Z-wvsmNmvMBvjhsH1mCFKpaQroWgApvCf46AbyzmbCQ9rNW4NskC"
+        }
+      },
+      {
+        "name": "another target's",
+        "targetId": "tgt_0000000002",
+        "set": "internal",
+        "envelope": {
+          "enc": "17XoHTNuV4sTuNcG6C0GHjA4yWvOZs3PUNVmuW3buhA",
+          "ciphertext": "UvkEzrFPYtbELhfd9wJ5dbmchgSuvmRYHe5-UUcw0woS2EPoSf4bMmIE4hXaJ48PEzhfX7Dwrb6IqS2EiDwQ8cQ2BlwslAns4YNz31bNoMTbjJrM9bv0N1I4S_SLFBwsXxqAttShWqVWHrWWJEy2Z-wvsmNmvMBvjhsH1mCFKpaQroWgApvCf46AbyzmbCQ9rNW4NskC"
+        }
+      }
+    ]
+  },
+  "calls": [
+    {
+      "name": "a claim nothing stands of: new, or lost with the agent's run, or asked again by resendAll",
+      "last": null,
+      "askedAgain": false,
+      "now": {
+        "request": "sha256:1",
+        "attempt": 0,
+        "sealingKey": "k1",
+        "offeringDeploymentId": "dpl_0000000007"
+      },
+      "state": "pending",
+      "call": true
+    },
+    {
+      "name": "a ready claim nothing changed of",
+      "last": {
+        "state": "ready",
+        "madeFor": {
+          "request": "sha256:1",
+          "attempt": 0,
+          "sealingKey": "k1",
+          "offeringDeploymentId": "dpl_0000000007"
+        }
+      },
+      "askedAgain": false,
+      "now": {
+        "request": "sha256:1",
+        "attempt": 0,
+        "sealingKey": "k1",
+        "offeringDeploymentId": "dpl_0000000007"
+      },
+      "state": "ready",
+      "call": false
+    },
+    {
+      "name": "a ready claim at a higher generation, its request and attempt the same",
+      "last": {
+        "state": "ready",
+        "madeFor": {
+          "request": "sha256:1",
+          "attempt": 0,
+          "sealingKey": "k1",
+          "offeringDeploymentId": "dpl_0000000007"
+        }
+      },
+      "askedAgain": true,
+      "now": {
+        "request": "sha256:1",
+        "attempt": 0,
+        "sealingKey": "k1",
+        "offeringDeploymentId": "dpl_0000000007"
+      },
+      "state": "ready",
+      "call": false
+    },
+    {
+      "name": "a ready claim of another request",
+      "last": {
+        "state": "ready",
+        "madeFor": {
+          "request": "sha256:1",
+          "attempt": 0,
+          "sealingKey": "k1",
+          "offeringDeploymentId": "dpl_0000000007"
+        }
+      },
+      "askedAgain": true,
+      "now": {
+        "request": "sha256:2",
+        "attempt": 0,
+        "sealingKey": "k1",
+        "offeringDeploymentId": "dpl_0000000007"
+      },
+      "state": "pending",
+      "call": true
+    },
+    {
+      "name": "a ready claim whose addresses changed, at the same generation",
+      "last": {
+        "state": "ready",
+        "madeFor": {
+          "request": "sha256:1",
+          "attempt": 0,
+          "sealingKey": "k1",
+          "offeringDeploymentId": "dpl_0000000007"
+        }
+      },
+      "askedAgain": false,
+      "now": {
+        "request": "sha256:2",
+        "attempt": 0,
+        "sealingKey": "k1",
+        "offeringDeploymentId": "dpl_0000000007"
+      },
+      "state": "pending",
+      "call": true
+    },
+    {
+      "name": "a ready claim of a higher attempt",
+      "last": {
+        "state": "ready",
+        "madeFor": {
+          "request": "sha256:1",
+          "attempt": 0,
+          "sealingKey": "k1",
+          "offeringDeploymentId": "dpl_0000000007"
+        }
+      },
+      "askedAgain": true,
+      "now": {
+        "request": "sha256:1",
+        "attempt": 1,
+        "sealingKey": "k1",
+        "offeringDeploymentId": "dpl_0000000007"
+      },
+      "state": "pending",
+      "call": true
+    },
+    {
+      "name": "a ready claim of a lower attempt, as after a restore",
+      "last": {
+        "state": "ready",
+        "madeFor": {
+          "request": "sha256:1",
+          "attempt": 2,
+          "sealingKey": "k1",
+          "offeringDeploymentId": "dpl_0000000007"
+        }
+      },
+      "askedAgain": true,
+      "now": {
+        "request": "sha256:1",
+        "attempt": 0,
+        "sealingKey": "k1",
+        "offeringDeploymentId": "dpl_0000000007"
+      },
+      "state": "pending",
+      "call": true
+    },
+    {
+      "name": "a ready claim, the control plane's sealing key another",
+      "last": {
+        "state": "ready",
+        "madeFor": {
+          "request": "sha256:1",
+          "attempt": 0,
+          "sealingKey": "k1",
+          "offeringDeploymentId": "dpl_0000000007"
+        }
+      },
+      "askedAgain": false,
+      "now": {
+        "request": "sha256:1",
+        "attempt": 0,
+        "sealingKey": "k2",
+        "offeringDeploymentId": "dpl_0000000007"
+      },
+      "state": "pending",
+      "call": true
+    },
+    {
+      "name": "a ready claim after a deployment of the offering's environment",
+      "last": {
+        "state": "ready",
+        "madeFor": {
+          "request": "sha256:1",
+          "attempt": 0,
+          "sealingKey": "k1",
+          "offeringDeploymentId": "dpl_0000000007"
+        }
+      },
+      "askedAgain": false,
+      "now": {
+        "request": "sha256:1",
+        "attempt": 0,
+        "sealingKey": "k1",
+        "offeringDeploymentId": "dpl_0000000008"
+      },
+      "state": "ready",
+      "call": true
+    },
+    {
+      "name": "a failing claim nothing changed of waits",
+      "last": {
+        "state": "failing",
+        "madeFor": {
+          "request": "sha256:1",
+          "attempt": 0,
+          "sealingKey": "k1",
+          "offeringDeploymentId": "dpl_0000000007"
+        }
+      },
+      "askedAgain": false,
+      "now": {
+        "request": "sha256:1",
+        "attempt": 0,
+        "sealingKey": "k1",
+        "offeringDeploymentId": "dpl_0000000007"
+      },
+      "state": "failing",
+      "call": false
+    },
+    {
+      "name": "a failing claim at a higher generation, its content the same",
+      "last": {
+        "state": "failing",
+        "madeFor": {
+          "request": "sha256:1",
+          "attempt": 0,
+          "sealingKey": "k1",
+          "offeringDeploymentId": "dpl_0000000007"
+        }
+      },
+      "askedAgain": true,
+      "now": {
+        "request": "sha256:1",
+        "attempt": 0,
+        "sealingKey": "k1",
+        "offeringDeploymentId": "dpl_0000000007"
+      },
+      "state": "pending",
+      "call": true
+    },
+    {
+      "name": "a failing claim of another attempt",
+      "last": {
+        "state": "failing",
+        "madeFor": {
+          "request": "sha256:1",
+          "attempt": 0,
+          "sealingKey": "k1",
+          "offeringDeploymentId": "dpl_0000000007"
+        }
+      },
+      "askedAgain": true,
+      "now": {
+        "request": "sha256:1",
+        "attempt": 1,
+        "sealingKey": "k1",
+        "offeringDeploymentId": "dpl_0000000007"
+      },
+      "state": "pending",
+      "call": true
+    },
+    {
+      "name": "a failing claim after a deployment of the offering's environment",
+      "last": {
+        "state": "failing",
+        "madeFor": {
+          "request": "sha256:1",
+          "attempt": 0,
+          "sealingKey": "k1",
+          "offeringDeploymentId": "dpl_0000000007"
+        }
+      },
+      "askedAgain": false,
+      "now": {
+        "request": "sha256:1",
+        "attempt": 0,
+        "sealingKey": "k1",
+        "offeringDeploymentId": "dpl_0000000008"
+      },
+      "state": "failing",
+      "call": true
+    },
+    {
+      "name": "a pending claim nothing changed of waits",
+      "last": {
+        "state": "pending",
+        "madeFor": {
+          "request": "sha256:1",
+          "attempt": 0,
+          "sealingKey": "k1",
+          "offeringDeploymentId": "dpl_0000000007"
+        }
+      },
+      "askedAgain": false,
+      "now": {
+        "request": "sha256:1",
+        "attempt": 0,
+        "sealingKey": "k1",
+        "offeringDeploymentId": "dpl_0000000007"
+      },
+      "state": "pending",
+      "call": false
+    },
+    {
+      "name": "a pending claim at a higher generation drops its wait",
+      "last": {
+        "state": "pending",
+        "madeFor": {
+          "request": "sha256:1",
+          "attempt": 0,
+          "sealingKey": "k1",
+          "offeringDeploymentId": "dpl_0000000007"
+        }
+      },
+      "askedAgain": true,
+      "now": {
+        "request": "sha256:1",
+        "attempt": 0,
+        "sealingKey": "k1",
+        "offeringDeploymentId": "dpl_0000000007"
+      },
+      "state": "pending",
+      "call": true
+    }
+  ]
+}

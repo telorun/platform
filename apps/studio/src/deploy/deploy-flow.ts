@@ -62,7 +62,7 @@ export interface PlanInput {
   signal?: AbortSignal;
 }
 
-async function pages<T>(next: (cursor: string | undefined) => Promise<{ items: readonly T[]; nextCursor: string | null }>): Promise<T[]> {
+export async function pages<T>(next: (cursor: string | undefined) => Promise<{ items: readonly T[]; nextCursor: string | null }>): Promise<T[]> {
   const all: T[] = [];
   let cursor: string | undefined;
   do {

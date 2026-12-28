@@ -10,7 +10,7 @@
 //! write of this one has yet to commit.
 //! No Node twin.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -41,7 +41,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// The pointer of a document: its collection and what its id hashes to, since an id is no Secret name.
-fn pointer_name(collection: &str, id: &str) -> String {
+pub(super) fn pointer_name(collection: &str, id: &str) -> String {
     format!("{collection}-{}", &sha256_hex(id.as_bytes())[..40])
 }
 
@@ -57,6 +57,8 @@ pub struct SecretStore {
     faults: Faults,
     /// Each pointer's `resourceVersion` as this store last saw it.
     versions: RefCell<BTreeMap<String, String>>,
+    /// How many writes and removals of this store were committed: a read they overtook says nothing of the versions.
+    commits: Cell<u64>,
     /// One write or removal at a time, so that a collection never takes content a write has yet to commit.
     turn: tokio::sync::Mutex<()>,
 }
@@ -80,6 +82,7 @@ impl SecretStore {
             install: install.to_owned(),
             faults,
             versions: RefCell::default(),
+            commits: Cell::default(),
             turn: tokio::sync::Mutex::default(),
         }
     }
@@ -109,6 +112,18 @@ impl SecretStore {
         terms.join(",")
     }
 
+    /// Remembers what a read asked for after `commits` commits answered. A read runs beside the writes, so its answer
+    /// may be older than what one of them has committed since, and is then not remembered.
+    fn remember_read(&self, commits: u64, pointer: &Value) {
+        if self.commits.get() == commits {
+            self.remember(pointer);
+        }
+    }
+
+    fn committed(&self) {
+        self.commits.set(self.commits.get() + 1);
+    }
+
     fn remember(&self, pointer: &Value) {
         let metadata = &pointer["metadata"];
         if let (Some(name), Some(version)) = (metadata["name"].as_str(), metadata["resourceVersion"].as_str()) {
@@ -119,10 +134,11 @@ impl SecretStore {
     /// The ids of a collection's documents.
     pub async fn ids(&self, collection: &str) -> Result<Vec<String>, ApiError> {
         let selector = self.selector("pointer", &[(COLLECTION_LABEL, collection)]);
+        let commits = self.commits.get();
         let listed = self.cluster.list_metadata(&Self::secrets(), Some(&self.namespace), &selector).await?;
         let mut ids = Vec::new();
         for pointer in &listed.items {
-            self.remember(pointer);
+            self.remember_read(commits, pointer);
             if let Some(id) = pointer["metadata"]["annotations"][ID_ANNOTATION].as_str() {
                 ids.push(id.to_owned());
             }
@@ -132,10 +148,11 @@ impl SecretStore {
 
     /// Every document of every collection, as `(collection, id)`.
     pub async fn documents(&self) -> Result<Vec<(String, String)>, ApiError> {
+        let commits = self.commits.get();
         let listed = self.cluster.list_metadata(&Self::secrets(), Some(&self.namespace), &self.selector("pointer", &[])).await?;
         let mut documents = Vec::new();
         for pointer in &listed.items {
-            self.remember(pointer);
+            self.remember_read(commits, pointer);
             let metadata = &pointer["metadata"];
             if let (Some(collection), Some(id)) =
                 (metadata["labels"][COLLECTION_LABEL].as_str(), metadata["annotations"][ID_ANNOTATION].as_str())
@@ -149,13 +166,16 @@ impl SecretStore {
     /// A document, whole, or `None`.
     pub async fn read(&self, collection: &str, id: &str) -> Result<Option<Vec<u8>>, String> {
         let name = pointer_name(collection, id);
+        let commits = self.commits.get();
         let pointer =
             self.cluster.read(&Self::secrets(), Some(&self.namespace), &name).await.map_err(|error| error.why())?;
         let Some(pointer) = pointer else {
-            self.versions.borrow_mut().remove(&name);
+            if self.commits.get() == commits {
+                self.versions.borrow_mut().remove(&name);
+            }
             return Ok(None);
         };
-        self.remember(&pointer);
+        self.remember_read(commits, &pointer);
         let at = format!("{collection}/{id}");
         if pointer["metadata"]["annotations"][ID_ANNOTATION].as_str() != Some(id) {
             return Err(format!("{at}: its pointer {name} is another document's"));
@@ -248,6 +268,7 @@ impl SecretStore {
         };
         match written {
             Ok(written) => {
+                self.committed();
                 self.remember(&written);
                 Ok(())
             }
@@ -287,6 +308,7 @@ impl SecretStore {
             }
             Err(error) => return Err(error.why()),
         }
+        self.committed();
         self.versions.borrow_mut().remove(&name);
         self.collect(&name, &BTreeSet::new()).await.map_err(|error| error.why())?;
         drop(turn);
@@ -444,6 +466,24 @@ mod tests {
         assert!(refused.contains("no longer holds the cluster"), "{refused}");
         assert!(stale.remove("runs", "env_0000000000000001").await.is_err());
         assert_eq!(holder.read("runs", "env_0000000000000001").await.unwrap().unwrap(), b"two");
+    }
+
+    #[tokio::test]
+    async fn a_read_a_write_overtook_leaves_the_document_writable() {
+        let fake = FakeCluster::start().await;
+        let store = Rc::new(open(&fake, Faults::default()).await);
+        store.write("environments", "env_0000000000000001", b"one").await.unwrap();
+        // The read is answered as the document was, and its answer arrives after the write's.
+        let held = fake.hold_reads(&pointer_name("environments", "env_0000000000000001"));
+        let overtaken = async {
+            held.answered().await;
+            store.write("environments", "env_0000000000000001", b"two").await.unwrap();
+            held.release();
+        };
+        let (read, ()) = tokio::join!(store.read("environments", "env_0000000000000001"), overtaken);
+        assert_eq!(read.unwrap().unwrap(), b"one");
+        store.write("environments", "env_0000000000000001", b"three").await.unwrap();
+        assert_eq!(store.read("environments", "env_0000000000000001").await.unwrap().unwrap(), b"three");
     }
 
     #[tokio::test]

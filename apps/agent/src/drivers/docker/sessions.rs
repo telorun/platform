@@ -465,6 +465,7 @@ mod tests {
             edge: Default::default(),
             uids: None,
             session_image: None,
+            agent_image: None,
             kept: Default::default(),
             swept: tokio::sync::mpsc::unbounded_channel().0,
             engines: Default::default(),

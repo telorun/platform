@@ -2,6 +2,7 @@
 
 use std::future::Future;
 use std::io::{BufRead, IsTerminal, Write};
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -14,6 +15,7 @@ use crate::config::{Config, CONFIG_VARIABLE};
 use crate::driver::Replaced;
 use crate::enrollment::{TokenSource, DRIVER_VARIABLE, TOKEN_FILE_VARIABLE, TOKEN_VARIABLE};
 use crate::error::Refusal;
+use crate::machine::claim_relay;
 use crate::agent_state::AgentState;
 use crate::successor::{self, Predecessor};
 use crate::teardown::Ended;
@@ -61,6 +63,12 @@ pub fn main(arguments: &[String], replaced: Replaced) -> u8 {
             None => return usage(),
         },
         ["relay", "--listen", listen, "--socket", socket] => on_thread(relay::run(listen, PathBuf::from(socket))),
+        // What claimants of an offering on this machine reach it through, in a container of its own.
+        [claim_relay::wire::COMMAND, claim_relay::wire::DIRECTORY_FLAG, directory] => {
+            log::start();
+            let forwarding = claim_relay::forwarder::run(PathBuf::from(directory), Ipv4Addr::UNSPECIFIED.into());
+            on_thread(until_stopped(forwarding)).map(drop)
+        }
         // What a cluster's closure store, an instance's init containers and sidecar, a preparation's Job, a copy, a session's
         // slot pod and a control-plane pod's container `enrollment` run.
         ["closure-store" | "closure" | "stage" | "run-prepare" | "pack" | "directories" | "copy" | "place-supervisor"

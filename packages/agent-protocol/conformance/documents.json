@@ -204,6 +204,8 @@
             "app": "shop",
             "label": "shop-production-a1b2c3"
           },
+          "projectId": "prj_0000000001",
+          "needOfferingId": "nof_0000000001",
           "deployment": {
             "id": "dpl_0000000001",
             "trigger": "deploy",
@@ -291,6 +293,9 @@
             "inputs": {
               "enc": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
               "ciphertext": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+            },
+            "needClaimIds": {
+              "db": "clm_c0d4f8k2m6p9s3v7x1z5b8g2jt"
             },
             "hostValues": {
               "publicUrlTemplate": null,
@@ -725,6 +730,30 @@
           "generation": 7
         }
       ],
+      "needClaims": [
+        {
+          "state": "present",
+          "needClaimId": "clm_c8f3k2m1x7qz4n6t0w5y9r3hb2",
+          "generation": 3,
+          "attempt": 0,
+          "offeringEnvironmentId": "env_0000000001",
+          "claimantEnvironmentId": "env_0000000008",
+          "need": {
+            "path": "db",
+            "version": ">=16.0.0",
+            "features": [
+              "pgvector"
+            ],
+            "parameters": {}
+          }
+        },
+        {
+          "state": "absent",
+          "needClaimId": "clm_c5t0b8n2y6mr1x9d4k7w3qh0zf",
+          "generation": 7,
+          "offeringEnvironmentId": "env_0000000001"
+        }
+      ],
       "sessionBaseDomain": "apps.example.com",
       "edgeHost": "edge-k3x9a2.apps.example.com",
       "controlPlaneHosts": [
@@ -871,7 +900,17 @@
         "publicListener": {
           "scheme": "https",
           "port": 443
-        }
+        },
+        "suppliedNeeds": [
+          {
+            "type": {
+              "module": "oci://ghcr.io/telorun/kubernetes",
+              "name": "NamespaceAccess"
+            },
+            "label": "namespace access",
+            "projectsSetting": "namespaceAccess.allowedProjectIds"
+          }
+        ]
       },
       "update": {
         "version": "0.4.0",
@@ -1085,6 +1124,9 @@
               "inputs": {
                 "enc": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
                 "ciphertext": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+              },
+              "needClaimIds": {
+                "db": "clm_c0d4f8k2m6p9s3v7x1z5b8g2jt"
               },
               "hostValues": {
                 "publicUrlTemplate": null,
@@ -1328,6 +1370,76 @@
               "reason": "The session router refused it: invalid"
             }
           ]
+        }
+      ],
+      "needClaims": [
+        {
+          "needClaimId": "clm_c8f3k2m1x7qz4n6t0w5y9r3hb2",
+          "generation": 3,
+          "relation": "current",
+          "state": "ready",
+          "message": null,
+          "internal": {
+            "enc": "17XoHTNuV4sTuNcG6C0GHjA4yWvOZs3PUNVmuW3buhA",
+            "ciphertext": "UvkEzrFPYtbELhfd9wJ5dbmchgSuvmRYHe5-UUcw0woS2EPoSf4bMmIE4hXaJ48PEzhfX7Dwrb6IqS2EiDwQ8cQ2BlwslAns4YNz31bNoMTbjJrM9bv0N1I4S_SLFBwsXxqAttShWqVWHrWWJEy2Z-wvsmNmvMBvjhsH1mCFKpaQroWgApvCf46AbyzmbCQ9rNW4NskC"
+          },
+          "external": {
+            "enc": "ehpOcJvwhaxJSroEabmx7aCrH3ixaqu3n_7akGI-hSI",
+            "ciphertext": "Huq9Nh51u0R27YFYP_3K3WD2FbAa3-VNR1ztSV2Je7ib7Hf3Fl4yMUZbrSdQi8sogYVttA7Gd0g2WoXmScOWuPpqFR2Xj2x7C4-1jqyCuAI6c3PKyCCZbqBw0r_0wYJVF3K9zEMhrsQeEtR_jmMt8P_DfZcJNrCV4ZExhgfPy6Hdizc0QPGknpKB8elw0QX1FvzfPhXDqh8"
+          },
+          "held": null
+        },
+        {
+          "needClaimId": "clm_c1h6v9p3s7d2g5j8l4n0qwert7",
+          "generation": 1,
+          "relation": "unlisted",
+          "state": "failing",
+          "message": "partitions: at most 100 can be given, 500 are asked",
+          "internal": null,
+          "external": null,
+          "held": {
+            "offeringEnvironmentId": "env_0000000001",
+            "claimantEnvironmentId": "env_0000000009",
+            "need": {
+              "path": "db",
+              "version": null,
+              "features": [],
+              "parameters": {}
+            }
+          }
+        },
+        {
+          "needClaimId": "clm_c5t0b8n2y6mr1x9d4k7w3qh0zf",
+          "generation": 7,
+          "relation": "current",
+          "state": "deleting",
+          "message": "the database is being removed",
+          "internal": null,
+          "external": null,
+          "held": null
+        }
+      ],
+      "needOfferings": [
+        {
+          "needOfferingId": "nof_0000000001",
+          "type": {
+            "module": "oci://ghcr.io/telorun/postgres",
+            "name": "DatabaseAccess"
+          },
+          "version": "18.7.0",
+          "features": [
+            "pgvector"
+          ],
+          "external": true,
+          "message": null
+        },
+        {
+          "needOfferingId": "nof_0000000002",
+          "type": null,
+          "version": null,
+          "features": null,
+          "external": null,
+          "message": "connection refused"
         }
       ]
     },
@@ -1578,7 +1690,7 @@
     {
       "name": "more items than a report holds, of every list together",
       "document": "observed",
-      "pointer": "/volumes/991",
+      "pointer": "/volumes/986",
       "repeat": {
         "list": "/volumes",
         "of": "/volumes/0",
@@ -1758,6 +1870,102 @@
       "document": "enrollRequest",
       "pointer": "/facts/limits/scaleToZero",
       "value": "optional"
+    },
+    {
+      "name": "a need claim's id with a capital",
+      "document": "observed",
+      "pointer": "/needClaims/0/needClaimId",
+      "value": "clm_C8f3k2m1x7qz4n6t0w5y9r3hb2"
+    },
+    {
+      "name": "a need claim's id under another prefix",
+      "document": "observed",
+      "pointer": "/needClaims/0/needClaimId",
+      "value": "cla_c8f3k2m1x7qz4n6t0w5y9r3hb2"
+    },
+    {
+      "name": "a need claim's state nobody defines",
+      "document": "observed",
+      "pointer": "/needClaims/0/state",
+      "value": "detached"
+    },
+    {
+      "name": "values of a need claim in the clear",
+      "document": "observed",
+      "pointer": "/needClaims/0/internal/values",
+      "value": {
+        "url": "x"
+      }
+    },
+    {
+      "name": "a failing need claim that does not say why",
+      "document": "observed",
+      "pointer": "/needClaims/1/message",
+      "value": null
+    },
+    {
+      "name": "a ready need claim with a message",
+      "document": "observed",
+      "pointer": "/needClaims/0/message",
+      "value": "It is ready."
+    },
+    {
+      "name": "an unlisted need claim without what it takes back",
+      "document": "observed",
+      "pointer": "/needClaims/1/held",
+      "value": null
+    },
+    {
+      "name": "a need claim being deleted that holds something",
+      "document": "observed",
+      "pointer": "/needClaims/2/held",
+      "value": {
+        "offeringEnvironmentId": "env_0000000001",
+        "claimantEnvironmentId": "env_0000000008",
+        "need": {
+          "path": "db",
+          "version": ">=16.0.0",
+          "features": [
+            "pgvector"
+          ],
+          "parameters": {}
+        }
+      }
+    },
+    {
+      "name": "the values of a need claim that is not ready",
+      "document": "observed",
+      "pointer": "/needClaims/2/internal",
+      "value": {
+        "enc": "17XoHTNuV4sTuNcG6C0GHjA4yWvOZs3PUNVmuW3buhA",
+        "ciphertext": "UvkEzrFPYtbELhfd9wJ5dbmchgSuvmRYHe5-UUcw0woS2EPoSf4bMmIE4hXaJ48PEzhfX7Dwrb6IqS2EiDwQ8cQ2BlwslAns4YNz31bNoMTbjJrM9bv0N1I4S_SLFBwsXxqAttShWqVWHrWWJEy2Z-wvsmNmvMBvjhsH1mCFKpaQroWgApvCf46AbyzmbCQ9rNW4NskC"
+      }
+    },
+    {
+      "name": "an offering that answered half",
+      "document": "observed",
+      "pointer": "/needOfferings/0/version",
+      "value": null
+    },
+    {
+      "name": "an offering that could not be read and says its type",
+      "document": "observed",
+      "pointer": "/needOfferings/1/type",
+      "value": {
+        "module": "oci://ghcr.io/telorun/postgres",
+        "name": "DatabaseAccess"
+      }
+    },
+    {
+      "name": "a need type with no name",
+      "document": "observed",
+      "pointer": "/needOfferings/0/type/name"
+    },
+    {
+      "name": "a supplied need whose setting is no path",
+      "document": "observed",
+      "pointer": "/facts/suppliedNeeds/0/projectsSetting",
+      "value": "namespaceAccess/allowedProjectIds"
     }
   ],
   "carried": [
@@ -1829,6 +2037,12 @@
       "name": "one of a share",
       "document": "desired",
       "pointer": "/shares/0/future",
+      "value": true
+    },
+    {
+      "name": "one of a need claim",
+      "document": "desired",
+      "pointer": "/needClaims/0/future",
       "value": true
     }
   ],
@@ -1928,7 +2142,7 @@
     {
       "name": "more items and removals than an answer holds",
       "document": "desired",
-      "pointer": "/removed/992",
+      "pointer": "/removed/990",
       "repeat": {
         "list": "/removed",
         "of": "/removed/0",
@@ -2037,6 +2251,34 @@
       "document": "desired",
       "pointer": "/shares/0/state",
       "value": "parked"
+    },
+    {
+      "name": "/needClaims/0/state \"detached\"",
+      "document": "desired",
+      "pointer": "/needClaims/0/state",
+      "value": "detached"
+    },
+    {
+      "name": "/needClaims/0/needClaimId \"nof_0000000001\"",
+      "document": "desired",
+      "pointer": "/needClaims/0/needClaimId",
+      "value": "nof_0000000001"
+    },
+    {
+      "name": "/deployments/0/deployment/needClaimIds/db \"vol_0000000001\"",
+      "document": "desired",
+      "pointer": "/deployments/0/deployment/needClaimIds/db",
+      "value": "vol_0000000001"
+    },
+    {
+      "name": "a need claim without its attempt",
+      "document": "desired",
+      "pointer": "/needClaims/0/attempt"
+    },
+    {
+      "name": "an absent need claim that does not say whose provisioner deletes it",
+      "document": "desired",
+      "pointer": "/needClaims/1/offeringEnvironmentId"
     }
   ],
   "accepted": [
@@ -2093,11 +2335,11 @@
     {
       "name": "as many items as a report holds",
       "document": "observed",
-      "pointer": "/volumes/990",
+      "pointer": "/volumes/985",
       "repeat": {
         "list": "/volumes",
         "of": "/volumes/0",
-        "times": 991
+        "times": 986
       }
     },
     {
@@ -2454,6 +2696,111 @@
             "code": "rollout_failed",
             "message": "The app's instances keep exiting (exit code 1).",
             "detail": "Error: connect ECONNREFUSED 10.0.3.7:5432"
+          }
+        }
+      ]
+    },
+    {
+      "name": "a ready need claim whose values were answered",
+      "document": "observed",
+      "changes": [
+        {
+          "pointer": "/needClaims/0/internal",
+          "value": null
+        },
+        {
+          "pointer": "/needClaims/0/external",
+          "value": null
+        }
+      ]
+    },
+    {
+      "name": "a need claim whose provisioner makes no external values",
+      "document": "observed",
+      "changes": [
+        {
+          "pointer": "/needClaims/0/external",
+          "value": null
+        }
+      ]
+    },
+    {
+      "name": "a need claim not called yet",
+      "document": "observed",
+      "changes": [
+        {
+          "pointer": "/needClaims/0/state",
+          "value": "pending"
+        },
+        {
+          "pointer": "/needClaims/0/internal",
+          "value": null
+        },
+        {
+          "pointer": "/needClaims/0/external",
+          "value": null
+        }
+      ]
+    },
+    {
+      "name": "a need claim that is gone",
+      "document": "observed",
+      "changes": [
+        {
+          "pointer": "/needClaims/2/state",
+          "value": "absent"
+        },
+        {
+          "pointer": "/needClaims/2/message",
+          "value": null
+        }
+      ]
+    },
+    {
+      "name": "a report of an agent without the feature needClaims",
+      "document": "observed",
+      "changes": [
+        {
+          "pointer": "/needClaims"
+        },
+        {
+          "pointer": "/needOfferings"
+        },
+        {
+          "pointer": "/facts/suppliedNeeds"
+        },
+        {
+          "pointer": "/environments/1/held/deployment/needClaimIds"
+        }
+      ]
+    },
+    {
+      "name": "an answer to an agent without the feature needClaims",
+      "document": "desired",
+      "changes": [
+        {
+          "pointer": "/needClaims"
+        },
+        {
+          "pointer": "/deployments/0/projectId"
+        },
+        {
+          "pointer": "/deployments/0/needOfferingId"
+        },
+        {
+          "pointer": "/deployments/0/deployment/needClaimIds"
+        }
+      ]
+    },
+    {
+      "name": "a removed need claim, by its id",
+      "document": "desired",
+      "changes": [
+        {
+          "pointer": "/removed/0",
+          "value": {
+            "kind": "needClaim",
+            "id": "clm_c8f3k2m1x7qz4n6t0w5y9r3hb2"
           }
         }
       ]

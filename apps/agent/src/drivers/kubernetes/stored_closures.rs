@@ -49,6 +49,8 @@ pub struct StoredClosures {
     pub store: Rc<ClosureStore>,
     /// What is being fetched or prepared into the store now: nothing is removed meanwhile.
     fetching: Cell<u32>,
+    /// How many fetches began.
+    fetched: Cell<u64>,
     /// The generation of the environment item each missing closure was sent for, by key.
     missing_sent: RefCell<BTreeMap<String, u64>>,
     me: Weak<StoredClosures>,
@@ -70,6 +72,7 @@ impl StoredClosures {
         Rc::new_cyclic(|me| Self {
             store,
             fetching: Cell::new(0),
+            fetched: Cell::default(),
             missing_sent: RefCell::default(),
             me: Weak::clone(me),
         })
@@ -77,7 +80,13 @@ impl StoredClosures {
 
     pub fn fetches(&self) -> Fetching {
         self.fetching.set(self.fetching.get() + 1);
+        self.fetched.set(self.fetched.get() + 1);
         Fetching(Weak::clone(&self.me))
+    }
+
+    /// What has been fetched so far, while nothing is being fetched.
+    pub fn quiet(&self) -> Option<u64> {
+        (self.fetching.get() == 0).then(|| self.fetched.get())
     }
 
     /// Has a closure in the store, from the control plane where it is not there, and its contract in the ledger.

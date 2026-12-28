@@ -3,7 +3,7 @@
 // published version.
 //
 // `telo upgrade` already does the work for one manifest; what's missing is knowing WHICH files to
-// hand it. So `apps/` is walked and selected on content — a file with a top-level `imports:` block
+// hand it. So `apps/` and `provisioners/` are walked and selected on content — a file with a top-level `imports:` block
 // is a module doc by definition, since a partial file may not carry one.
 //
 // Every discovered path goes to ONE `telo upgrade --recursive` invocation, not one per file: the
@@ -13,7 +13,7 @@
 // The CLI is the pinned telo's, from `telo/`.
 //
 // Usage:
-//   node scripts/upgrade-imports.mjs                       # everything under apps/
+//   node scripts/upgrade-imports.mjs                       # everything under apps/ and provisioners/
 //   node scripts/upgrade-imports.mjs --dry-run             # show what would change
 //   node scripts/upgrade-imports.mjs apps/authoring-agent  # narrow the scan to a subtree
 //   node scripts/upgrade-imports.mjs --include-prerelease
@@ -31,7 +31,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const TELO = join(ROOT, "telo");
-const DEFAULT_ROOTS = ["apps"];
+const DEFAULT_ROOTS = ["apps", "provisioners"];
 
 // `.telo` holds the manifest/npm caches — copies of PUBLISHED manifests, whose pins are the
 // artifact's own and are not ours to rewrite. The rest are ordinary build/vendor noise.

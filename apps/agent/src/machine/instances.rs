@@ -411,6 +411,13 @@ pub trait Instances {
     /// The uids its workloads take, one each; `None` where they run as this program's own user.
     fn uids(&self) -> Option<UidRange>;
 
+    /// How claimants of an offering that runs here reach it, for a driver that lets them; the machine's packet filter
+    /// is `filtering`. Without it, the agent does nothing of need offerings here.
+    fn claimants(&self, filtering: &Rc<super::packet_filter::Filtering>) -> Option<Rc<dyn super::claimants::Claimants>> {
+        let _ = filtering;
+        None
+    }
+
     /// Whether its instances run on the machine's own files and loopback, as this program's user: an instance is
     /// then given the machine's paths and no mounts, every port it listens on is the machine's allocator's
     /// (`machine/ports.rs`), and no range, network or service address is made for it.

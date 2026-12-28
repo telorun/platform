@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use telorun_http_transport::http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use telorun_http_transport::http::{Method, StatusCode};
 use telorun_http_transport::{serve, Body, IncomingBody, Listener, Peer, Request, Response, ServerOptions};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch, Notify};
 
 use super::api::{Cluster, Endpoint, Resource, Token};
 use super::{FIELD_MANAGER, INSTALL_LABEL};
@@ -59,8 +59,14 @@ struct State {
     /// `(policy, namespace)`: a RoleBinding written there is refused by that admission policy.
     confined: Vec<(String, String)>,
     route_confined: Vec<(String, String)>,
+    /// `(policy, namespace)`: an account, a Role or a RoleBinding `app` written there is refused by that policy.
+    access_confined: Vec<(String, String)>,
     /// `(policy, namespace, service)`: an EndpointSlice written there for any other Service is refused by that policy.
     slice_confined: Vec<(String, String, String)>,
+    /// `(policy, namespace)`: a NetworkPolicy written there that admits no offering's claimants is refused by that policy.
+    policies_confined: Vec<(String, String)>,
+    /// `(resource, namespace)`: what is written of it there is refused.
+    refused_writes: Vec<(String, String)>,
     /// `(policy, install, rules)`: the ownership rules the policy holds, which compare namespaces' install label.
     owned: Option<(String, String, Vec<Ownership>)>,
     /// Tokens whose requests reach nothing: no answer comes.
@@ -70,6 +76,32 @@ struct State {
     /// Each pod's log, a line each after its time, by namespace and name.
     logs: BTreeMap<(String, String), Vec<String>>,
     log_followers: Vec<((String, String), mpsc::UnboundedSender<Vec<u8>>)>,
+    /// The objects whose requests of a method are held, each by what.
+    held: Vec<(Method, String, Held)>,
+    /// The kind whose events are held, and those that are, each with whom it goes to.
+    quiet: Option<String>,
+    unsent: Vec<(mpsc::UnboundedSender<Vec<u8>>, Vec<u8>)>,
+    /// The revision before which the changes of a kind are forgotten: a watch from there is answered 410.
+    compacted: BTreeMap<String, u64>,
+}
+
+/// Requests whose answers are made and not yet sent, as a slow connection has them.
+#[derive(Clone)]
+pub struct Held {
+    answered: Arc<Notify>,
+    released: Arc<watch::Sender<bool>>,
+}
+
+impl Held {
+    /// Once an answer is made: what is written from here on is not in it.
+    pub async fn answered(&self) {
+        self.answered.notified().await;
+    }
+
+    /// Those held are answered, and so is every one after.
+    pub fn release(&self) {
+        self.released.send_replace(true);
+    }
 }
 
 /// The four rules of the chart's policy that decide whose a namespace is.
@@ -141,6 +173,10 @@ impl State {
         self.watchers.retain(|watcher| {
             let elsewhere = watcher.namespace.is_some() && watcher.namespace != key.2;
             if watcher.api_version != key.0 || watcher.plural != key.1 || elsewhere || !selects(&watcher.selector, object) {
+                return !watcher.sender.is_closed();
+            }
+            if self.quiet.as_ref() == Some(&key.1) {
+                self.unsent.push((watcher.sender.clone(), line.clone().into_bytes()));
                 return !watcher.sender.is_closed();
             }
             watcher.sender.send(line.clone().into_bytes()).is_ok()
@@ -255,6 +291,15 @@ impl State {
                 return status(StatusCode::FORBIDDEN, "Forbidden", &message);
             }
         }
+        if let (true, "serviceaccounts" | "roles" | "rolebindings", Some("app")) = (writes, plural, name) {
+            if let Some((policy, _)) = self.access_confined.iter().find(|(_, refused)| Some(refused) == namespace.as_ref()) {
+                let message = format!(
+                    "{plural} \"app\" is forbidden: ValidatingAdmissionPolicy '{policy}' with binding '{policy}' denied \
+                     request: the agent gives rights only to an application, in its namespace"
+                );
+                return status(StatusCode::FORBIDDEN, "Forbidden", &message);
+            }
+        }
         if let (true, "ingresses", Some(within)) = (writes, plural, namespace.as_deref()) {
             let foreign = !name.unwrap_or_default().starts_with("control-plane-");
             if let Some((policy, _)) = self.route_confined.iter().find(|(_, refused)| refused == within).filter(|_| foreign) {
@@ -277,6 +322,20 @@ impl State {
                 );
                 return status(StatusCode::FORBIDDEN, "Forbidden", &message);
             }
+        }
+        if let (true, "networkpolicies", Some(within)) = (writes, plural, namespace.as_deref()) {
+            let foreign = !name.unwrap_or_default().contains("-offering-");
+            if let Some((policy, _)) = self.policies_confined.iter().find(|(_, refused)| refused == within).filter(|_| foreign) {
+                let message = format!(
+                    "networkpolicies.networking.k8s.io \"{}\" is forbidden: ValidatingAdmissionPolicy '{policy}' with binding \
+                     '{policy}' denied request: in the release namespace a NetworkPolicy admits an offering's claimants",
+                    name.unwrap_or_default()
+                );
+                return status(StatusCode::FORBIDDEN, "Forbidden", &message);
+            }
+        }
+        if writes && self.refused_writes.iter().any(|(of, within)| of == plural && Some(within) == namespace.as_ref()) {
+            return status(StatusCode::FORBIDDEN, "Forbidden", &format!("{plural} is forbidden: the account may not write it"));
         }
         let dry_run = query.get("dryRun").map(String::as_str) == Some("All");
         if let Some(refused) = self.not_owned(method, plural, namespace.as_deref(), name, &body) {
@@ -695,10 +754,78 @@ impl FakeCluster {
         self.state.lock().unwrap().route_confined.push((policy.to_owned(), namespace.to_owned()));
     }
 
+    /// An account, a Role or a RoleBinding `app` written in `namespace`, a dry run too, is refused by the admission
+    /// policy `policy`.
+    pub fn confine_access(&self, policy: &str, namespace: &str) {
+        self.state.lock().unwrap().access_confined.push((policy.to_owned(), namespace.to_owned()));
+    }
+
     /// An EndpointSlice written in `namespace`, a dry run too, that is not labelled for Service `service` is refused
     /// by the admission policy `policy`.
     pub fn confine_slices(&self, policy: &str, namespace: &str, service: &str) {
         self.state.lock().unwrap().slice_confined.push((policy.to_owned(), namespace.to_owned(), service.to_owned()));
+    }
+
+    /// A NetworkPolicy written in `namespace`, a dry run too, that is named after no offering is refused by the admission
+    /// policy `policy`.
+    pub fn confine_policies(&self, policy: &str, namespace: &str) {
+        self.state.lock().unwrap().policies_confined.push((policy.to_owned(), namespace.to_owned()));
+    }
+
+    /// What is written of `resource` in `namespace` is refused until [`allow`](Self::allow).
+    pub fn refuse_writes(&self, resource: &str, namespace: &str) {
+        self.state.lock().unwrap().refused_writes.push((resource.to_owned(), namespace.to_owned()));
+    }
+
+    /// Each read of the object `name` is answered as it is then, and the answer sent once they are released.
+    pub fn hold_reads(&self, name: &str) -> Held {
+        self.hold(Method::GET, name)
+    }
+
+    /// Each apply of the object `name` is done, and answered as it was then once they are released.
+    pub fn hold_applies(&self, name: &str) -> Held {
+        self.hold(Method::PATCH, name)
+    }
+
+    /// In place of what held the same before.
+    fn hold(&self, method: Method, name: &str) -> Held {
+        let held = Held { answered: Arc::default(), released: Arc::new(watch::Sender::new(false)) };
+        let mut state = self.state.lock().unwrap();
+        state.held.retain(|(of, whose, _)| (of, whose.as_str()) != (&method, name));
+        state.held.push((method, name.to_owned(), held.clone()));
+        held
+    }
+
+    /// What changes of a kind is shown to its watches once [`Self::show_events`] is called, as a slow connection does.
+    pub fn hold_events(&self, resource: &Resource) {
+        self.state.lock().unwrap().quiet = Some(resource.plural.clone());
+    }
+
+    /// Shows the events held, in their order, and every one after as it comes.
+    pub fn show_events(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.quiet = None;
+        for (sender, line) in std::mem::take(&mut state.unsent) {
+            drop(sender.send(line));
+        }
+    }
+
+    /// Ends the watches of a kind and forgets what changed so far, the events held among it: they list it anew.
+    pub fn drop_watches(&self, resource: &Resource) {
+        let mut state = self.state.lock().unwrap();
+        state.quiet = None;
+        state.unsent.clear();
+        let revision = state.next();
+        state.compacted.insert(resource.plural.clone(), revision.parse().unwrap());
+        state.watchers.retain(|watcher| watcher.plural != resource.plural);
+    }
+
+    /// The account may do everything again, as after its chart was upgraded.
+    pub fn allow(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.denied.clear();
+        state.denied_exactly.clear();
+        state.refused_writes.clear();
     }
 
     /// A line a pod's container wrote at `time` (RFC 3339), as its log has it.
@@ -783,12 +910,18 @@ async fn respond(state: &Arc<Mutex<State>>, request: Request<IncomingBody>) -> R
                 return Response::builder().status(code).body(Body::from(answer.to_string())).unwrap();
             }
         }
-        return watch(state, &path, &query);
+        return watch_of(state, &path, &query);
     }
     if head.method == Method::GET && path.ends_with("/log") {
         return pod_log(state, &path, &query);
     }
     let (code, answer) = state.lock().unwrap().answer(&head.method, &path, &query, &body, &media, metadata_only);
+    let asks = |method: &Method, name: &str| head.method == *method && path.rsplit('/').next() == Some(name);
+    let held = state.lock().unwrap().held.iter().find(|(method, name, _)| asks(method, name)).map(|(.., held)| held.clone());
+    if let Some(held) = held {
+        held.answered.notify_one();
+        held.released.subscribe().wait_for(|released| *released).await.unwrap();
+    }
     Response::builder()
         .status(code)
         .header(CONTENT_TYPE, "application/json")
@@ -796,7 +929,7 @@ async fn respond(state: &Arc<Mutex<State>>, request: Request<IncomingBody>) -> R
         .unwrap()
 }
 
-fn watch(state: &Arc<Mutex<State>>, path: &str, query: &BTreeMap<String, String>) -> Response<Body> {
+fn watch_of(state: &Arc<Mutex<State>>, path: &str, query: &BTreeMap<String, String>) -> Response<Body> {
     let (api_version, rest) = match path.strip_prefix("/api/") {
         Some(rest) => rest.split_once('/').map(|(version, rest)| (version.to_owned(), rest.to_owned())),
         None => path.strip_prefix("/apis/").and_then(|rest| {
@@ -815,6 +948,10 @@ fn watch(state: &Arc<Mutex<State>>, path: &str, query: &BTreeMap<String, String>
     let (sender, mut events) = mpsc::unbounded_channel();
     {
         let mut state = state.lock().unwrap();
+        if state.compacted.get(&plural).is_some_and(|compacted| from < *compacted) {
+            let (code, answer) = status(StatusCode::GONE, "Expired", "too old resource version");
+            return Response::builder().status(code).body(Body::from(answer.to_string())).unwrap();
+        }
         for (revision, key, kind, object) in &state.log {
             let elsewhere = namespace.is_some() && namespace != key.2;
             if *revision > from && key.0 == api_version && key.1 == plural && !elsewhere && selects(&selector, object) {

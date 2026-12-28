@@ -7,6 +7,7 @@
 pub mod apply;
 pub mod building;
 pub mod contract_check;
+pub mod need_supply;
 pub mod outcome;
 pub mod preparation;
 pub mod resolve;
@@ -81,7 +82,28 @@ impl Engine {
         if let Err(failure) = Box::pin(preparation::tend(&self.host)).await {
             tracing::error!(error = %failure, "tending the preparations failed");
         }
-        Box::pin(self.roll_out_addresses()).await
+        if let Err(failure) = Box::pin(self.roll_out_addresses()).await {
+            tracing::error!(error = %failure, "rolling out the addresses failed");
+        }
+        Box::pin(self.roll_out_claims()).await
+    }
+
+    /// Values of need claims that changed, once nothing else is being deployed.
+    async fn roll_out_claims(&self) -> Result<(), Failure> {
+        let store = &self.host.store;
+        let pending = in_read!(store, tx => {
+            let sql = "SELECT id FROM environments WHERE claims_changed = 1 AND suspended = 0 AND deleted_at IS NULL \
+                       ORDER BY id";
+            tx.all(sql, values![]).await
+        })?;
+        for mut row in pending {
+            let id: String = row.take("id")?;
+            let rolled = in_write!(store, tx => crate::model::need_claims::roll_out_claims(&tx, &self.host, &id).await);
+            if let Err(failure) = rolled {
+                tracing::error!(environment = id, error = %failure, "rolling out changed claim values failed");
+            }
+        }
+        Ok(())
     }
 
     /// Addresses that changed while something else was being deployed.
@@ -93,7 +115,11 @@ impl Engine {
         })?;
         for mut row in pending {
             let id: String = row.take("id")?;
-            in_write!(store, tx => crate::model::domains::roll_out_addresses(&tx, &self.host.keys, &id).await)?;
+            let rolled =
+                in_write!(store, tx => crate::model::domains::roll_out_addresses(&tx, &self.host.keys, &id).await);
+            if let Err(failure) = rolled {
+                tracing::error!(environment = id, error = %failure, "rolling out changed addresses failed");
+            }
         }
         Ok(())
     }

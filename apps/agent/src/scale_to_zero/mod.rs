@@ -8,6 +8,7 @@
 //! the environment's run record: written once the last instance stopped, cleared once one is ready.
 
 pub mod activator;
+pub mod callers;
 pub mod sleep;
 
 use std::time::Duration;

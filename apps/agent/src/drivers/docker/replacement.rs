@@ -37,6 +37,14 @@ fn own_id(mounts: &str) -> Option<String> {
     mounts.lines().find_map(after)
 }
 
+/// The image of the container this process is in, as the engine tells one from another.
+pub async fn own_image(engine: &Engine) -> Result<String, EngineError> {
+    let none = || EngineError::Refused("the agent runs in no container, and so has no image of its own".to_owned());
+    let mounts = std::fs::read_to_string("/proc/self/mountinfo").map_err(|error| EngineError::Unavailable(error.to_string()))?;
+    let own: Value = engine.get(&format!("/containers/{}/json", own_id(&mounts).ok_or_else(none)?)).await?;
+    own["Image"].as_str().map(str::to_owned).ok_or_else(none)
+}
+
 fn told(error: CallError) -> String {
     EngineError::from(error).why().to_owned()
 }

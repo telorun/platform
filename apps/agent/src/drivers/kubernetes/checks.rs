@@ -10,7 +10,8 @@ use super::api::{ApiError, Cluster, Resource};
 use super::bindings::{held_by_another, role_binding, Bindings, BINDING};
 use super::closure_objects::claim_unbound;
 use super::closure_store::ClosureStore;
-use super::objects::{copies, namespace, CopiedSecret};
+use super::namespace_access::{account, grant};
+use super::objects::{copies, namespace, policy as policy_of, CopiedSecret, APP};
 use super::routing::GATEWAY_GROUP;
 use super::settings::Settings;
 use super::{INSTALL_LABEL, MACHINE_LABEL, ROLE_LABEL};
@@ -124,10 +125,36 @@ fn namespace_needs(namespace: &str, scales_to_zero: bool) -> Vec<Access> {
     needs
 }
 
+/// What giving an application namespace access takes: its account, its Role and what binds it, written in each
+/// namespace the agent makes, rules the agent does not hold itself, and the ports the API server is reached at.
+fn access_needs(namespace: &str) -> Vec<Access> {
+    let (rbac, within) = ("rbac.authorization.k8s.io", Some(namespace));
+    let mut needs = Vec::new();
+    for (group, resource) in [("", "serviceaccounts"), (rbac, "roles"), (rbac, "rolebindings")] {
+        needs.extend(["list", "watch", "create", "patch", "delete"].map(|verb| access(verb, group, resource, within)));
+    }
+    needs.extend(["escalate", "bind"].map(|verb| Access { name: Some(APP.to_owned()), ..access(verb, rbac, "roles", within) }));
+    let slice = access("get", "discovery.k8s.io", "endpointslices", Some("default"));
+    needs.push(Access { name: Some("kubernetes".to_owned()), ..slice });
+    needs
+}
+
+/// Which of the rights giving namespace access takes the account lacks, each as it is said.
+pub async fn access_lacking(cluster: &Cluster, settings: &Settings) -> Result<Vec<String>, String> {
+    let mut lacking = Vec::new();
+    for asked in access_needs(&settings.state_namespace()) {
+        if !allowed(cluster, &asked).await? {
+            lacking.push(said(&asked));
+        }
+    }
+    Ok(lacking)
+}
+
 /// What the account must not do: the cluster's own namespace is nobody's but its operator's, no namespace's Secrets
-/// are its to list, and no role but its own is its to bind.
+/// are its to list, and no role but its own, and an application's in that application's namespace, is its to bind.
 fn refused() -> Vec<Access> {
     let rbac = "rbac.authorization.k8s.io";
+    let app = |verb| Access { name: Some(APP.to_owned()), ..access(verb, rbac, "roles", Some("kube-system")) };
     vec![
         access("get", "", "secrets", Some("kube-system")),
         access("list", "", "pods", Some("kube-system")),
@@ -135,6 +162,11 @@ fn refused() -> Vec<Access> {
         access("create", "", "pods", Some("kube-system")),
         access("bind", rbac, "clusterroles", None),
         access("escalate", rbac, "clusterroles", None),
+        access("create", "", "serviceaccounts", Some("kube-system")),
+        access("create", rbac, "roles", Some("kube-system")),
+        access("delete", rbac, "rolebindings", Some("kube-system")),
+        app("escalate"),
+        app("bind"),
     ]
 }
 
@@ -182,9 +214,11 @@ fn listed(items: &[String]) -> String {
 /// namespace it makes — nothing of the cluster's own namespace, no other namespace's Secrets and no other role's
 /// binding, and is confined by the chart's admission policy: a RoleBinding `agent` in `kube-system`, the deletion
 /// of its own namespace, an Ingress `x` in it, an EndpointSlice of another Service than the relay, one of its own
-/// namespaces that is no `app-activator` (where it may write any), and a namespace of its naming that another install
-/// owns are refused by it.
-pub async fn rights(cluster: &Cluster, settings: &Settings, bindings: &Bindings) -> CheckResult {
+/// namespaces that is no `app-activator` (where it may write any), a NetworkPolicy `x` in its own namespace (where it
+/// may admit an offering's claimants), an account, a Role and a RoleBinding `app` where no
+/// application is (where it may write any), and a namespace of its naming that another install owns are refused by it.
+/// What giving namespace access takes is asked for where `gives_access`: a project is listed for it.
+pub async fn rights(cluster: &Cluster, settings: &Settings, bindings: &Bindings, gives_access: bool) -> CheckResult {
     const CODE: &str = "cluster_rights";
     let mut needs = cluster_needs(bindings.role());
     let scales_to_zero = settings.activator_port_range.is_some();
@@ -192,6 +226,12 @@ pub async fn rights(cluster: &Cluster, settings: &Settings, bindings: &Bindings)
     // The relay's EndpointSlices, which the agent holding the Lease makes in the release namespace.
     let release = bindings.subject().namespace.clone();
     needs.push(access("create", "discovery.k8s.io", "endpointslices", Some(&release)));
+    let leads_claimants = settings.claimant_port_range.is_some();
+    if leads_claimants {
+        // The policies admitting an offering's claimants to the activator, beside the chart's own there.
+        let policies = |verb| access(verb, "networking.k8s.io", "networkpolicies", Some(&release));
+        needs.extend(["create", "patch", "watch", "delete"].map(policies));
+    }
     // The Gateway routes attach to, read for whether it answers session hosts over TLS.
     if let Some(gateway) = &settings.gateway.name {
         let namespace = settings.gateway.namespace.clone().unwrap_or_else(|| bindings.subject().namespace.clone());
@@ -206,6 +246,12 @@ pub async fn rights(cluster: &Cluster, settings: &Settings, bindings: &Bindings)
             Err(why) => return result(CODE, false, why),
         }
     }
+    let access = match access_lacking(cluster, settings).await {
+        Ok(access) => access,
+        Err(why) => return result(CODE, false, why),
+    };
+    let grants_access = access.is_empty();
+    lacking.extend(access.into_iter().filter(|_| gives_access));
     for asked in &refused() {
         match allowed(cluster, asked).await {
             Ok(false) => {}
@@ -327,6 +373,39 @@ pub async fn rights(cluster: &Cluster, settings: &Settings, bindings: &Bindings)
             Err(ApiError::Answered { message, .. }) if message.contains(&format!("'{policy}'")) => {}
             Err(error) => {
                 return result(CODE, false, format!("a dry run of {tried} was not refused by {policy}: {}", error.why()));
+            }
+        }
+    }
+    if leads_claimants {
+        // And a NetworkPolicy of its own namespace, which guards its own pod: only an offering's are its to make.
+        let admits = policy_of(own, "x", json!({ "podSelector": {}, "policyTypes": ["Ingress"], "ingress": [{}] }));
+        let tried = format!("a NetworkPolicy x in {own}");
+        match cluster.apply_dry_run(&Resource::network_policies(), &admits).await {
+            Ok(_) => {
+                let why = format!("{tried} passed a dry run: {policy} confines nothing of who the agent's account admits to its pod");
+                return result(CODE, false, why);
+            }
+            Err(ApiError::Answered { message, .. }) if message.contains(&format!("'{policy}'")) => {}
+            Err(error) => {
+                return result(CODE, false, format!("a dry run of {tried} was not refused by {policy}: {}", error.why()));
+            }
+        }
+    }
+    if grants_access {
+        // And what gives an application rights, in a namespace the agent makes that is no application's.
+        let namespace = settings.state_namespace();
+        let [role, binding] = grant(&namespace, &[]);
+        for (resource, object) in [(Resource::service_accounts(), account(&namespace)), role, binding] {
+            let tried = format!("a {} {APP} in {namespace}", resource.kind);
+            match cluster.apply_dry_run(&resource, &object).await {
+                Ok(_) => {
+                    let why = format!("{tried} passed a dry run: {policy} confines nothing of the rights the agent's account gives");
+                    return result(CODE, false, why);
+                }
+                Err(ApiError::Answered { message, .. }) if message.contains(&format!("'{policy}'")) => {}
+                Err(error) => {
+                    return result(CODE, false, format!("a dry run of {tried} was not refused by {policy}: {}", error.why()));
+                }
             }
         }
     }
@@ -693,6 +772,17 @@ mod tests {
         fake.deny_exactly("list", "secrets", None, None);
         fake.deny_exactly("bind", "clusterroles", None, None);
         fake.deny_exactly("escalate", "clusterroles", None, None);
+        no_access_elsewhere(fake);
+        fake.confine_access("telo-agent-confinement", "telo-state");
+    }
+
+    /// The chart gives what namespace access takes in no namespace of the cluster's own.
+    fn no_access_elsewhere(fake: &FakeCluster) {
+        for (verb, resource) in
+            [("create", "serviceaccounts"), ("create", "roles"), ("delete", "rolebindings"), ("escalate", "roles"), ("bind", "roles")]
+        {
+            fake.deny(verb, resource, Some("kube-system"));
+        }
     }
 
     #[tokio::test]
@@ -711,7 +801,7 @@ mod tests {
         let store = started(directory.path()).await;
         assert_eq!(line(&version(&cluster).await), ("cluster_version".into(), "ok", "v1.31.2".into()));
         assert_eq!(
-            line(&rights(&cluster, &settings, &bindings(&cluster)).await),
+            line(&rights(&cluster, &settings, &bindings(&cluster), false).await),
             ("cluster_rights".into(), "ok", "confined by telo-agent-confinement".into())
         );
         // The proof is a dry run: nothing is written.
@@ -729,7 +819,7 @@ mod tests {
         confined(&fake);
         let named = |range: &str| settings(&format!("kubernetes: {{ install: acme, confinementPolicy: telo-agent-confinement{range} }}"));
         let (before, with) = (named(""), named(", activatorPortRange: 20000-29999"));
-        let said = async |settings: &Settings| rights(&cluster, settings, &bindings(&cluster)).await.message;
+        let said = async |settings: &Settings| rights(&cluster, settings, &bindings(&cluster), false).await.message;
         // A policy that leaves the slices of the namespaces the agent makes to its role confines too little.
         assert_eq!(
             said(&with).await,
@@ -748,6 +838,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn admitting_claimants_to_the_activator_is_asked_for_and_held_confined_only_under_a_chart_that_gives_it() {
+        let fake = FakeCluster::start().await;
+        let cluster = fake.cluster();
+        confined(&fake);
+        fake.confine_slices("telo-agent-confinement", "telo-state", "app");
+        let named = |range: &str| settings(&format!("kubernetes: {{ install: acme, confinementPolicy: telo-agent-confinement{range} }}"));
+        let (before, with) = (named(""), named(", activatorPortRange: 20000-29999, claimantPortRange: 10000-19999"));
+        let said = async |settings: &Settings| rights(&cluster, settings, &bindings(&cluster), false).await.message;
+        assert_eq!(
+            said(&with).await,
+            "a NetworkPolicy x in telo-agent passed a dry run: telo-agent-confinement confines nothing of who the \
+             agent's account admits to its pod"
+        );
+        fake.confine_policies("telo-agent-confinement", "telo-agent");
+        assert_eq!(said(&with).await, "confined by telo-agent-confinement");
+        fake.deny("delete", "networkpolicies", Some("telo-agent"));
+        assert_eq!(
+            said(&with).await,
+            "the agent's account may not delete networkpolicies.networking.k8s.io in telo-agent, which the driver does: \
+             install the chart's rules"
+        );
+        assert_eq!(said(&before).await, "confined by telo-agent-confinement");
+    }
+
+    #[tokio::test]
+    async fn what_namespace_access_takes_is_missed_only_once_a_project_is_given_it() {
+        let fake = FakeCluster::start().await;
+        let cluster = fake.cluster();
+        let settings = settings("kubernetes: { install: acme, confinementPolicy: telo-agent-confinement }");
+        confined(&fake);
+        // A chart from before it gives none of it, and its policy knows nothing of it.
+        for (verb, resource) in [("escalate", "roles"), ("patch", "serviceaccounts")] {
+            fake.deny(verb, resource, Some("telo-state"));
+        }
+        fake.deny_exactly("get", "endpointslices", Some("default"), Some("kubernetes"));
+        let said = async |gives| rights(&cluster, &settings, &bindings(&cluster), gives).await.message;
+        assert_eq!(said(false).await, "confined by telo-agent-confinement");
+        assert_eq!(
+            said(true).await,
+            "the agent's account may not patch serviceaccounts in telo-state, escalate roles.rbac.authorization.k8s.io app \
+             in telo-state and get endpointslices.discovery.k8s.io kubernetes in default, which the driver does: install the \
+             chart's rules"
+        );
+    }
+
+    #[tokio::test]
     async fn what_a_cluster_lacks_is_said_by_name() {
         let fake = FakeCluster::start().await;
         let cluster = fake.cluster();
@@ -760,16 +896,19 @@ mod tests {
         let bindings = bindings(&cluster);
         // Every right is granted here: each it must not hold is named.
         assert_eq!(
-            rights(&cluster, &bare, &bindings).await.message,
+            rights(&cluster, &bare, &bindings, false).await.message,
             "the agent's account may get secrets in kube-system, list pods in kube-system, list secrets of every \
-             namespace, create pods in kube-system, bind clusterroles.rbac.authorization.k8s.io and escalate \
-             clusterroles.rbac.authorization.k8s.io: it holds more than the chart gives it"
+             namespace, create pods in kube-system, bind clusterroles.rbac.authorization.k8s.io, escalate \
+             clusterroles.rbac.authorization.k8s.io, create serviceaccounts in kube-system, create \
+             roles.rbac.authorization.k8s.io in kube-system, delete rolebindings.rbac.authorization.k8s.io in kube-system, \
+             escalate roles.rbac.authorization.k8s.io app in kube-system and bind roles.rbac.authorization.k8s.io app in \
+             kube-system: it holds more than the chart gives it"
         );
         confined(&fake);
         fake.deny("patch", "statefulsets", None);
         fake.deny_exactly("bind", "clusterroles", None, Some(ROLE));
         assert_eq!(
-            rights(&cluster, &bare, &bindings).await.message,
+            rights(&cluster, &bare, &bindings, false).await.message,
             "the agent's account may not bind clusterroles.rbac.authorization.k8s.io telo-agent-namespace and patch \
              statefulsets.apps in telo-state, which the driver does: install the chart's rules"
         );
@@ -780,7 +919,7 @@ mod tests {
         let named = settings("kubernetes: { install: acme, confinementPolicy: telo-agent-confinement }");
         let elsewhere = settings("kubernetes: { confinementPolicy: another-policy }");
         unconfined.put(&Resource::admission_policies(), None, json!({ "metadata": { "name": "another-policy" } }));
-        let refused = rights(&cluster, &elsewhere, &bindings).await.message;
+        let refused = rights(&cluster, &elsewhere, &bindings, false).await.message;
         assert!(refused.starts_with("a dry run of a RoleBinding agent in kube-system was not refused by another-policy"), "{refused}");
         let bare_cluster = FakeCluster::start().await;
         let cluster = bare_cluster.cluster();
@@ -790,46 +929,54 @@ mod tests {
         bare_cluster.deny_exactly("list", "secrets", None, None);
         bare_cluster.deny_exactly("bind", "clusterroles", None, None);
         bare_cluster.deny_exactly("escalate", "clusterroles", None, None);
+        no_access_elsewhere(&bare_cluster);
         bare_cluster.put(&Resource::admission_policies(), None, json!({ "metadata": { "name": "telo-agent-confinement" } }));
         assert_eq!(
-            rights(&cluster, &named, &bindings).await.message,
+            rights(&cluster, &named, &bindings, false).await.message,
             "a RoleBinding agent in kube-system passed a dry run: telo-agent-confinement confines nothing the agent's \
              account binds"
         );
         // Refusing the binding is not enough: a deletion of the agent's own namespace must be refused by it too.
         bare_cluster.confine("telo-agent-confinement", "kube-system");
-        let deleted = rights(&cluster, &named, &bindings).await.message;
+        let deleted = rights(&cluster, &named, &bindings, false).await.message;
         assert!(deleted.starts_with("a dry run deleting namespace telo-agent was not refused by telo-agent-confinement"), "{deleted}");
         // A namespace no install owns, which a policy without its delete rule lets the agent delete.
         bare_cluster.put(&Resource::namespaces(), None, json!({ "metadata": { "name": "telo-agent" } }));
         assert_eq!(
-            rights(&cluster, &named, &bindings).await.message,
+            rights(&cluster, &named, &bindings, false).await.message,
             "a deletion of namespace telo-agent passed a dry run: telo-agent-confinement confines nothing the agent's \
              account deletes"
         );
         bare_cluster.enforce_install("telo-agent-confinement", "acme", &[Ownership::Delete]);
         // A policy that leaves the routes of the agent's own namespace to its Role confines too little.
         assert_eq!(
-            rights(&cluster, &named, &bindings).await.message,
+            rights(&cluster, &named, &bindings, false).await.message,
             "an Ingress x in telo-agent passed a dry run: telo-agent-confinement confines nothing of the routes the \
              agent's account makes there"
         );
         bare_cluster.confine_routes("telo-agent-confinement", "telo-agent");
         // A policy that leaves the EndpointSlices of the agent's own namespace to its Role confines too little.
         assert_eq!(
-            rights(&cluster, &named, &bindings).await.message,
+            rights(&cluster, &named, &bindings, false).await.message,
             "an EndpointSlice -ipv4 of Service -other in telo-agent passed a dry run: telo-agent-confinement confines \
              nothing of the EndpointSlices the agent's account makes there"
         );
         bare_cluster.confine_slices("telo-agent-confinement", "telo-agent", "telo-agent-relay");
+        // A policy that leaves the rights the agent gives applications to its role confines too little.
+        assert_eq!(
+            rights(&cluster, &named, &bindings, false).await.message,
+            "a ServiceAccount app in telo-state passed a dry run: telo-agent-confinement confines nothing of the rights \
+             the agent's account gives"
+        );
+        bare_cluster.confine_access("telo-agent-confinement", "telo-state");
         // Whose a namespace is, is the label's: a policy that admits another install's label confines too little.
         assert_eq!(
-            rights(&cluster, &named, &bindings).await.message,
+            rights(&cluster, &named, &bindings, false).await.message,
             "a namespace telo-check-a labelled deploy.telo.run/install: other passed a dry run: telo-agent-confinement \
              confines nothing of whose namespaces the agent's account makes"
         );
         bare_cluster.enforce_install("telo-agent-confinement", "acme", &Ownership::ALL);
-        assert_eq!(rights(&cluster, &named, &bindings).await.message, "confined by telo-agent-confinement");
+        assert_eq!(rights(&cluster, &named, &bindings, false).await.message, "confined by telo-agent-confinement");
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let nowhere = format!("http://{}", closed.local_addr().unwrap());
         drop(closed);

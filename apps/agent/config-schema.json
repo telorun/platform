@@ -368,6 +368,11 @@
           "type": "string",
           "pattern": "^[0-9]{1,5}-[0-9]{1,5}$"
         },
+        "claimantPortRange": {
+          "description": "The ports of the agent's pod its activator holds the connections of a sleeping need offering's claimants at, where nothing else is led, <first>-<last>, none of activatorPortRange. The agent admits each offering's claimants to them by a NetworkPolicy of its own, which the chart's Role lets it write. Without it an offering other apps connect to does not sleep.",
+          "type": "string",
+          "pattern": "^[0-9]{1,5}-[0-9]{1,5}$"
+        },
         "namespaceRole": {
           "description": "The ClusterRole holding what the agent does inside each namespace it makes, which it binds to its own ServiceAccount there by the RoleBinding agent: <helm release>-namespace.",
           "type": "string",

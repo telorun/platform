@@ -1,9 +1,12 @@
 //! What runs, as an agent sees it. No Node twin.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Map, Value};
 
 use crate::bounds::{
-    CHECK_RESULTS, DIAGNOSTICS, DIAGNOSTIC_CHARACTERS, INPUTS_BYTES, INSTANCES, MOUNTS, NEEDS_BYTES, OBSERVED_ITEMS,
+    CHECK_RESULTS, DIAGNOSTICS, DIAGNOSTIC_CHARACTERS, INPUTS_BYTES, INSTANCES, MOUNTS, NEEDS_BYTES, NEED_CLAIM_IDS,
+    OBSERVED_ITEMS,
     PORTS, REPLICAS, ROUTES, ROUTING_ADDRESSES, VARIABLES,
 };
 use crate::common::{
@@ -16,10 +19,13 @@ use crate::desired::{
 };
 use crate::enroll::AgentSoftware;
 use crate::facts::Facts;
+use crate::need_claims::{
+    need_claim_id, observed_need_claim, observed_need_offering, ObservedNeedClaim, ObservedNeedOffering,
+};
 use crate::sessions::ObservedSession;
 use crate::shares::ObservedShare;
 use crate::shape::{
-    count, counted, integer, json, list, nullable, objects, of, optional, text, text_of, word, words, Boolean, Reading,
+    count, counted, integer, json, list, map, nullable, objects, of, optional, text, text_of, word, words, Boolean, Reading,
     Shape, Text, MAX_SAFE_INTEGER,
 };
 
@@ -245,6 +251,10 @@ objects! {
         main_port: Option<String> = "mainPort", nullable(port_name());
         environment: Vec<EnvironmentVariable> = "environment", list(VARIABLES, of());
         inputs: SealedInputs = "inputs", of();
+        /// As it was received, said only once an answer's features hold `needClaims`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        need_claim_ids: Option<BTreeMap<String, String>> = "needClaimIds",
+            optional(map(NEED_CLAIM_IDS, need_path(), need_claim_id()));
         host_values: HostValues = "hostValues", of();
         mounts: Vec<VolumeMount> = "mounts", list(MOUNTS, of());
         resources: Resources = "resources", of();
@@ -454,6 +464,14 @@ objects! {
         /// Shares, sent only once an answer's features hold `shares`.
         #[serde(skip_serializing_if = "Option::is_none")]
         shares: Option<Vec<ObservedShare>> = "shares", optional(counted(OBSERVED_ITEMS, of()));
+        /// Need claims, sent only once an answer's features hold `needClaims`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        need_claims: Option<Vec<ObservedNeedClaim>> = "needClaims",
+            optional(counted(OBSERVED_ITEMS, observed_need_claim()));
+        /// What the provisioner of each environment holding an offering says it supplies, sent likewise.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        need_offerings: Option<Vec<ObservedNeedOffering>> = "needOfferings",
+            optional(counted(OBSERVED_ITEMS, observed_need_offering()));
     }
 
     pub struct ObservedResponse {
@@ -483,6 +501,7 @@ impl HeldDeployment {
             main_port,
             environment,
             inputs: _,
+            need_claim_ids,
             host_values,
             mounts,
             resources,
@@ -503,12 +522,18 @@ impl HeldDeployment {
             main_port,
             environment,
             inputs,
+            need_claim_ids,
             host_values,
             mounts,
             resources,
             timeouts,
             contract,
         }
+    }
+
+    /// As it is said to a control plane that has not answered `needClaims`.
+    pub fn without_need_claims(self) -> Self {
+        Self { need_claim_ids: None, ..self }
     }
 
     /// The deployment as it was received, but for its inputs.
@@ -528,6 +553,7 @@ impl HeldDeployment {
             main_port: self.main_port.clone(),
             environment: self.environment.clone(),
             inputs: None,
+            need_claim_ids: self.need_claim_ids.clone(),
             host_values: self.host_values.clone(),
             mounts: self.mounts.clone(),
             resources: self.resources.clone(),

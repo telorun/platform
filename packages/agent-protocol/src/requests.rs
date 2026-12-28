@@ -575,6 +575,7 @@ pub fn check_desired_item(kind: DesiredKind, item: &[u8]) -> Result<(), ShapeErr
         },
         DesiredKind::Session => read::<crate::sessions::DesiredSession>(item, Mode::Open, WHAT)?.generation(),
         DesiredKind::Share => read::<crate::shares::DesiredShare>(item, Mode::Open, WHAT)?.generation(),
+        DesiredKind::NeedClaim => read::<crate::need_claims::DesiredNeedClaim>(item, Mode::Open, WHAT)?.generation(),
     };
     let digits = |number: u64| number.to_string().len();
     let longest = (item.len() - digits(generation)) + digits(MAX_SAFE_INTEGER as u64);

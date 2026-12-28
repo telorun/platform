@@ -7,11 +7,12 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use telo_agent_protocol::{
-    EnvironmentState, HeldDeployment, HeldEnvironment, HeldFor, ObservedEnvironment, ObservedVolume, RouteAddress,
-    RouteUse, VariableSource,
+    seal_inputs, EnvironmentState, HeldDeployment, HeldEnvironment, HeldFor, HeldNeedClaim, Inputs, ObservedEnvironment, ObservedVolume, RouteAddress,
+    RouteUse, SealedFor, VariableSource,
 };
 use telorun_deploy_protocol::shapes::{DeploymentSpecPort, DeploymentStatus, VolumeState};
 
+use super::observed::without_nul_in;
 use crate::engine::apply::spec_port;
 use crate::engine::steps::version_of_prepared;
 use crate::error::Failure;
@@ -24,7 +25,10 @@ use crate::model::deployments::{finish, record_event};
 use crate::model::desired_items::{put_item, Item, ItemKind};
 use crate::model::drains::place_adopted;
 use crate::model::environments::{delete_environment, environment_by_id, seed_field, SUSPENDED_REQUESTED};
-use crate::model::publication::{need_variables, publish_environment, publish_volume, RecordedMount, SEED_VARIABLE};
+use crate::model::need_claims::{
+    attach_restored, settle_adopted, values_fingerprint, UsedClaim, UsedClaims, WaitingClaim,
+};
+use crate::model::publication::{keep_seal, need_variables, sealing_key, publish_environment, publish_volume, RecordedMount, SEED_VARIABLE};
 use crate::model::rows::{ClosureRow, DeploymentRow, EnvironmentRow, VolumeRow};
 use crate::model::values::{
     need_field, need_fingerprint, recorded_need_field, recorded_variable_field, settle_adoption, variable_field,
@@ -40,10 +44,10 @@ use crate::values;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Orphan {
-    /// `environment` or `volume`.
+    /// `environment`, `volume` or `need_claim`.
     pub kind: String,
     pub id: String,
-    /// What its names say it was, or the environment a volume was of.
+    /// What its names say it was, the environment a volume was of, or the need and the environment of a claim.
     pub of: String,
     /// Why one that belongs to something here is not taken as it runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -75,6 +79,14 @@ impl Orphan {
     }
 
     pub fn message(&self) -> String {
+        if self.kind == "need_claim" {
+            return format!(
+                "The need claim {} (of {}) is on this target, and the control plane knows no offering on its \
+                 provisioner's environment, or no environment it is of. It is kept as it is, and taken back once the \
+                 environment is registered as an offering again.",
+                self.id, self.of
+            );
+        }
         if let Some(why) = &self.why {
             return format!(
                 "The {} {} ({}) runs a deployment on this target that the control plane cannot take as it runs: \
@@ -120,6 +132,25 @@ pub async fn keep_held_volume(
     let held = json!({ "generation": observed.generation, "state": observed.state.as_str(), "copy": observed.copy });
     let sql = "UPDATE orphans SET held_json = ? WHERE target_id = ? AND kind = 'volume' AND id = ?";
     tx.run(sql, values![held.to_string(), target, &observed.volume_id]).await?;
+    Ok(())
+}
+
+/// Records a need claim a target's agent holds while its offering or its claimant is unknown here, with what it takes
+/// to take it back.
+pub async fn keep_held_claim(
+    tx: &Tx<'_>,
+    target: &str,
+    id: &str,
+    held: &HeldNeedClaim,
+    generation: i64,
+    carried: Carried<'_>,
+) -> Result<(), Failure> {
+    let of = format!("the need {} of the environment {}", held.need.path, held.claimant_environment_id);
+    let orphan = Orphan { kind: "need_claim".to_owned(), id: id.to_owned(), of, why: None };
+    keep_orphan(tx, target, &orphan, carried).await?;
+    let held = serde_json::to_string(&WaitingClaim { generation, claim: held.clone() })?;
+    let sql = "UPDATE orphans SET held_json = ? WHERE target_id = ? AND kind = 'need_claim' AND id = ?";
+    tx.run(sql, values![held, target, id]).await?;
     Ok(())
 }
 
@@ -405,6 +436,10 @@ pub async fn adopt(
         },
         _ => None,
     };
+    let claims = match &runs {
+        Runs::Known(row) => claims_running(tx, host, target, &environment, held, row, observed).await?,
+        _ => None,
+    };
     if environment.deleted_at.is_some() && !undelete(tx, &environment).await? {
         return keep_orphan(tx, target, &Orphan::environment(observed), carried).await;
     }
@@ -415,7 +450,7 @@ pub async fn adopt(
             bind_held_volume(tx, target, &volume, generation).await?;
         }
     }
-    take(tx, host, &environment.id, held, runs, adoption).await?;
+    take(tx, host, &environment.id, held, runs, adoption, claims).await?;
     if moved_from.is_none() && held.deployment.is_some() {
         mounted_no_more(tx, &environment_by_id(tx, &environment.id).await?, target, &held.volume_ids).await?;
     }
@@ -513,7 +548,34 @@ async fn undelete(tx: &Tx<'_>, environment: &EnvironmentRow) -> Result<bool, Fai
         "UPDATE environments SET deleted_at = NULL, deleted_with_app = 0, restorable_until = NULL, updated_at = ? \
                WHERE id = ?";
     tx.run(sql, values![tx.now, &environment.id]).await?;
+    if let Some(deleted_at) = environment.deleted_at {
+        attach_restored(tx, &environment.id, deleted_at).await?;
+    }
     Ok(true)
+}
+
+/// The claims a deployment the store knows takes values from, where its agent says them: the store may have been
+/// restored from before they were made. `None` leaves what the store recorded.
+async fn claims_running(
+    tx: &Tx<'_>,
+    host: &Host,
+    target: &str,
+    environment: &EnvironmentRow,
+    held: &HeldEnvironment,
+    row: &DeploymentRow,
+    observed: &ObservedEnvironment,
+) -> Result<Option<UsedClaims>, Failure> {
+    let claimed = |one: &&HeldDeployment| {
+        one.id == row.id && one.need_claim_ids.as_ref().is_some_and(|named| !named.is_empty())
+    };
+    let Some(deployment) = held.deployment.as_ref().filter(claimed) else { return Ok(None) };
+    match adoptable(tx, host, target, environment, deployment, observed).await? {
+        Ok(adoption) => Ok(Some(adoption.claims)),
+        Err(why) => {
+            tracing::warn!(deployment = row.id, why, "what a deployment takes from its claims cannot be read");
+            Ok(None)
+        }
+    }
 }
 
 /// A deployment found running, with the values its agent holds split as they are sent.
@@ -522,8 +584,12 @@ struct Adoption<'a> {
     key: Arc<DataKey>,
     /// By name: the value, and whether it is secret.
     variables: BTreeMap<String, (String, bool)>,
-    /// By need: each field's value.
+    /// By need: each field's value, of those that are the environment's own.
     needs: BTreeMap<String, BTreeMap<String, String>>,
+    /// The claims the other needs had their values from.
+    claims: UsedClaims,
+    /// Everything it holds, as its instances read it.
+    held_values: Inputs,
     addresses: Vec<GivenAddress>,
 }
 
@@ -542,7 +608,8 @@ async fn adoptable<'a>(
             return Ok(Err("what its agent read from its closure is not what the stored closure declares".to_owned()));
         }
     }
-    let read = Application::read(Value::Object(contract.inputs.clone()), Value::Object(contract.needs.clone()));
+    let (inputs, report) = (Value::Object(contract.inputs.clone()), Value::Object(contract.needs.clone()));
+    let read = Application::read(&contract.entry, inputs, report);
     let application = match read {
         Ok(application) => application,
         Err(why) => return Ok(Err(format!("in its contract, {why}"))),
@@ -566,7 +633,7 @@ async fn adoptable<'a>(
     let of_needs = need_variables(&application);
     let mut variables = BTreeMap::new();
     let mut needs = BTreeMap::<String, BTreeMap<String, String>>::new();
-    for (name, input) in opened.values {
+    for (name, input) in opened.values.clone() {
         // The host supplies these itself.
         if name == SEED_VARIABLE || ports.contains(&name.as_str()) {
             continue;
@@ -577,20 +644,26 @@ async fn adoptable<'a>(
             None => drop(variables.insert(name, (value, input.secret))),
         }
     }
+    // What a claim supplied is no value set by hand, which would detach it and delete its data in time.
+    let mut claims = UsedClaims::new();
+    for (need, claim) in held.need_claim_ids.iter().flatten() {
+        let fingerprint = needs.remove(need).map(|values| values_fingerprint(&key, &values));
+        claims.insert(need.clone(), UsedClaim { claim_id: claim.clone(), fingerprint });
+    }
     let addresses = addresses_of(&application, held, observed);
-    Ok(Ok(Adoption { held, key, variables, needs, addresses }))
+    Ok(Ok(Adoption { held, key, variables, needs, claims, held_values: opened, addresses }))
 }
 
 /// Whether what an agent read from a closure is what the stored closure declares.
 fn same_contract(held: &HeldDeployment, closure: &ClosureRow) -> Result<bool, Failure> {
-    let stored: Value = serde_json::from_str(&closure.application_json)?;
+    let stored = without_nul_in(&closure.application_json)?;
     let application = serde_json::to_value(&held.contract.application)?;
     let member = |of: &Value, name: &str| of.get(name).cloned().unwrap_or(Value::Null);
     let same_application =
         ["name", "version", "description"].iter().all(|name| member(&stored, name) == member(&application, name));
     Ok(same_application
-        && serde_json::from_str::<Value>(&closure.inputs_json)? == Value::Object(held.contract.inputs.clone())
-        && serde_json::from_str::<Value>(&closure.needs_json)? == Value::Object(held.contract.needs.clone()))
+        && without_nul_in(&closure.inputs_json)? == Value::Object(held.contract.inputs.clone())
+        && without_nul_in(&closure.needs_json)? == Value::Object(held.contract.needs.clone()))
 }
 
 /// The addresses it was given: each public need's value as its variable carries it, where it is routed.
@@ -630,6 +703,7 @@ async fn take(
     held: &HeldEnvironment,
     runs: Runs<'_>,
     adoption: Option<Adoption<'_>>,
+    claims: Option<UsedClaims>,
 ) -> Result<(), Failure> {
     let environment = environment_by_id(tx, id).await?;
     // A suspension the store knows keeps its reason; one only the agent knows is a requested one.
@@ -667,14 +741,24 @@ async fn take(
     match (runs, adoption) {
         // One on its way goes on as it goes.
         (Runs::Known(row), _) if row.finished_at.is_none() => {}
-        (Runs::Known(row), _) => {
+        (Runs::Known(mut row), _) => {
             let sql = "UPDATE environments SET current_deployment_id = ? WHERE id = ?";
             tx.run(sql, values![&row.id, id]).await?;
+            if let Some(claims) = claims {
+                row.need_claims_json = Some(serde_json::to_string(&claims)?);
+                let sql = "UPDATE deployments SET need_claims_json = ? WHERE id = ?";
+                tx.run(sql, values![&row.need_claims_json, &row.id]).await?;
+            }
+            // Nothing said of its claims, by the store or its agent, detaches none.
+            if row.need_claims_json.is_some() {
+                settle_adopted(tx, &environment_by_id(tx, id).await?, &row).await?;
+            }
         }
         (Runs::Unknown(deployment), Some(adoption)) => {
-            record(tx, &environment, &adoption).await?;
+            let row = record(tx, &environment, &adoption).await?;
             let sql = "UPDATE environments SET current_deployment_id = ? WHERE id = ?";
             tx.run(sql, values![&deployment.id, id]).await?;
+            settle_adopted(tx, &environment_by_id(tx, id).await?, &row).await?;
             for mount in &deployment.mounts {
                 take_mount(tx, &environment, &mount.volume_id, &mount.at, mount.access.as_str()).await?;
             }
@@ -687,7 +771,11 @@ async fn take(
 
 /// Records a deployment found running as its agent received it, with the values it holds, and makes those the
 /// environment's own.
-async fn record(tx: &Tx<'_>, environment: &EnvironmentRow, adoption: &Adoption<'_>) -> Result<(), Failure> {
+async fn record(
+    tx: &Tx<'_>,
+    environment: &EnvironmentRow,
+    adoption: &Adoption<'_>,
+) -> Result<DeploymentRow, Failure> {
     let held = adoption.held;
     let version = version_of_prepared(&held.version);
     let mounts: Vec<RecordedMount> = held
@@ -725,6 +813,9 @@ async fn record(tx: &Tx<'_>, environment: &EnvironmentRow, adoption: &Adoption<'
         archive_digest: crate::model::deployments::archive_digest_of(&version),
         source_digest: crate::model::deployments::source_digest_of(&version),
         runtime_digest: None,
+        values_recorded: false,
+        need_claims_json: Some(serde_json::to_string(&adoption.claims)?),
+        claims_since: None,
         version_json: serde_json::to_string(&version)?,
         telo: held.runtime.telo.clone(),
         kernel: held.runtime.kernel.clone(),
@@ -736,6 +827,7 @@ async fn record(tx: &Tx<'_>, environment: &EnvironmentRow, adoption: &Adoption<'
         application_json: Some(serde_json::to_string(&held.contract.application)?),
         inputs_json: Some(Value::Object(held.contract.inputs.clone()).to_string()),
         needs_json: Some(Value::Object(held.contract.needs.clone()).to_string()),
+        entry: Some(held.contract.entry.clone()),
         ports_json: Some(serde_json::to_string(&ports)?),
         platform_json: Some(serde_json::to_string(&held.platform)?),
         closure_key: Some(held.closure.key.clone()),
@@ -782,13 +874,27 @@ async fn record(tx: &Tx<'_>, environment: &EnvironmentRow, adoption: &Adoption<'
             fields_json: serde_json::to_string(&fields.keys().collect::<Vec<_>>())?,
             sealed_values: key.seal(&serde_json::to_string(fields)?, &recorded_need_field(&row.id, need))?,
             fingerprint: need_fingerprint(key, need, fields),
+            offering: None,
         };
         insert(tx, &recorded, "").await?;
+    }
+    // Sent back as it holds them: a claim's values are not here until its agent reports them again.
+    if let (false, Some(agent)) = (adoption.claims.is_empty(), sealing_key(tx, &row.target_id).await?) {
+        let sealed_for =
+            SealedFor { target_id: &row.target_id, environment_id: &environment.id, deployment_id: &row.id };
+        let mut values = adoption.held_values.clone();
+        values.values.retain(|name, _| {
+            held.environment.iter().any(|one| &one.name == name && one.source == VariableSource::Sealed)
+        });
+        let sealed = seal_inputs(&agent, &sealed_for, &values);
+        let sealed = sealed.map_err(|error| Failure::internal(error.to_string()))?;
+        keep_seal(tx, &row.id, &agent, &sealed).await?;
     }
     let latest = values![row.sequence, &row.id, &environment.id];
     tx.run("UPDATE environments SET deployment_sequence = ?, latest_deployment_id = ? WHERE id = ?", latest).await?;
     let message = "It was found running after the control plane was restored.";
-    record_event(tx, &row.id, DeploymentStatus::Healthy, message, None).await
+    record_event(tx, &row.id, DeploymentStatus::Healthy, message, None).await?;
+    Ok(row)
 }
 
 const ON_VARIABLE: &str = "ON CONFLICT (environment_id, name) DO UPDATE SET secret = excluded.secret, \
@@ -796,8 +902,8 @@ const ON_VARIABLE: &str = "ON CONFLICT (environment_id, name) DO UPDATE SET secr
      updated_at = excluded.updated_at, updated_by_json = excluded.updated_by_json";
 
 const ON_NEED: &str = "ON CONFLICT (environment_id, need) DO UPDATE SET fields_json = excluded.fields_json, \
-     sealed_values = excluded.sealed_values, fingerprint = excluded.fingerprint, bytes = excluded.bytes, \
-     updated_at = excluded.updated_at, updated_by_json = excluded.updated_by_json";
+     sealed_values = excluded.sealed_values, fingerprint = excluded.fingerprint, offering = excluded.offering, \
+     bytes = excluded.bytes, updated_at = excluded.updated_at, updated_by_json = excluded.updated_by_json";
 
 /// Makes the environment's values those of a deployment found running, as one revision, but for each name set
 /// or unset since the restore, which keeps what was written. Answers the revision they are of.
@@ -837,7 +943,10 @@ async fn adopt_values(tx: &Tx<'_>, environment: &EnvironmentRow, adoption: &Adop
         written += insert(tx, &row, ON_VARIABLE).await?;
     }
     let saved: Vec<NeedRow> = select(tx, "WHERE environment_id = ?", values![id]).await?;
-    for row in saved.iter().filter(|row| !kept(ValueKind::Need, &row.need) && !adoption.needs.contains_key(&row.need)) {
+    // An offering named for a need its claim supplies is as it was.
+    let as_it_was = |row: &NeedRow| row.offering.is_some() && adoption.claims.contains_key(&row.need);
+    let left = |row: &&NeedRow| !kept(ValueKind::Need, &row.need) && !adoption.needs.contains_key(&row.need);
+    for row in saved.iter().filter(left).filter(|row| !as_it_was(row)) {
         let named = values![id, &row.need];
         written += tx.run("DELETE FROM need_values WHERE environment_id = ? AND need = ?", named).await?;
     }
@@ -854,6 +963,7 @@ async fn adopt_values(tx: &Tx<'_>, environment: &EnvironmentRow, adoption: &Adop
             fields_json: serde_json::to_string(&fields.keys().collect::<Vec<_>>())?,
             sealed_values: key.seal(&serde_json::to_string(fields)?, &need_field(id, need))?,
             fingerprint,
+            offering: None,
             bytes: bytes as i64,
             updated_at: tx.now,
             updated_by_json: by.clone(),

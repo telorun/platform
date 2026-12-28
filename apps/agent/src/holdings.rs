@@ -4,15 +4,15 @@
 //! without it. No Node twin.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use aws_lc_rs::digest::{digest, SHA256};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use telo_agent_protocol::{
-    AbsentVolume, Desired, DesiredEnvironment, DesiredForward, DesiredKind, DesiredSession, DesiredShare,
-    DesiredVolume, EnvironmentNames, Preparation, Relation,
+    AbsentVolume, Deployment, Desired, DesiredEnvironment, DesiredForward, DesiredKind, DesiredNeedClaim, DesiredSession,
+    DesiredShare, DesiredVolume, EnvironmentNames, Preparation, Relation,
 };
 use telorun_application_archive::to_hex;
 
@@ -38,6 +38,17 @@ pub trait Item: Serialize + DeserializeOwned + Clone {
     fn moved_to(&self) -> Option<&str> {
         None
     }
+    /// Who claims, and from which offering's environment, for a present need claim.
+    fn claim(&self) -> Option<ClaimOf> {
+        None
+    }
+}
+
+/// The two environments of a present need claim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimOf {
+    pub offering_environment_id: String,
+    pub claimant_environment_id: String,
 }
 
 impl Item for DesiredEnvironment {
@@ -159,6 +170,32 @@ impl Item for DesiredShare {
     }
 }
 
+impl Item for DesiredNeedClaim {
+    const KIND: Kind = Kind::NeedClaim;
+
+    fn id(&self) -> &str {
+        DesiredNeedClaim::id(self)
+    }
+
+    fn generation(&self) -> u64 {
+        DesiredNeedClaim::generation(self)
+    }
+
+    fn present(&self) -> bool {
+        matches!(self, Self::Present(_))
+    }
+
+    fn claim(&self) -> Option<ClaimOf> {
+        match self {
+            Self::Present(item) => Some(ClaimOf {
+                offering_environment_id: item.offering_environment_id.clone(),
+                claimant_environment_id: item.claimant_environment_id.clone(),
+            }),
+            Self::Absent(_) => None,
+        }
+    }
+}
+
 impl Item for Preparation {
     const KIND: Kind = Kind::Preparation;
 
@@ -197,6 +234,8 @@ pub struct Head {
     pub environment_id: Option<String>,
     /// Where an absent environment runs now, as its item said; carried back in every report.
     pub moved_to: Option<String>,
+    /// Whose a present need claim is.
+    pub claim: Option<ClaimOf>,
     fingerprint: String,
 }
 
@@ -232,6 +271,7 @@ impl Heads {
                 names: held.item.names().or(held.names),
                 environment_id: held.item.environment_id().map(str::to_owned),
                 moved_to: held.item.moved_to().map(str::to_owned),
+                claim: held.item.claim(),
                 fingerprint: held.fingerprint,
             };
             heads.insert(id, head);
@@ -285,6 +325,7 @@ impl Heads {
                     names,
                     environment_id: item.environment_id().map(str::to_owned),
                     moved_to: item.moved_to().map(str::to_owned),
+                    claim: item.claim(),
                     fingerprint,
                 },
             };
@@ -340,6 +381,7 @@ pub struct Changed {
     pub forwards: Vec<String>,
     pub sessions: Vec<String>,
     pub shares: Vec<String>,
+    pub need_claims: Vec<String>,
 }
 
 pub struct Holdings {
@@ -350,6 +392,7 @@ pub struct Holdings {
     pub forwards: Heads,
     pub sessions: Heads,
     pub shares: Heads,
+    pub need_claims: Heads,
     /// Whether a listing is under way.
     listing: Cell<bool>,
 }
@@ -362,7 +405,9 @@ impl Holdings {
         let forwards = Heads::load::<DesiredForward>(&*ledger).await?;
         let sessions = Heads::load::<DesiredSession>(&*ledger).await?;
         let shares = Heads::load::<DesiredShare>(&*ledger).await?;
-        Ok(Self { ledger, environments, volumes, preparations, forwards, sessions, shares, listing: Cell::new(false) })
+        let need_claims = Heads::load::<DesiredNeedClaim>(&*ledger).await?;
+        let listing = Cell::new(false);
+        Ok(Self { ledger, environments, volumes, preparations, forwards, sessions, shares, need_claims, listing })
     }
 
     pub fn ledger(&self) -> &dyn Ledger {
@@ -372,7 +417,15 @@ impl Holdings {
     /// Takes one answer: what it names, what it removes, and, where it completes a listing, what that did not
     /// name.
     pub async fn take(&self, desired: &Desired) -> Result<Changed, LedgerError> {
-        let kinds = [&self.environments, &self.volumes, &self.preparations, &self.forwards, &self.sessions, &self.shares];
+        let kinds = [
+            &self.environments,
+            &self.volumes,
+            &self.preparations,
+            &self.forwards,
+            &self.sessions,
+            &self.shares,
+            &self.need_claims,
+        ];
         if desired.listing.is_some() && !self.listing.replace(true) {
             kinds.iter().for_each(|heads| heads.begin_listing());
         }
@@ -387,6 +440,8 @@ impl Holdings {
             preparations: self.preparations.take(&*self.ledger, &desired.preparations).await?,
             sessions: self.sessions.take(&*self.ledger, desired.sessions.as_deref().unwrap_or_default()).await?,
             shares: self.shares.take(&*self.ledger, desired.shares.as_deref().unwrap_or_default()).await?,
+            // Last: a claim is of an environment that is held.
+            need_claims: self.need_claims.take(&*self.ledger, desired.need_claims.as_deref().unwrap_or_default()).await?,
         };
         for removed in &desired.removed {
             match removed.kind {
@@ -396,6 +451,7 @@ impl Holdings {
                 DesiredKind::Forward => self.forwards.unlist(&removed.id),
                 DesiredKind::Session => self.sessions.unlist(&removed.id),
                 DesiredKind::Share => self.shares.unlist(&removed.id),
+                DesiredKind::NeedClaim => self.need_claims.unlist(&removed.id),
                 DesiredKind::LogTail | DesiredKind::Check => {}
             }
         }
@@ -409,6 +465,7 @@ impl Holdings {
         self.forwards.forget(&*self.ledger, Kind::Forward).await?;
         self.sessions.forget(&*self.ledger, Kind::Session).await?;
         self.shares.forget(&*self.ledger, Kind::Share).await?;
+        self.need_claims.forget(&*self.ledger, Kind::NeedClaim).await?;
         Ok(changed)
     }
 
@@ -453,6 +510,44 @@ impl Holdings {
     pub async fn share(&self, id: &str) -> Result<Option<DesiredShare>, LedgerError> {
         let held: Option<Held<DesiredShare>> = read_document(&*self.ledger, Kind::Share, id).await?;
         Ok(held.map(|held| held.item))
+    }
+
+    pub async fn need_claim(&self, id: &str) -> Result<Option<DesiredNeedClaim>, LedgerError> {
+        let held: Option<Held<DesiredNeedClaim>> = read_document(&*self.ledger, Kind::NeedClaim, id).await?;
+        Ok(held.map(|held| held.item))
+    }
+
+    /// The claimants of each offering's environment that are environments of this target, as the present need claims
+    /// name them, by the offering's environment. One that is to be gone from here claims nothing here any more.
+    pub fn claimants(&self) -> BTreeMap<String, BTreeSet<String>> {
+        let mut claimants: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for head in self.need_claims.0.borrow().values() {
+            let Some(claim) = &head.claim else { continue };
+            if self.environments.get(&claim.claimant_environment_id).is_some_and(|head| head.present) {
+                let of = claimants.entry(claim.offering_environment_id.clone()).or_default();
+                of.insert(claim.claimant_environment_id.clone());
+            }
+        }
+        claimants
+    }
+
+    /// The offerings' environments of this target that an environment's present need claims name.
+    pub fn claimed_by(&self, claimant_environment_id: &str) -> BTreeSet<String> {
+        let heads = self.need_claims.0.borrow();
+        let claims = heads.values().filter_map(|head| head.claim.as_ref());
+        let here = |id: &str| self.environments.get(id).is_some_and(|head| head.present);
+        let of_it = claims.filter(|claim| claim.claimant_environment_id == claimant_environment_id);
+        of_it.map(|claim| claim.offering_environment_id.clone()).filter(|id| here(id)).collect()
+    }
+
+    /// The offerings' environments of this target that the claims a version has its values from are of: what an
+    /// instance of it waits to be admitted by. A claim of an offering on another target is that target's agent's, and
+    /// is held by none here.
+    pub fn claimed_by_version(&self, deployment: &Deployment) -> BTreeSet<String> {
+        let heads = self.need_claims.0.borrow();
+        let claims = deployment.need_claim_ids.iter().flatten().filter_map(|(_, id)| heads.get(id)?.claim.as_ref());
+        let here = |id: &str| self.environments.get(id).is_some_and(|head| head.present);
+        claims.map(|claim| claim.offering_environment_id.clone()).filter(|id| here(id)).collect()
     }
 
     pub async fn preparation(&self, id: &str) -> Result<Option<Preparation>, LedgerError> {
@@ -541,6 +636,7 @@ mod tests {
             session_base_domain: None,
             sessions: None,
             shares: None,
+            need_claims: None,
             edge_intermediate: None,
             edge_host: None,
             control_plane_hosts: None,
@@ -572,6 +668,8 @@ mod tests {
             retained: Vec::new(),
             replicas: 1,
             suspended: false,
+            project_id: None,
+            need_offering_id: None,
             scale_to_zero: None,
             routes: Vec::new(),
             hold_seconds: 30,

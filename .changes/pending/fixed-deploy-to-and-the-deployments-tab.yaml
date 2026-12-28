@@ -1,0 +1,4 @@
+units:
+  apps/studio: Fixed
+body: Deploy to… and the Deployments tab appear for a control plane you are signed in
+  to, where Studio took its deploy address for an unusable one.

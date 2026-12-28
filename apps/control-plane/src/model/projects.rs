@@ -1,13 +1,15 @@
 //! Projects. No Node twin.
 
 use telorun_deploy_protocol::shapes::{KnownRole, Project, Role};
+use telorun_deploy_protocol::IdKind;
 
 use super::archives::discard_blob;
 use super::environments::{destroy_environment, environments_where};
 use super::rows::{ArchiveRow, ProjectRow, StageRow};
 use crate::error::Failure;
 use crate::instants::instant;
-use crate::store::records::{by_id, select};
+use crate::random::new_id;
+use crate::store::records::{by_id, insert, select};
 use crate::store::{placeholders, texts, Tx};
 use crate::values;
 
@@ -22,6 +24,22 @@ pub fn project_view(row: &ProjectRow, role: Role) -> Project {
         created_at: instant(row.created_at),
         updated_at: instant(row.updated_at),
     }
+}
+
+/// A new project, with no stage yet.
+pub async fn insert_project(tx: &Tx<'_>, name: String, slug: String) -> Result<ProjectRow, Failure> {
+    let row = ProjectRow {
+        id: new_id(IdKind::Project)?,
+        name,
+        slug,
+        default_stage_id: None,
+        had_stage: false,
+        version: 1,
+        created_at: tx.now,
+        updated_at: tx.now,
+    };
+    insert(tx, &row, "").await?;
+    Ok(row)
 }
 
 pub async fn project_by_id(tx: &Tx<'_>, id: &str) -> Result<ProjectRow, Failure> {

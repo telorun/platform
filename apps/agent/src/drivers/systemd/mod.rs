@@ -42,6 +42,7 @@ use crate::files::{blocking, private_directory, read_bounded, remove_tree, write
 use crate::instants::now;
 use crate::machine::closures::MaterialError;
 use crate::machine::caddy::host::ProxyHost;
+use crate::machine::claimants::{ByServiceAddress, Claimants};
 use crate::machine::caddy::CaddyEdge;
 use crate::machine::edge::Edge;
 use crate::machine::file_ledger::FileLedger;
@@ -51,7 +52,7 @@ use crate::machine::instances::{
 };
 use crate::machine::nf_table::{ForwardSwitch, NfTable, IP_FORWARD, TABLE};
 use crate::machine::owners::{UidRange, Workload, TELO_UIDS};
-use crate::machine::packet_filter::{PacketFilter, Unfiltered};
+use crate::machine::packet_filter::{Filtering, PacketFilter, Unfiltered};
 use crate::machine::subnets::Subnet;
 use crate::machine::router::RouterProgram;
 use crate::machine::{Machine, MachineParts, RouterParts};
@@ -589,6 +590,10 @@ impl Instances for Systemd {
 
     fn teardown(&self) -> Done<'_, ()> {
         Box::pin(self.remove_everything())
+    }
+
+    fn claimants(&self, filtering: &Rc<Filtering>) -> Option<Rc<dyn Claimants>> {
+        Some(Rc::new(ByServiceAddress(Rc::clone(filtering))))
     }
 
     fn scales_to_zero(&self) -> bool {

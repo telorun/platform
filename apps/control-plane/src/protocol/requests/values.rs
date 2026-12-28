@@ -13,10 +13,10 @@ use crate::error::Failure;
 use crate::instants::instant;
 use crate::model::contract::declared_contract;
 use crate::model::environments::environment_by_id;
-use crate::model::rows::EnvironmentRow;
+use crate::model::need_offerings::every_offering;
 use crate::model::values::{
-    configuration_changes, need_field, need_fingerprint, note_value_written, variable_field, variable_fingerprint,
-    NeedRow, ValueKind, VariableRow,
+    bump_revision, configuration_changes, need_field, need_fingerprint, note_value_written, offering_fingerprint,
+    save_variable, variable_field, variable_fingerprint, NeedRow, ValueKind, VariableRow,
 };
 use crate::protocol::handlers::{Answer, Call};
 use crate::protocol::refusal::Refusal;
@@ -51,13 +51,6 @@ async fn check_total(tx: &Tx<'_>, environment: &str) -> Result<(), Failure> {
         return Err(Refusal::unprocessable("/body", &message).into());
     }
     Ok(())
-}
-
-/// One more revision of the environment's values.
-async fn bump_revision(tx: &Tx<'_>, environment: &EnvironmentRow) -> Result<i64, Failure> {
-    let sql = "UPDATE environments SET values_revision = values_revision + 1 WHERE id = ?";
-    tx.run(sql, values![&environment.id]).await?;
-    Ok(environment.values_revision + 1)
 }
 
 fn refuse_names(code: ProblemCode, message: &str, names: Vec<&String>) -> Result<(), Refusal> {
@@ -150,14 +143,7 @@ pub async fn write_variables(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Fai
             updated_at: tx.now,
             updated_by_json: serde_json::to_string(&call.caller.principal)?,
         };
-        written += insert(
-            tx,
-            &row,
-            "ON CONFLICT (environment_id, name) DO UPDATE SET secret = excluded.secret, \
-             sealed_value = excluded.sealed_value, fingerprint = excluded.fingerprint, bytes = excluded.bytes, \
-             updated_at = excluded.updated_at, updated_by_json = excluded.updated_by_json",
-        )
-        .await?;
+        written += save_variable(tx, &row).await?;
     }
     check_total(tx, &environment.id).await?;
     for name in body.erase_recorded.iter().flatten() {
@@ -186,8 +172,7 @@ fn need_view(row: &NeedRow) -> Result<NeedValues, Failure> {
     Ok(NeedValues {
         need: row.need.clone(),
         fields: serde_json::from_str(&row.fields_json)?,
-        // No offerings here: the feature `needOfferings` is not advertised.
-        offering: None,
+        offering: row.offering.clone(),
         updated_at: instant(row.updated_at),
         updated_by: serde_json::from_str(&row.updated_by_json)?,
     })
@@ -226,14 +211,35 @@ pub async fn set_need(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
     }
     call.expect_version(environment.values_revision)?;
     let SetNeedValues { values, offering } = call.body()?;
-    // The member `offering` is not advertised, so the request is refused before it gets here; exactly one is named.
-    let (Some(values), None) = (values, offering) else {
-        return Err(Refusal::unprocessable("/body", "names exactly one of values and offering").into());
-    };
+    if values.is_some() == offering.is_some() {
+        let message = match offering {
+            Some(_) => "names values and an offering; give one of them",
+            None => "names neither values nor an offering; give one of them",
+        };
+        return Err(Refusal::unprocessable("/body", message).into());
+    }
     if declared_contract(tx, environment).await?.host_supplied.contains(need) {
         return Err(Refusal::unprocessable("/path/need", "is a need the host supplies itself").into());
     }
-    let mut bytes = need.len() as i64;
+    if let Some(offering) = &offering {
+        let every = every_offering(tx).await?;
+        let open: Vec<&str> = every
+            .iter()
+            .filter(|one| one.is_open_to(&environment.project_id) && !one.is_of(&environment.id))
+            .map(|one| one.row.name.as_str())
+            .collect();
+        if !open.contains(&offering.as_str()) {
+            let open = if open.is_empty() { "none".to_owned() } else { open.join(", ") };
+            let own = every.iter().any(|one| &one.row.name == offering && one.is_of(&environment.id));
+            let message = match own {
+                true => format!("Offering {offering} is this environment's own; open are {open}."),
+                false => format!("No offering {offering} is open to this project; open are {open}."),
+            };
+            return Err(Refusal::unprocessable("/body/offering", &message).into());
+        }
+    }
+    let values = values.unwrap_or_default();
+    let mut bytes = (need.len() + offering.as_ref().map_or(0, String::len)) as i64;
     for (field, value) in &values {
         bytes += field.len() as i64 + checked(value, &pointer(&["body", "values", field]))?;
     }
@@ -244,7 +250,11 @@ pub async fn set_need(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
         need: need.to_owned(),
         fields_json: serde_json::to_string(&fields)?,
         sealed_values: key.seal(&serde_json::to_string(&values)?, &need_field(&environment.id, need))?,
-        fingerprint: need_fingerprint(&key, need, &values),
+        fingerprint: match &offering {
+            Some(offering) => offering_fingerprint(&key, need, offering),
+            None => need_fingerprint(&key, need, &values),
+        },
+        offering,
         bytes,
         updated_at: tx.now,
         updated_by_json: serde_json::to_string(&call.caller.principal)?,
@@ -253,14 +263,15 @@ pub async fn set_need(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
         tx,
         &row,
         "ON CONFLICT (environment_id, need) DO UPDATE SET fields_json = excluded.fields_json, \
-         sealed_values = excluded.sealed_values, fingerprint = excluded.fingerprint, bytes = excluded.bytes, \
+         sealed_values = excluded.sealed_values, fingerprint = excluded.fingerprint, offering = excluded.offering, \
+         bytes = excluded.bytes, \
          updated_at = excluded.updated_at, updated_by_json = excluded.updated_by_json",
     )
     .await?;
     check_total(tx, &environment.id).await?;
     note_value_written(tx, &environment.id, ValueKind::Need, need).await?;
     let revision = bump_revision(tx, environment).await?;
-    let metadata = json!({ "need": need, "fields": fields, "revision": revision });
+    let metadata = json!({ "need": need, "fields": fields, "offering": row.offering, "revision": revision });
     call.audited(tx, "need.set", ("environment", &environment.id), metadata).await?;
     Answer::of(&need_view(&row)?)
 }

@@ -1,5 +1,6 @@
 //! Opening everything, serving, and stopping. No Node twin.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 #[cfg(unix)]
@@ -34,6 +35,7 @@ use crate::identity::signing_keys::signing_key;
 use crate::identity::tokens::TokenHost;
 use crate::local_target::{create_local, keep_enrollment, CreatedLocal};
 use crate::maintenance::Maintenance;
+use crate::model::seeded_offerings::record_seed;
 use crate::mirror::Mirror;
 use crate::model::telo_releases::ReleaseIndex;
 use crate::outbound::{database_tls, network_egress, tls};
@@ -188,6 +190,12 @@ pub async fn open(config: Config, replaced: Replaced) -> Result<ControlPlane, St
             CreatedLocal::There { .. } => {}
         }
     }
+    in_write!(&store, tx => {
+        for seed in &config.seed_offerings {
+            record_seed(&tx, &seed.name, &seed.source, &BTreeMap::new()).await?;
+        }
+        Ok(())
+    })?;
     let provider_hosts = replaced.provider_hosts.unwrap_or_default();
     in_write!(&store, tx => move_old_setting(&tx, &keys, &provider_hosts).await)?;
     let nonces = ensure_nonces(&store).await?;

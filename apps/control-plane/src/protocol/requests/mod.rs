@@ -9,6 +9,8 @@ pub mod environments;
 pub mod events;
 pub mod identity;
 pub mod logs;
+pub mod need_claims;
+pub mod need_offerings;
 pub mod operations;
 pub mod placements;
 pub mod projects;

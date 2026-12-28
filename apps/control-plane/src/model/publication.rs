@@ -15,6 +15,8 @@ use super::addresses::{routes_of, GivenAddress};
 use super::application::Application;
 use super::desired_items::{item_of, put_item, Item, ItemKind};
 use super::environments::{environment_by_id, seed_field};
+use super::need_claims::values_for;
+use super::need_offerings::{agent_makes_claims, offering_on};
 use super::placements::target_by_id;
 use super::rows::{AppRow, DeploymentRow, EnvironmentRow, ProjectRow, StageRow, TargetRow, VolumeRow};
 use super::values::{recorded_need_field, recorded_variable_field, RecordedNeedRow, RecordedVariableRow};
@@ -189,9 +191,18 @@ async fn present_on(
         Some(json) => serde_json::from_str(json)?,
         None => Vec::new(),
     };
-    let deployment = match wanted {
+    // Only an agent that makes need claims is told of them, and of the project it judges a need type by.
+    let makes_claims = agent_makes_claims(tx, &target.id).await?;
+    let mut deployment = match wanted {
         Some(row) if row.deployed_json.is_some() => Some(deployed(tx, keys, environment, &target.id, row).await?),
         _ => None,
+    };
+    if let (false, Some(deployment)) = (makes_claims, &mut deployment) {
+        deployment.need_claim_ids = None;
+    }
+    let need_offering_id = match makes_claims {
+        true => offering_on(tx, id).await?.map(|offering| offering.id),
+        false => None,
     };
     // Running nothing is being suspended: a stored number out of range is a defect, never zero.
     let replicas = u32::try_from(environment.replicas)
@@ -207,6 +218,8 @@ async fn present_on(
             app: app.slug,
             label: environment.label.clone(),
         },
+        project_id: makes_claims.then(|| environment.project_id.clone()),
+        need_offering_id,
         routes: routes_on_target(tx, environment, &target, &addresses).await?,
         deployment,
         retained,
@@ -262,7 +275,7 @@ pub async fn sent_json(
     row: &DeploymentRow,
     deployed: &DeployedVersion,
 ) -> Result<Vec<u8>, Failure> {
-    let values = sealed_values(tx, keys, environment, row, deployed).await?;
+    let values = sealed_values(tx, keys, environment, &row.target_id, row, deployed).await?;
     // Sealed: a 16-byte tag, unpadded base64url, beside the 32 bytes of `enc`.
     let ciphertext = (4 * (serde_json::to_vec(&values)?.len() + 16)).div_ceil(3);
     let inputs = SealedInputs { enc: "A".repeat(43), ciphertext: "A".repeat(ciphertext) };
@@ -321,21 +334,32 @@ async fn deployed(
             return Ok(deployed);
         }
     }
-    let values = sealed_values(tx, keys, environment, row, &deployed).await?;
+    let values = sealed_values(tx, keys, environment, target, row, &deployed).await?;
     deployed
         .environment
         .retain(|variable| variable.source != VariableSource::Sealed || values.values.contains_key(&variable.name));
     let sealed_for = SealedFor { target_id: target, environment_id: &environment.id, deployment_id: &row.id };
     let sealed = seal_inputs(&key, &sealed_for, &values).map_err(|error| Failure::internal(error.to_string()))?;
+    keep_seal(tx, &row.id, &key, &sealed).await?;
+    deployed.inputs = Some(sealed);
+    Ok(deployed)
+}
+
+/// Keeps what a deployment is sent sealed to `key`, which stands while its target's agent has that key.
+pub async fn keep_seal(
+    tx: &Tx<'_>,
+    deployment: &str,
+    key: &SealingKey,
+    sealed: &SealedInputs,
+) -> Result<(), Failure> {
     tx.run(
         "INSERT INTO deployment_seals (deployment_id, sealing_key, enc, ciphertext) VALUES (?, ?, ?, ?) \
          ON CONFLICT (deployment_id) DO UPDATE SET sealing_key = excluded.sealing_key, enc = excluded.enc, \
          ciphertext = excluded.ciphertext",
-        values![&row.id, &key.x, &sealed.enc, &sealed.ciphertext],
+        values![deployment, &key.x, &sealed.enc, &sealed.ciphertext],
     )
     .await?;
-    deployed.inputs = Some(sealed);
-    Ok(deployed)
+    Ok(())
 }
 
 async fn held_seal(tx: &Tx<'_>, deployment: &str) -> Result<Option<(String, SealedInputs)>, Failure> {
@@ -345,11 +369,13 @@ async fn held_seal(tx: &Tx<'_>, deployment: &str) -> Result<Option<(String, Seal
     Ok(Some((row.take("sealing_key")?, sealed)))
 }
 
-/// The values of a deployment's variables that are sent sealed, as they were recorded.
+/// The values of a deployment's variables that are sent sealed to `target`: as they were recorded, and as its need
+/// claims give them there now.
 async fn sealed_values(
     tx: &Tx<'_>,
     keys: &DataKeys,
     environment: &EnvironmentRow,
+    target: &str,
     row: &DeploymentRow,
     deployed: &DeployedVersion,
 ) -> Result<SealedValues, Failure> {
@@ -362,11 +388,14 @@ async fn sealed_values(
         }
     }
     let variables = need_variables(&Application::of(row)?.unwrap_or_default());
-    for need in select::<RecordedNeedRow>(tx, "WHERE deployment_id = ?", values![&row.id]).await? {
+    let mut supplied = values_for(tx, &key, row, target).await?;
+    for need in select::<RecordedNeedRow>(tx, "WHERE deployment_id = ? AND offering IS NULL", values![&row.id]).await? {
         let fields = key.unseal(&need.sealed_values, &recorded_need_field(&row.id, &need.need))?;
-        let fields: BTreeMap<String, String> = serde_json::from_str(&fields)?;
+        supplied.insert(need.need, serde_json::from_str(&fields)?);
+    }
+    for (need, fields) in supplied {
         for (field, value) in fields {
-            let of = variables.iter().find(|(_, of)| of.need == need.need && of.field == field);
+            let of = variables.iter().find(|(_, of)| of.need == need && of.field == field);
             if let Some((name, of)) = of {
                 values.insert(name.clone(), Input { value: value.into(), secret: of.sensitive });
             }

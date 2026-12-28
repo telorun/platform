@@ -8,13 +8,14 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
+use std::ops::RangeInclusive;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Map};
 use telo_agent_protocol::{
-    wakeable_ports, ApplicationContract, PresentEnvironment,
+    wakeable_ports, ApplicationContract, ClosureReference, PresentEnvironment,
     Allocated, Capability, CapabilityStatus, CheckResult, CheckStatus, DesiredEnvironment, DriverFacts, EngineFacts,
     DesiredVolume, Facts, InstanceCapacity, RouteAddress, MachineFacts, Platform, PresentPreparation, PreparedVersion,
     Redactor, Runtime, RuntimeArtifact, SealedFor, StorageGuarantee, StorageOffering, StoragePerformance, VolumeAccess,
@@ -37,8 +38,10 @@ use super::closure_store::ClosureStore;
 use super::cluster_relay::{self, Admission};
 use super::edge::{ask_edge, AskEdge, ClusterEdge};
 use super::environments::{ClusterEnvironment, ClusterRun};
+use super::namespace_access::{self, access_need, AccessNeed};
 use super::nodes::{self, Nodes};
 use super::objects::{copied_secrets, CopiedSecret, CLAIM_OFFERING};
+use super::offerings::ActivatedPort;
 use super::pod_output;
 use super::preparation::{relay_address, upload, Bounds, Preparer, RelayAddress};
 use super::replacement::ClusterReplacement;
@@ -58,7 +61,7 @@ use crate::bounds::{
 };
 use crate::config::{Config, SessionSettings};
 use crate::driver::{
-    outcome, Context, Driver, EnvironmentView, Faults, ForwardView, Opened, Output, OutputRequest,
+    outcome, Context, Driver, EnvironmentView, Faults, ForwardView, OfferingView, Offerings, Opened, Output, OutputRequest,
     PreparationFailure, Prepared, Registration, Replaced, Session, Surroundings, VolumeView,
 };
 use crate::error::Refusal;
@@ -69,7 +72,9 @@ use crate::machine::ports::{self, Ports};
 use crate::machine::preparing::{read_build, read_end};
 use crate::relay::Onward;
 use crate::machine::router::RouterProgram;
+use crate::machine::run::{network_ports, NetworkPorts};
 use crate::scale_to_zero::activator::Activator;
+use crate::scale_to_zero::callers::Callers;
 use crate::scale_to_zero::{in_force, Timing};
 use crate::sessions::routes::{SessionRouter, WithShares};
 use crate::sessions::Sessions;
@@ -141,6 +146,14 @@ pub struct Parts {
     pub router_control_port: u16,
     /// When an environment that scales to zero is stopped.
     pub scale_to_zero: Timing,
+}
+
+/// What the driver reads of a version's contract.
+pub(super) struct Declared {
+    /// The ports whose connections start it.
+    pub wakeable: Vec<String>,
+    pub network_ports: NetworkPorts,
+    pub access: Option<AccessNeed>,
 }
 
 /// The pull and TLS Secrets of the agent's namespace, as each namespace that runs its images is given them.
@@ -215,9 +228,24 @@ pub struct Kubernetes {
     /// What holds the connections of environments that sleep, and which port of the agent's pod is whose.
     pub(super) activator: Activator,
     pub(super) activator_ports: RefCell<Ports>,
+    /// The same of the ports only an offering's claimants reach.
+    pub(super) claimant_ports: RefCell<Ports>,
+    /// The uid of the relay Service, as read last.
+    relay_uid: RefCell<Option<String>>,
     pub(super) scale_to_zero: Timing,
-    /// The ports whose connections start a version, by its closure's digest, of every closure asked about.
-    wakeable: RefCell<BTreeMap<String, Rc<Vec<String>>>>,
+    /// What a version's contract says, by its closure's digest, of every closure asked about.
+    declared: RefCell<BTreeMap<String, Rc<Declared>>>,
+    /// The agent's own calls of the environments' provisioners.
+    pub(super) callers: Rc<Callers>,
+    /// How each environment that has a provisioner stands, and who is told when that is another.
+    pub(super) offered: RefCell<BTreeMap<String, OfferingView>>,
+    pub(super) offered_changed: RefCell<Option<Rc<dyn Fn(&str)>>>,
+    /// Whether the account may give applications rights in their namespaces; false until it was asked.
+    pub(super) grants_access: Cell<bool>,
+    /// The projects given them, as the environments were woken for last.
+    access_projects_seen: RefCell<BTreeSet<String>>,
+    /// The ports the API server is reached at, as read last; empty before that.
+    pub(super) api_server: RefCell<BTreeSet<u16>>,
     /// What asks the sidecars of the instances.
     pub(super) http: HttpClient,
     me: Weak<Kubernetes>,
@@ -343,7 +371,9 @@ impl Kubernetes {
             Applier::new(Rc::clone(&parts.cluster), &parts.machine, Rc::clone(&watches), Rc::clone(&parts.bindings), cluster_kinds);
         // The routes of the control plane's own hosts are kept beside its Service.
         applier.keep_in_given(&parts.own_namespace);
-        let activator_ports = parts.settings.activator_port_range.clone().map(Ports::within).unwrap_or_default();
+        let ports_of = |range: &Option<RangeInclusive<u16>>| RefCell::new(range.clone().map(Ports::within).unwrap_or_default());
+        let activator_ports = ports_of(&parts.settings.activator_port_range);
+        let claimant_ports = ports_of(&parts.settings.claimant_port_range);
         let router = ClusterRouter::new(parts.router, parts.faults.clone(), parts.router_control_port);
         let shares = WithShares::new(Rc::clone(&router) as Rc<dyn SessionRouter>);
         Rc::new_cyclic(|me| Self {
@@ -395,16 +425,22 @@ impl Kubernetes {
             own_address: OnceCell::new(),
             activator: Activator::new({
                 let me = Weak::clone(me);
-                move |id| {
-                    let environment = me.upgrade().and_then(|me: Rc<Self>| me.environments.borrow().get(id).cloned());
-                    if let Some(environment) = environment {
-                        environment.woken();
-                    }
-                }
+                move |id| me.upgrade().iter().for_each(|me: &Rc<Self>| me.wake([id]))
             }),
-            activator_ports: RefCell::new(activator_ports),
+            callers: Callers::new({
+                let me = Weak::clone(me);
+                move |id| me.upgrade().iter().for_each(|me: &Rc<Self>| me.wake([id]))
+            }),
+            offered: RefCell::default(),
+            offered_changed: RefCell::default(),
+            grants_access: Cell::new(false),
+            access_projects_seen: RefCell::default(),
+            api_server: RefCell::default(),
+            activator_ports,
+            claimant_ports,
+            relay_uid: RefCell::default(),
             scale_to_zero: parts.scale_to_zero,
-            wakeable: RefCell::default(),
+            declared: RefCell::default(),
             http: HttpClient::tcp(None, EgressPolicy::open()),
             me: Weak::clone(me),
         })
@@ -485,6 +521,9 @@ impl Kubernetes {
         if self.activates() {
             // A chart from before it gives no right to them.
             kinds.push(Resource::endpoint_slices());
+        }
+        if self.grants_access() {
+            kinds.extend([Resource::service_accounts(), Resource::roles(), Resource::role_bindings()]);
         }
         kinds
     }
@@ -617,6 +656,17 @@ impl Kubernetes {
         spawn_local(environment.run());
     }
 
+    /// Has the tasks of these environments look again.
+    pub(super) fn wake(&self, ids: impl IntoIterator<Item = impl AsRef<str>>) {
+        let environments = self.environments.borrow();
+        ids.into_iter().filter_map(|id| environments.get(id.as_ref())).for_each(|environment| environment.woken());
+    }
+
+    /// Whether an offering's environment here admits a claimant ([`ClusterEnvironment::admits`]).
+    pub(super) fn admits(&self, offering: &str, claimant: &str) -> bool {
+        self.environments.borrow().get(offering).is_some_and(|environment| environment.admits(claimant))
+    }
+
     fn wake_all(&self) {
         for environment in self.environments.borrow().values() {
             environment.woken();
@@ -664,7 +714,8 @@ impl Kubernetes {
             let run: Option<ClusterRun> = read_document(&*self.ledger, Kind::Run, id).await.map_err(failed)?;
             let Some(run) = run else { continue };
             for port in run.activator_ports.values() {
-                self.activator_ports.borrow_mut().hold(id, *port);
+                let claimants = self.settings.claimant_port_range.as_ref().is_some_and(|range| range.contains(port));
+                self.ports_of(!claimants).0.borrow_mut().hold(id, *port);
             }
             if let Some(version) = run.rolling.as_ref().or(run.serving.as_ref()) {
                 let claim = run.claim(&version.deployment, None, run.admitted);
@@ -724,51 +775,104 @@ impl Kubernetes {
         self.activates() && in_force(&self.config, environment)
     }
 
-    /// The ports whose connections start what is made of a closure, by its contract; `None` where that is not kept.
-    pub(super) async fn wakeable_ports(&self, digest: &str) -> Result<Option<Rc<Vec<String>>>, String> {
-        if let Some(ports) = self.wakeable.borrow().get(digest) {
-            return Ok(Some(Rc::clone(ports)));
+    /// What the contract of a closure says. Where the ledger lacks it, it is read from the closure the store holds,
+    /// fetched into it where it is not there, and kept again; what cannot be told is tried again.
+    pub(super) async fn declared(&self, closure: &ClosureReference) -> Result<Rc<Declared>, String> {
+        let digest = &closure.digest;
+        if let Some(declared) = self.declared.borrow().get(digest) {
+            return Ok(Rc::clone(declared));
         }
-        let Some(id) = contract_id(digest) else { return Ok(None) };
-        let contract: Option<ApplicationContract> =
-            read_document(&*self.ledger, Kind::Contract, &id).await.map_err(|error| error.to_string())?;
-        let Some(contract) = contract else { return Ok(None) };
-        let ports = Rc::new(wakeable_ports(&contract.inputs));
-        self.wakeable.borrow_mut().insert(digest.to_owned(), Rc::clone(&ports));
-        Ok(Some(ports))
+        let id = contract_id(digest).ok_or_else(|| "a digest is none".to_owned())?;
+        let kept = || read_document::<ApplicationContract>(&*self.ledger, Kind::Contract, &id);
+        let contract = match kept().await.map_err(|error| error.to_string())? {
+            Some(contract) => contract,
+            None => {
+                let session = self.session()?;
+                let had = self.closures.ensure(&session.control_plane, &*self.ledger, closure).await;
+                had.map_err(|error| error.why().to_owned())?;
+                let kept = kept().await.map_err(|error| error.to_string())?;
+                kept.ok_or_else(|| "the contract of its closure is not kept".to_owned())?
+            }
+        };
+        let declared = Rc::new(Declared {
+            wakeable: wakeable_ports(&contract.inputs),
+            network_ports: network_ports(&contract.inputs),
+            access: access_need(&contract),
+        });
+        self.declared.borrow_mut().insert(digest.to_owned(), Rc::clone(&declared));
+        Ok(declared)
     }
 
-    /// Has the activator listen for the ports of an environment that a connection starts it by and that are routed,
-    /// each where the record says it is, for the life of its name; one that something else of the pod listens at is
-    /// given up for another, in the record before it is used. Where it listens, by name.
+    /// What gives the activator its ports: those of what is routed, or of what only claimants reach. The range, and
+    /// the setting that names it.
+    fn ports_of(&self, routed: bool) -> (&RefCell<Ports>, Option<&RangeInclusive<u16>>, &'static str) {
+        match routed {
+            true => (&self.activator_ports, self.settings.activator_port_range.as_ref(), "activatorPortRange"),
+            false => (&self.claimant_ports, self.settings.claimant_port_range.as_ref(), "claimantPortRange"),
+        }
+    }
+
+    /// Gives each of these ports of an environment, where the activator listens for it, its number in the record: the
+    /// one it has while that is `free` and of the range the port belongs to, otherwise another. Whether any is another.
+    pub(super) fn give_activator_ports(
+        &self,
+        id: &str,
+        run: &mut ClusterRun,
+        ports: &BTreeMap<String, ActivatedPort>,
+        free: impl Fn(u16) -> bool,
+    ) -> Result<bool, String> {
+        let mut another = false;
+        for routed in [true, false] {
+            let names: Vec<String> = ports.iter().filter(|(_, port)| port.routed == routed).map(|(name, _)| name.clone()).collect();
+            if names.is_empty() {
+                continue;
+            }
+            let ((given_by, range, setting), (other, ..)) = (self.ports_of(routed), self.ports_of(!routed));
+            let range = range.ok_or_else(|| format!("the chart renders no kubernetes.{setting}"))?;
+            let mut had = BTreeMap::new();
+            for (name, port) in names.iter().filter_map(|name| Some((name, *run.activator_ports.get(name)?))) {
+                match range.contains(&port) {
+                    true => drop(had.insert(name.clone(), port)),
+                    false => other.borrow_mut().release_port(id, port),
+                }
+            }
+            let given = given_by.borrow_mut().keep(id, &had, &names, ports::start_within(range), &free);
+            let given = given.ok_or_else(|| format!("no port of kubernetes.{setting} is left for the activator to listen at"))?;
+            another |= given != had;
+            run.activator_ports.extend(given);
+        }
+        Ok(another)
+    }
+
+    /// Gives back every port the activator was given for an environment.
+    pub(super) fn release_activator_ports(&self, id: &str) {
+        self.activator_ports.borrow_mut().release(id);
+        self.claimant_ports.borrow_mut().release(id);
+    }
+
+    /// Has the activator listen for the ports of an environment that a connection starts it by and that are routed or
+    /// its claimants', each where the record says it is, for the life of its name; one that something else of the pod
+    /// listens at is given up for another, in the record before it is used. Where it listens, by name.
     pub(super) async fn activate(
         &self,
         id: &str,
         environment: &PresentEnvironment,
         run: &mut ClusterRun,
     ) -> Result<BTreeMap<String, SocketAddr>, String> {
-        let range = self.settings.activator_port_range.clone().ok_or("nothing scales to zero under this chart")?;
         let address = self.own_address().await?;
-        let versions = [&run.serving, &run.rolling].into_iter().flatten();
-        let counted = versions.filter_map(|version| run.counters.get(&version.deployment.id));
-        let names: BTreeSet<&String> = counted.flat_map(|counted| counted.ports.keys()).collect();
-        let routed = |name: &str| environment.routes.iter().any(|route| route.port == name);
-        let names: Vec<String> = names.into_iter().filter(|name| routed(name)).cloned().collect();
+        let mut missing = run.activated(environment, self.leads_claimants());
         let mut at = self.activator.listens(id);
-        at.retain(|name, _| names.contains(name));
-        let missing: Vec<String> = names.into_iter().filter(|name| !at.contains_key(name)).collect();
-        if !missing.is_empty() {
-            let had = missing.iter().filter_map(|name| Some((name.clone(), *run.activator_ports.get(name)?))).collect();
-            let free = |port| std::net::TcpListener::bind((address, port)).is_ok();
-            let start = ports::start_within(&range);
-            let given = self.activator_ports.borrow_mut().keep(id, &had, &missing, start, free);
-            let given = given.ok_or("no port of kubernetes.activatorPortRange is left for the activator to listen at")?;
-            if given != had {
-                run.activator_ports.extend(given.clone());
-                write_document(&*self.ledger, Kind::Run, id, run).await.map_err(|error| error.to_string())?;
-            }
-            at.extend(given.into_iter().map(|(name, port)| (name, SocketAddr::new(address, port))));
+        at.retain(|name, at| {
+            let port = missing.get(name).filter(|_| run.activator_ports.get(name) == Some(&at.port()));
+            port.is_some_and(|port| self.ports_of(port.routed).1.is_some_and(|range| range.contains(&at.port())))
+        });
+        missing.retain(|name, _| !at.contains_key(name));
+        let free = |port| std::net::TcpListener::bind((address, port)).is_ok();
+        if self.give_activator_ports(id, run, &missing, free)? {
+            write_document(&*self.ledger, Kind::Run, id, run).await.map_err(|error| error.to_string())?;
         }
+        let given = missing.into_keys().filter_map(|name| Some((run.activator_ports.get(&name).copied()?, name)));
+        at.extend(given.map(|(port, name)| (name, SocketAddr::new(address, port))));
         self.activator.listen(id, &at).map_err(|error| format!("the activator cannot listen for it: {error}"))?;
         Ok(at)
     }
@@ -802,17 +906,35 @@ impl Kubernetes {
         let name = cluster_relay::relay_endpoint_name(service, address);
         let there = self.cluster.read(&slices, Some(namespace), &name).await;
         let there = there.map_err(|error| format!("EndpointSlice {name} cannot be read: {}", error.why()))?;
-        let owner = self.cluster.read(&Resource::services(), Some(namespace), service).await;
-        let owner = owner.map_err(|error| format!("Service {service} cannot be read: {}", error.why()))?;
-        let owner = owner.ok_or_else(|| format!("Service {service} of {namespace} (kubernetes.relayService) is not there"))?;
-        let uid = owner["metadata"]["uid"].as_str().ok_or_else(|| format!("Service {service} of {namespace} has no uid"))?;
-        let wanted = cluster_relay::relay_endpoint(service, uid, namespace, pod, address, self.relay.target_port);
+        let uid = self.read_relay_uid().await?;
+        let wanted = cluster_relay::relay_endpoint(service, &uid, namespace, pod, address, self.relay.target_port);
         if there.is_some_and(|there| cluster_relay::is_kept(&there, &wanted, address, self.relay.target_port)) {
             return Ok(());
         }
         self.cluster.apply(&slices, &wanted).await.map(drop).map_err(|error| format!("EndpointSlice {name} cannot be written: {}", error.why()))?;
         tracing::info!(pod = %pod, %address, "the relay leads to this agent's pod");
         Ok(())
+    }
+
+    /// Reads the uid of the relay Service, which owns what the agent makes in its own namespace and is another once the
+    /// chart was installed again.
+    async fn read_relay_uid(&self) -> Result<String, String> {
+        let (namespace, service) = (self.own_namespace.as_str(), self.settings.relay_service.as_deref().unwrap_or_default());
+        let owner = self.cluster.read(&Resource::services(), Some(namespace), service).await;
+        let owner = owner.map_err(|error| format!("Service {service} cannot be read: {}", error.why()))?;
+        let owner = owner.ok_or_else(|| format!("Service {service} of {namespace} (kubernetes.relayService) is not there"))?;
+        let uid = owner["metadata"]["uid"].as_str().ok_or_else(|| format!("Service {service} of {namespace} has no uid"))?;
+        *self.relay_uid.borrow_mut() = Some(uid.to_owned());
+        Ok(uid.to_owned())
+    }
+
+    /// That uid as each tend reads it.
+    pub(super) async fn relay_uid(&self) -> Result<String, String> {
+        let read = self.relay_uid.borrow().clone();
+        match read {
+            Some(uid) => Ok(uid),
+            None => self.read_relay_uid().await,
+        }
     }
 
     /// The closure store's objects, as they are to be.
@@ -912,6 +1034,12 @@ impl Kubernetes {
             if let Err(why) = self.keep_relay_endpoint().await {
                 tracing::warn!(why, "the relay does not lead to this agent's pod");
             }
+            self.look_at_grants().await;
+            if self.grants_access() {
+                if let Err(why) = self.read_api_server().await {
+                    tracing::warn!(why, "at which ports the API server is reached is not read again");
+                }
+            }
             // Whether session hosts are answered over TLS on a Gateway.
             let listeners = routing::gateway_listeners(&self.cluster, &self.layer).await;
             if *self.gateway_listeners.borrow() != listeners {
@@ -935,10 +1063,9 @@ impl Kubernetes {
         }
     }
 
-    /// Has earlier versions' closures in the store, sends those the control plane lacks, and removes what no
-    /// version is made of any more while nothing is being fetched.
-    async fn tend_closures(&self) -> Result<(), String> {
-        let (holdings, session) = (self.holdings()?, self.session()?);
+    /// The closures a version is, or may be, made of.
+    async fn kept_closures(&self) -> Result<BTreeSet<String>, String> {
+        let holdings = self.holdings()?;
         let unread = |error: crate::ledger::LedgerError| error.to_string();
         let mut keep = BTreeSet::new();
         for id in self.ledger.ids(Kind::Run).await.map_err(unread)? {
@@ -950,9 +1077,22 @@ impl Kubernetes {
             let held = holdings.environment(&id).await.map_err(unread)?;
             let Some(DesiredEnvironment::Present(present)) = held.filter(|_| head.present) else { continue };
             let deployed = present.deployment.iter().map(|deployment| &deployment.closure);
-            let closures: Vec<_> = deployed.chain(present.retained.iter().map(|retained| &retained.closure)).collect();
-            keep.extend(closures.iter().map(|closure| closure.digest.clone()));
-            for closure in &closures {
+            let closures = deployed.chain(present.retained.iter().map(|retained| &retained.closure));
+            keep.extend(closures.map(|closure| closure.digest.clone()));
+        }
+        Ok(keep)
+    }
+
+    /// Has earlier versions' closures in the store, sends those the control plane lacks, and removes what no
+    /// version is made of any more while nothing is being fetched.
+    async fn tend_closures(&self) -> Result<(), String> {
+        let (holdings, session) = (self.holdings()?, self.session()?);
+        let unread = |error: crate::ledger::LedgerError| error.to_string();
+        for (id, head) in holdings.environments.all() {
+            let held = holdings.environment(&id).await.map_err(unread)?;
+            let Some(DesiredEnvironment::Present(present)) = held.filter(|_| head.present) else { continue };
+            let deployed = present.deployment.iter().map(|deployment| &deployment.closure);
+            for closure in deployed.chain(present.retained.iter().map(|retained| &retained.closure)) {
                 if let Err(error) = self.closures.send_missing(&session.control_plane, closure, present.generation).await {
                     tracing::warn!(environment = id, why = error.why(), "a closure the control plane lacks was not sent");
                 }
@@ -966,16 +1106,24 @@ impl Kubernetes {
                 }
             }
         }
-        self.wakeable.borrow_mut().retain(|digest, _| keep.contains(digest));
+        // Listed first and judged after, so nothing fetched since is taken for what nothing names.
+        let contracts = self.ledger.ids(Kind::Contract).await.map_err(unread)?;
+        let Some(quiet) = self.closures.quiet() else { return Ok(()) };
+        let keep = self.kept_closures().await?;
+        if self.closures.quiet() != Some(quiet) {
+            return Ok(());
+        }
+        self.declared.borrow_mut().retain(|digest, _| keep.contains(digest));
         let removed = self.closures.retain(&keep).await.map_err(|error| error.to_string())?;
         if removed > 0 {
             tracing::info!(removed, "closures no version is made of any more are removed");
         }
         let kept: BTreeSet<String> = keep.iter().filter_map(|digest| contract_id(digest)).collect();
-        for id in self.ledger.ids(Kind::Contract).await.map_err(unread)? {
-            if !kept.contains(&id) {
-                self.ledger.remove(Kind::Contract, &id).await.map_err(unread)?;
+        for id in contracts.iter().filter(|id| !kept.contains(*id)) {
+            if self.closures.quiet() != Some(quiet) {
+                return Ok(());
             }
+            self.ledger.remove(Kind::Contract, id).await.map_err(unread)?;
         }
         Ok(())
     }
@@ -1086,6 +1234,8 @@ impl Kubernetes {
     /// claims, everything else of the agent's in it removed.
     async fn remove_everything(&self, purge: bool) -> Result<(), Refusal> {
         let failed = |error: super::api::ApiError| Refusal::other(format!("what the agent made cannot be removed: {}", error.why()));
+        // This driver was not started: what it gave applications of their namespaces goes too.
+        self.ask_grants().await.map_err(|why| Refusal::other(format!("what the agent made cannot be removed: {why}")))?;
         let selector = format!("{MACHINE_LABEL}={}", self.machine);
         let listed = self.cluster.list_metadata(&Resource::namespaces(), None, &selector).await.map_err(failed)?;
         let (state, closures) = (self.settings.state_namespace(), self.settings.closures_namespace());
@@ -1102,13 +1252,23 @@ impl Kubernetes {
                 kinds.push(Resource::jobs());
                 for kind in kinds.iter().filter(|kind| **kind != claims) {
                     let listed = self.cluster.list_metadata(kind, Some(name), &own(kind, selector.clone())).await.map_err(failed)?;
-                    for object in listed.items.iter().filter_map(|object| object["metadata"]["name"].as_str()) {
+                    let names = listed.items.iter().filter_map(|object| object["metadata"]["name"].as_str());
+                    // What the agent does the rest by stays with the namespace.
+                    for object in names.filter(|name| *kind != Resource::role_bindings() || *name != bindings::BINDING) {
                         self.cluster.delete(kind, Some(name), object, None).await.map_err(failed)?;
                     }
                 }
                 continue;
             }
             self.cluster.delete(&Resource::namespaces(), None, name, None).await.map_err(failed)?;
+        }
+        if self.leads_claimants() {
+            // Beside the chart's own, which carries no machine's label.
+            let (policies, own) = (Resource::network_policies(), Some(self.own_namespace.as_str()));
+            let listed = self.cluster.list_metadata(&policies, own, &selector).await.map_err(failed)?;
+            for name in listed.items.iter().filter_map(|policy| policy["metadata"]["name"].as_str()) {
+                self.cluster.delete(&policies, own, name, None).await.map_err(failed)?;
+            }
         }
         remove_closure_store(&self.cluster, &self.settings).await.map_err(failed)
     }
@@ -1145,7 +1305,7 @@ impl Driver for Kubernetes {
             driver: DriverFacts {
                 name: "kubernetes".to_owned(),
                 label: "Kubernetes".to_owned(),
-                settings_schema: Some(crate::machine::settings_schema()),
+                settings_schema: Some(namespace_access::settings_schema()),
                 requirements: REQUIREMENTS.iter().map(|requirement| (*requirement).to_owned()).collect(),
             },
             engine: Some(EngineFacts { name: "Kubernetes".to_owned(), version: self.version.clone(), api_version: None }),
@@ -1185,6 +1345,7 @@ impl Driver for Kubernetes {
             edge_intermediate_csr: None,
             // The routing layer answers every host over https on 443.
             public_listener: Some(telo_agent_protocol::PublicListener::https()),
+            supplied_needs: self.supplied_needs(),
         }
     }
 
@@ -1192,7 +1353,7 @@ impl Driver for Kubernetes {
         Box::pin(async move {
             vec![
                 checks::version(&self.cluster).await,
-                checks::rights(&self.cluster, &self.settings, &self.bindings).await,
+                checks::rights(&self.cluster, &self.settings, &self.bindings, !self.access_projects().is_empty()).await,
                 self.network_check().await,
                 checks::closure_storage(&self.cluster, &self.settings, &self.closures.store).await,
             ]
@@ -1229,6 +1390,8 @@ impl Driver for Kubernetes {
             };
             spawn_local(cluster_relay::serve(listener, Arc::clone(&self.relay_admission), onward));
             *self.watching.borrow_mut() = Some(self.applier.watch());
+            // Before anything is wanted, so that what an earlier agent gave is known to be this one's.
+            self.look_at_grants().await;
             let ids = self.resume().await?;
             let Some(me) = self.me.upgrade() else { return Ok(()) };
             spawn_local({
@@ -1266,6 +1429,14 @@ impl Driver for Kubernetes {
         if !changed.environments.is_empty() {
             // A closure it names may be one the control plane lacks, or one no version is made of any more.
             self.tend.notify_one();
+        }
+        // Who claims from what may be another, which the policies of both ends name.
+        let claims = self.holdings().is_ok_and(|holdings| !holdings.claimants().is_empty());
+        let access_projects = self.access_projects();
+        let other_projects = *self.access_projects_seen.borrow() != access_projects;
+        if !changed.need_claims.is_empty() || (claims && !changed.environments.is_empty()) || other_projects {
+            *self.access_projects_seen.borrow_mut() = access_projects;
+            self.wake_all();
         }
         if !changed.volumes.is_empty() {
             // A volume gone is pruned by its environment's task, which a present one makes if there is none.
@@ -1381,6 +1552,10 @@ impl Driver for Kubernetes {
 
     fn scales_to_zero(&self) -> bool {
         self.activates()
+    }
+
+    fn offerings(&self) -> Option<&dyn Offerings> {
+        Some(self)
     }
 
     fn teardown(&self, purge: bool) -> Work<'_, Result<(), Refusal>> {

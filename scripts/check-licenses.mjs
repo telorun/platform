@@ -3,10 +3,10 @@
  * The license check.
  *
  * Everything here is under the Sustainable Use License: the root `LICENSE` holds it,
- * and every directory under `apps/` and `packages/` carries the same text. Fails when:
+ * and every directory under `apps/`, `packages/` and `provisioners/` carries the same text. Fails when:
  *
  * - the root `LICENSE` is missing or is not the Sustainable Use text;
- * - a directory under `apps/` or `packages/` has no `LICENSE`, or one that differs from the root's;
+ * - a directory under `apps/`, `packages/` or `provisioners/` has no `LICENSE`, or one that differs from the root's;
  * - an npm package declares anything but "SEE LICENSE IN <path>" naming its directory's `LICENSE`;
  * - a crate declares no `license-file`, an SPDX `license` (MIT included), or a file other than its
  *   directory's `LICENSE`.
@@ -20,7 +20,7 @@ import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
-const CONTAINERS = ["apps", "packages"];
+const CONTAINERS = ["apps", "packages", "provisioners"];
 const HEADING = "# SUSTAINABLE USE LICENSE";
 const NOT_A_PACKAGE = /(^|\/)(node_modules|tests|__fixtures__)\//;
 

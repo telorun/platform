@@ -1,5 +1,6 @@
 //! Deployments: recorded, listed, and ended before they began. No Node twin.
 
+use telo_agent_protocol::with_module_locations;
 use telorun_deploy_protocol::shapes::{
     Deployment, DeploymentError, DeploymentEvent, DeploymentSpec, DeploymentSpecNeed, DeploymentSpecVariable,
     DeploymentStatus, DeploymentSummary, Origin, OriginChoice, Placement, Principal, Provenance, ProvenanceChoice,
@@ -7,6 +8,7 @@ use telorun_deploy_protocol::shapes::{
 };
 use telorun_deploy_protocol::{without_credentials, IdKind, OutcomeCode, ProblemCode};
 
+use super::application::entry_of;
 use super::environments::{closed_by_user, environment_by_id};
 use super::placements::placement_of;
 use super::rows::{DeploymentRow, EnvironmentRow};
@@ -202,11 +204,15 @@ async fn insert_deployment(
         origin_json: deployment.origin.as_ref().map(serde_json::to_string).transpose()?,
         source_digest: source_digest_of(&deployment.version),
         runtime_digest: None,
+        values_recorded: matches!(deployment.values, ValuesOf::Deployment(_)),
+        need_claims_json: None,
+        claims_since: None,
         source_deployment_id: deployment.source_deployment_id,
         resolved_at: None,
         application_json: None,
         inputs_json: None,
         needs_json: None,
+        entry: None,
         ports_json: None,
         platform_json: None,
         closure_key: None,
@@ -491,6 +497,12 @@ pub async fn deployment_with_spec(tx: &Tx<'_>, keys: &DataKeys, row: &Deployment
     Ok(view)
 }
 
+/// The needs report as it is shown: its modules by where they are published.
+fn needs_report_of<T: serde::de::DeserializeOwned>(row: &DeploymentRow) -> Result<Option<T>, Failure> {
+    let Some(report) = parsed::<serde_json::Value>(row.needs_json.as_deref())? else { return Ok(None) };
+    Ok(Some(serde_json::from_value(with_module_locations(&entry_of(row)?, report))?))
+}
+
 async fn spec_of(tx: &Tx<'_>, keys: &DataKeys, row: &DeploymentRow) -> Result<DeploymentSpec, Failure> {
     let environment = environment_by_id(tx, &row.environment_id).await?;
     let key = keys.open(tx, &environment.data_key_id).await?;
@@ -507,13 +519,15 @@ async fn spec_of(tx: &Tx<'_>, keys: &DataKeys, row: &DeploymentRow) -> Result<De
         variables.push(DeploymentSpecVariable { name: variable.name, secret: variable.secret, value });
     }
     let mut needs = Vec::new();
-    for need in select::<RecordedNeedRow>(tx, "WHERE deployment_id = ? ORDER BY need", of()).await? {
+    // What an offering is to supply is no value of the deployment's.
+    let set = "WHERE deployment_id = ? AND offering IS NULL ORDER BY need";
+    for need in select::<RecordedNeedRow>(tx, set, of()).await? {
         needs.push(DeploymentSpecNeed { fields: serde_json::from_str(&need.fields_json)?, need: need.need });
     }
     Ok(DeploymentSpec {
         application: parsed(row.application_json.as_deref())?,
         inputs: parsed(row.inputs_json.as_deref())?,
-        needs_report: parsed(row.needs_json.as_deref())?,
+        needs_report: needs_report_of(row)?,
         variables,
         needs,
         values_revision: row.values_revision,

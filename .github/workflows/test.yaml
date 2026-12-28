@@ -64,7 +64,7 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # Every directory under apps/ and packages/ carries the root license's text, and so
+      # Every directory under apps/, packages/ and provisioners/ carries the root license's text, and so
       # does every package and crate that points at it.
       - name: Check the licenses
         run: pnpm run check:licenses
@@ -80,6 +80,10 @@ jobs:
       # The scripts' own tests.
       - name: Test the scripts
         run: node --test scripts/tests/*.test.mjs
+
+      # The provisioners and their test manifests; `e2e.yml` runs the latter on a cluster.
+      - name: Check the provisioners' manifests
+        run: pnpm run telo check provisioners/*/telo.yaml provisioners/*/tests/*.yaml
 
       # The authoring agent's Application and its tests, as the image runs them. The
       # `__fixtures__` manifests are not checked alone: one is a deliberate refusal, and each

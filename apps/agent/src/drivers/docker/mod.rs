@@ -2,6 +2,7 @@
 //! environment, behind the machine's port (`machine/instances.rs`). Nothing here is known elsewhere. No Node
 //! twin.
 
+mod claim_relay;
 mod containers;
 mod engine;
 mod images;
@@ -27,15 +28,18 @@ use telo_agent_protocol::{
 use tokio::sync::mpsc;
 use tokio::time::sleep;
 
+use self::claim_relay::RelayContainers;
 use self::engine::{filters, unless_gone, Engine, Lines, API};
 use self::images::Images;
-use crate::bounds::ENGINE_STREAM_IDLE;
+use crate::bounds::{CLAIM_RELAY_UNREACHABLE_AFTER, ENGINE_STREAM_IDLE};
 use crate::control_plane::Backoff;
 use crate::driver::{Opened, Registration, Replacement, Session, Surroundings};
 use crate::error::Refusal;
 use crate::machine::caddy::configuration::EdgeOptions;
 use crate::machine::caddy::host::ProxyHost;
 use crate::machine::caddy::CaddyEdge;
+use crate::machine::claim_relay::{ByRelay, ClaimRelays};
+use crate::machine::claimants::Claimants;
 use crate::machine::closures::MaterialError;
 use crate::machine::edge::Edge;
 use crate::machine::file_ledger::FileLedger;
@@ -45,7 +49,7 @@ use crate::machine::instances::{
 };
 use crate::machine::nf_table::{NfTable, TABLE};
 use crate::machine::owners::{UidRange, TELO_UIDS};
-use crate::machine::packet_filter::{PacketFilter, Unfiltered};
+use crate::machine::packet_filter::{Filtering, PacketFilter, Unfiltered};
 use crate::machine::subnets::Subnet;
 use crate::machine::router::RouterProgram;
 use crate::machine::{Machine, MachineParts, RouterParts};
@@ -90,6 +94,8 @@ struct Docker {
     uids: Option<UidRange>,
     /// The image sessions' fronts run in; one of nothing but what is bound into it, where it is not given.
     session_image: Option<String>,
+    /// The image claim relays run this program from; this container's, where it is not given.
+    agent_image: Option<String>,
     /// Images that are kept though no version is made of them.
     kept: RefCell<BTreeSet<String>>,
     /// What is to be removed.
@@ -179,6 +185,7 @@ async fn connect(surroundings: &Surroundings) -> Result<Rc<Docker>, Refusal> {
         edge: replaced.edge_options.clone(),
         uids: (!replaced.own_user).then_some(TELO_UIDS),
         session_image: replaced.session_image.clone(),
+        agent_image: replaced.agent_image.clone(),
         kept: RefCell::default(),
         swept,
         engines: RefCell::default(),
@@ -301,7 +308,7 @@ impl Docker {
             let event: Value = serde_json::from_slice(&line).unwrap_or_default();
             let attributes = &event["Actor"]["Attributes"];
             let of = match attributes[ROLE_LABEL].as_str() {
-                Some("instance") => attributes[ENVIRONMENT_LABEL].as_str(),
+                Some("instance" | claim_relay::RELAY_ROLE) => attributes[ENVIRONMENT_LABEL].as_str(),
                 Some(sessions::FRONT_ROLE | sessions::SLOT_ROLE) => attributes[sessions::SESSION_LABEL].as_str(),
                 _ => None,
             };
@@ -525,6 +532,17 @@ impl Instances for Docker {
 
     fn scales_to_zero(&self) -> bool {
         true
+    }
+
+    fn claimants(&self, _: &Rc<Filtering>) -> Option<Rc<dyn Claimants>> {
+        // The engine drops what passes between two networks, whatever the packet filter accepts.
+        let host = RelayContainers {
+            engine: self.engine.clone(),
+            machine: self.machine.clone(),
+            image: self.agent_image.clone(),
+        };
+        let relays = ClaimRelays::new(Rc::new(host), &self.state, self.faults.clone(), CLAIM_RELAY_UNREACHABLE_AFTER);
+        Some(Rc::new(ByRelay(Rc::new(relays))))
     }
 
     fn uids(&self) -> Option<UidRange> {

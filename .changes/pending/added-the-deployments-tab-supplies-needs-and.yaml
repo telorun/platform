@@ -1,0 +1,6 @@
+units:
+  apps/studio: Added
+body: |-
+  The Deployments tab supplies needs and manages offerings.
+  - An environment has Needs and Need claims.
+  - A host admin registers, opens, closes and deletes offerings in Need offerings.

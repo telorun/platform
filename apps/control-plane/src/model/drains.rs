@@ -365,6 +365,11 @@ async fn begin_move(
     };
     // Nothing runs: only where it is bound moves, once its volumes are copied.
     let Some(current) = current else { return move_running_nothing(tx, keys, source, destination, environment).await };
+    // It keeps serving where it is, with nothing begun.
+    if let Some(detail) = super::need_claims::lost_reach(tx, &current, &destination.id).await? {
+        let code = OutcomeCode::NeedClaimUnavailable.as_str();
+        return blocked(tx, keys, drain, destination, environment, &current, code, &detail).await;
+    }
     let platform: Option<ClosurePlatform> = parsed(current.platform_json.as_deref())?;
     let there = facts_of(destination)?.and_then(|facts| facts.platform);
     let same_platform = match (&platform, &there) {
@@ -498,6 +503,7 @@ pub(crate) async fn move_binding(
         tracing::warn!(environment = environment.id, why, "its addresses are not forwarded");
     }
     bind(tx, &environment.id, &source.id, &destination.id).await?;
+    super::need_claims::given_where_bound(tx, &environment_by_id(tx, &environment.id).await?).await?;
     // Its volumes are where it is, those its agent never heard of included.
     copy_moves::rebind(tx, environment, &destination.id).await?;
     for volume in
@@ -518,7 +524,8 @@ async fn bind(tx: &Tx<'_>, environment: &str, source: &str, destination: &str) -
     .await?;
     // What the source said of it is no observation of the destination's: the destination's next report says.
     tx.run("DELETE FROM environment_observations WHERE environment_id = ?", values![environment]).await?;
-    Ok(())
+    // Only a restore moves an environment that holds an offering: its claims are made where it runs.
+    super::need_claims::follow_offering(tx, environment).await
 }
 
 /// A move whose new instances are healthy: the environment is the destination's from now on, and the source

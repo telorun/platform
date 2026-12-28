@@ -15,6 +15,7 @@ use crate::model::environments::{
     environments_where, insert_environment, live_environment, reported_finished, restore_environment, closed_by_user,
     Size, SUSPENDED_REQUESTED,
 };
+use crate::model::need_offerings::refuse_held;
 use crate::model::placements::{facts_of, limits_of, takes, target_by_id, unusable, MAX_TIMEOUT_SECONDS};
 use crate::model::publication::{publish_environment, target_of};
 use crate::model::rows::{DeploymentRow, EnvironmentRow};
@@ -293,6 +294,7 @@ pub async fn delete(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
     if !purge && environment.deleted_at.is_some() {
         return get(tx, call).await;
     }
+    refuse_held(tx, "id", &environment.id, "The environment holds the need offering").await?;
     let (view, action) = if purge {
         let mut view = environment_view(tx, environment).await?;
         view.deleted_at = Some(instant(environment.deleted_at.unwrap_or(tx.now)));

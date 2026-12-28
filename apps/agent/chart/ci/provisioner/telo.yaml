@@ -1,0 +1,88 @@
+kind: Telo.Application
+metadata: { name: Provisioner, version: 1.0.0 }
+imports:
+  Http: oci://ghcr.io/telorun/http-server@0.52.0#sha256-uIm9HE3f_jnxy52PupReuz3kc-TJwgQh8fJQTEIB3ew
+  Kubernetes: oci://ghcr.io/telorun/kubernetes@0.2.0#sha256-KOrEic4o7ae-gtrLjLwuVo3qo16HPIlMPzRiucySZCc
+ports:
+  provisioner: { env: PROVISIONER_PORT, protocol: telo.run/provisioner+http, transport: tcp, exposure: network, default: 8099 }
+  data: { env: DATA_PORT, protocol: http, default: 8080 }
+needs:
+  access:
+    kind: Kubernetes.NamespaceAccess
+    parameters: { rules: [{ apiGroups: [""], resources: [configmaps], verbs: [get, create, patch] }] }
+targets:
+  - name: made
+    invoke: { kind: Kubernetes.Apply, connection: { kind: Kubernetes.Connection, access: !ref access } }
+    inputs: { object: { apiVersion: v1, kind: ConfigMap, metadata: { name: made }, data: { by: provisioner } } }
+  - !ref provisioner
+  - !ref data
+---
+kind: Http.Server
+metadata: { name: provisioner }
+listen: { address: "::", port: !cel "ports.provisioner" }
+mounts:
+  - { path: /v1, mount: !ref protocol }
+---
+kind: Http.Api
+metadata: { name: protocol }
+routes:
+  - request: { path: /offering, method: GET }
+    handler:
+      kind: Telo.Value
+      value:
+        type: { module: oci://ghcr.io/telorun/postgres, name: DatabaseAccess }
+        version: 18.0.0
+        features: []
+        external: false
+    returns:
+      - status: 200
+        content: { application/json: { body: !cel "result" } }
+  - request:
+      path: /claims/{claimId}
+      method: PUT
+      schema:
+        params: { type: object, required: [claimId], properties: { claimId: { type: string } } }
+        body:
+          type: object
+          required: [addresses]
+          properties:
+            addresses:
+              type: object
+              required: [data]
+              properties:
+                data:
+                  type: object
+                  required: [host, port]
+                  properties: { host: { type: string }, port: { type: integer } }
+    handler: { kind: Telo.Value, value: {} }
+    returns:
+      - status: 200
+        content:
+          application/json:
+            body:
+              internal:
+                url: !interpolate "postgresql://app:e2e@${{ request.body.addresses.data.host }}:${{ request.body.addresses.data.port }}/app"
+              external: null
+  - request:
+      path: /claims/{claimId}
+      method: DELETE
+      schema:
+        params: { type: object, required: [claimId], properties: { claimId: { type: string } } }
+    handler: { kind: Telo.Value, value: {} }
+    returns:
+      - { status: 204 }
+---
+kind: Http.Api
+metadata: { name: answers }
+routes:
+  - request: { path: /, method: GET }
+    handler: { kind: Telo.Value, value: { answer: data } }
+    returns:
+      - status: 200
+        content: { application/json: { body: !cel "result" } }
+---
+kind: Http.Server
+metadata: { name: data }
+listen: { address: "::", port: !cel "ports.data" }
+mounts:
+  - { path: /, mount: !ref answers }

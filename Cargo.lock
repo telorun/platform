@@ -1597,6 +1597,7 @@ dependencies = [
  "telo-sessions",
  "telorun-application-archive",
  "telorun-deploy-protocol",
+ "telorun-egress-policy",
  "telorun-http-transport",
  "telorun-oci-client",
  "telorun-release-signature",
@@ -1687,7 +1688,7 @@ dependencies = [
 
 [[package]]
 name = "telorun-application-archive"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "flate2",
  "miniz_oxide",
@@ -1699,7 +1700,7 @@ dependencies = [
 
 [[package]]
 name = "telorun-deploy-protocol"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "base64 0.22.1",
  "httpdate",
@@ -1710,14 +1711,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "telorun-egress-policy"
+version = "0.2.0"
+
+[[package]]
 name = "telorun-http-transport"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bytes",
  "http-body",
  "hyper",
  "hyper-util",
  "rustls",
+ "telorun-egress-policy",
  "thiserror 1.0.69",
  "tokio",
  "tokio-rustls",
@@ -1726,11 +1732,12 @@ dependencies = [
 
 [[package]]
 name = "telorun-oci-client"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "serde_json",
  "sha2 0.10.9",
+ "telorun-egress-policy",
  "telorun-http-transport",
  "thiserror 1.0.69",
  "tokio",
@@ -1746,7 +1753,7 @@ dependencies = [
 
 [[package]]
 name = "telorun-release-signature"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -1757,7 +1764,7 @@ dependencies = [
 
 [[package]]
 name = "telorun-secret-seed"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.3",

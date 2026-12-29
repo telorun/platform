@@ -37,6 +37,8 @@
 !telo/packages/deploy-protocol/conformance/requests.json
 !telo/packages/application-archive/rust/Cargo.toml
 !telo/packages/application-archive/rust/src
+!telo/packages/egress-policy/rust/Cargo.toml
+!telo/packages/egress-policy/rust/src
 !telo/packages/http-transport/Cargo.toml
 !telo/packages/http-transport/src
 !telo/packages/oci-client/rust/Cargo.toml
@@ -76,6 +78,11 @@
 !telo/scripts/generate-artifact-axes.mjs
 !telo/scripts/copy-validation-limits.mjs
 !telo/scripts/stage-authoring-primer.mjs
+# Every package's `build` ends with this script, which reads two of the kernel's sources and `acorn` from its dependencies.
+!telo/scripts/strip-shipped-javascript.mjs
+!telo/kernel/nodejs/package.json
+!telo/kernel/nodejs/src/controller-loaders/bundle-notices.ts
+!telo/kernel/nodejs/src/controller-loaders/shipped-javascript.ts
 !telo/sdk/value-types
 !telo/sdk/zone-attributes
 !telo/sdk/error-codes

@@ -52,8 +52,8 @@ use crate::store::open::{open_store, StoreSettings};
 #[cfg(unix)]
 use crate::store::private_directory;
 use crate::store::{Clock, StateLock};
+use telorun_egress_policy::is_public_address;
 use telorun_http_transport::{EgressPolicy, HttpClient};
-use telorun_oci_client::is_private_address;
 
 use crate::in_write;
 
@@ -206,7 +206,7 @@ pub async fn open(config: Config, replaced: Replaced) -> Result<ControlPlane, St
     let plain_sources = replaced.mirror_egress.is_some();
     let (registries, sources) = match replaced.mirror_egress {
         Some(egress) => (egress.clone(), egress),
-        None => (network_egress(), EgressPolicy::admitting(|address| !is_private_address(address))),
+        None => (network_egress(), EgressPolicy::admitting(is_public_address)),
     };
     let registries = HttpClient::tcp(Some(tls.clone()), registries);
     let sources = HttpClient::tcp(Some(tls.clone()), sources);

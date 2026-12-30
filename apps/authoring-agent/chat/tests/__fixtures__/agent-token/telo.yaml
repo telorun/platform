@@ -1,0 +1,53 @@
+kind: Telo.Application
+metadata:
+  name: AgentTokenProbe
+  version: 1.0.0
+  description: |
+    Test fixture: run by `../../agent-token.yaml` with AGENT_TOKEN in the
+    environment. It reads the variable itself, then has the chat library start a
+    command that prints what it was given, and fails unless the process holds the
+    token and the command does not.
+imports:
+  Mcp: oci://ghcr.io/telorun/mcp-client@0.21.2#sha256-RaXa77BiQYjBf-5eCr3zNQHLYlrexWAsroQqcpTG74Y
+  Chat:
+    source: ../../../
+    resources:
+      hub: !ref hub
+    secrets: { anthropicApiKey: dummy-key-never-used }
+    needs:
+      agentState: { path: !cel "variables.scratch.joinPath('state')" }
+    variables:
+      workspaceDir: !cel "variables.scratch.joinPath('workspace')"
+      # Every command is this shell line, whatever the tool appends to it.
+      teloProgram: [sh, -c, 'printf %s "${AGENT_TOKEN-unset}"', probe]
+      allowManifestRuns: true
+  Assert: oci://ghcr.io/telorun/assert@0.26.2#sha256-FTuCbnqsYdPSL8wys7tsoOPJ_ohQNQCx0OPA1LUct3g
+secrets: { agentToken: { env: AGENT_TOKEN, type: string } }
+variables:
+  scratch:
+    env: CHAT_TEST_AGENT_TOKEN_SCRATCH
+    type: string
+    x-telo-type: Telo.HostPath
+    default: apps/authoring-agent/chat/tests/.scratch/agent-token
+targets:
+  - !ref Chat.ensureWorkspace
+  - !ref probe
+---
+kind: Mcp.HttpClient
+metadata: { name: hub }
+url: http://127.0.0.1:9/mcp
+clientInfo: { name: authoring-agent-test, version: 0.0.0 }
+---
+kind: Telo.Sequence
+metadata: { name: probe }
+steps:
+  - name: run
+    invoke: !ref Chat.runManifest
+    inputs: { path: apps/todo/tests/telo.yaml }
+  - name: assertHidden
+    invoke: { kind: Assert.Equals }
+    inputs:
+      actual:
+        agentHolds: !cel "secrets.agentToken"
+        commandSaw: !cel "steps.run.result.output"
+      expected: { agentHolds: probe-token-91c4, commandSaw: unset }

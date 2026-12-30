@@ -1,0 +1,310 @@
+kind: Telo.Library
+metadata:
+  name: BuildCase
+  description: >-
+    One live build case of the authoring agent: in an empty scratch workspace of
+    its own, writes the case's starting files and sends one complete request to the
+    exported ChatHandler with a real model. When a target then waits in the
+    workspace it sends the line that approves every target as it is on disk, again
+    when one was changed after its approval, at most three times,
+    and after a turn that spent its steps `Continue.`, at most three times. Then it
+    checks every `telo.yaml` and runs every `tests/telo.yaml` suite the workspace holds and records one JSON line
+    with the outcome, the turns' tokens, their duration, the modules the workspace's
+    manifests import, each reference once, without version and pin, whether an
+    application was built without a proposal, and whether each approved target
+    became the `architecture.yaml` beside it. The line is printed and written to
+    `results/<name>.json` under the scratch directory. It fails when the last turn
+    did not finish, `telo check` on the workspace's modules is not clean, or a suite
+    fails or there is none, or nothing but architecture files changed. Does nothing when the model key is empty.
+imports:
+  Mcp: oci://ghcr.io/telorun/mcp-client@0.21.2#sha256-RaXa77BiQYjBf-5eCr3zNQHLYlrexWAsroQqcpTG74Y
+  Chat:
+    source: ../../../
+    resources:
+      hub: !ref hub
+    secrets:
+      anthropicApiKey: !cel "secrets.anthropicApiKey"
+    needs:
+      agentState: { path: !cel "variables.scratch.joinPath(variables.name).joinPath('state')" }
+    variables:
+      workspaceDir: !cel "variables.scratch.joinPath(variables.name).joinPath('workspace')"
+      # The context bound the application ships, where the library's own is higher.
+      maxContextTokens: 120000
+      # The agent may run the tests it writes, as a session's co-resident agent does.
+      allowManifestRuns: true
+      teloProgram: !cel "['node', string(variables.teloCli)]"
+  Fs: oci://ghcr.io/telorun/fs@0.17.1#sha256-yTpLX4hliPcCTwkwKi3U_KakbMIsogUa_P33JiT13PM
+  Run: oci://ghcr.io/telorun/run@0.39.0#sha256-Oy86lK7tmF9ZoW6ur-Map5fsxTbaMCbeNLN6ht4ziF0
+  Stream: oci://ghcr.io/telorun/stream@0.16.1#sha256-cu9FmcehPfL9yfZDpgh4eweuN9mW1OpbZyJRTNAj1kY
+  Assert: oci://ghcr.io/telorun/assert@0.26.2#sha256-FTuCbnqsYdPSL8wys7tsoOPJ_ohQNQCx0OPA1LUct3g
+  Console: oci://ghcr.io/telorun/console@0.21.1#sha256-3fBRm5z2vX1e3VODt_0E7d2xMgvP0eOPa5kmGByIcbo
+secrets: { anthropicApiKey: { type: string } }
+variables:
+  # The case's name: its directory under `scratch` and its result file.
+  name: { type: string }
+  scratch: { type: string, x-telo-type: Telo.HostPath }
+  # The CLI's entry point, which the agent checks with and the suites run on.
+  teloCli: { type: string, x-telo-type: Telo.HostPath }
+exports: { resources: [build] }
+---
+# The hub the chat library discovers modules through.
+kind: Mcp.HttpClient
+metadata: { name: hub }
+url: https://telo.sh/mcp
+clientInfo: { name: authoring-agent-live, version: 0.0.0 }
+---
+kind: Telo.Sequence
+metadata: { name: build }
+inputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [message, files]
+    properties:
+      message: { type: string }
+      # What the workspace holds before the turn, by workspace-relative path.
+      files:
+        type: array
+        items:
+          type: object
+          additionalProperties: false
+          required: [path, content]
+          properties: { path: { type: string }, content: { type: string } }
+steps:
+  - name: runIfKey
+    if: !cel "secrets.anthropicApiKey != ''"
+    then:
+      # Only the workspace: the agent's state database is already open, and each run
+      # has a conversation of its own.
+      # Created first, so a first run has a directory to remove.
+      - name: prepare
+        invoke: { kind: Fs.DirectoryCreation }
+        inputs:
+          path: !cel "string(variables.scratch.joinPath(variables.name).joinPath('workspace'))"
+          createParents: true
+      - name: clean
+        invoke: { kind: Fs.FileRemoval }
+        inputs:
+          path: !cel "string(variables.scratch.joinPath(variables.name).joinPath('workspace'))"
+          recursive: true
+      - { name: workspace, invoke: !ref Chat.ensureWorkspace }
+      - { name: schema, invoke: !ref Chat.initSchema }
+      - name: seed
+        invoke:
+          kind: Run.Iteration
+          collection: !cel "inputs.files"
+          steps:
+            - name: write
+              invoke: { kind: Fs.FileWrite }
+              inputs:
+                path: !cel "string(variables.scratch.joinPath(variables.name).joinPath('workspace').joinPath(item.path))"
+                content: !cel "item.content"
+                createParents: true
+        inputs:
+          files: !cel "inputs.files"
+      - name: conversation
+        invoke: !ref Chat.createConversation
+      - name: started
+        value: !cel "clock.now"
+      - name: message
+        value: !cel "inputs.message"
+      # The targets the case approved, as `{ path, sha256 }`.
+      - { name: approved, value: [] }
+      - { name: approvals, value: 0 }
+      - { name: continued, value: 0 }
+      - name: turns
+        while: !cel "steps.message.result != ''"
+        do:
+          - { name: failed, value: "" }
+          - { name: spent, value: false }
+          # A turn that is refused or fails is read below, from its error and status.
+          - name: turn
+            try:
+              - name: chat
+                invoke: !ref Chat.chatStart
+                inputs:
+                  conversationId: !cel "steps.conversation.result.conversation.id"
+                  idempotencyKey: ""
+                  clientIp: live-case
+                  message: !cel "steps.message.result"
+              - name: read
+                invoke: !ref Chat.journalSource
+                inputs:
+                  key: !cel "steps.chat.result.turnId"
+                  fromId: 0
+              - name: drain
+                invoke: { kind: Stream.Collect }
+                inputs:
+                  input: !cel "steps.read.result.output"
+              - name: spent
+                value: !cel "steps.drain.result.items.exists(i, i.data.type == 'finish' && has(i.data.limit))"
+            catch:
+              - name: failed
+                value: !cel "error.code + ': ' + error.message"
+          - name: proposed
+            invoke:
+              kind: Fs.TreeSnapshot
+              cwd: !cel "variables.scratch.joinPath(variables.name).joinPath('workspace')"
+          - name: targets
+            value: !cel >-
+              steps.proposed.result.files.filter(f, f.path == 'architecture.desired.yaml' || f.path.endsWith('/architecture.desired.yaml'))
+                .map(f, {'path': f.path, 'sha256': f.hash})
+          - name: again
+            value: !cel "steps.failed.result == '' && steps.spent.result && steps.continued.result < 3"
+          - name: approve
+            value: !cel >-
+              steps.failed.result == '' && !steps.spent.result && steps.approvals.result < 3
+                && steps.targets.result.exists(t, !steps.approved.result.exists(a, a.sha256 == t.sha256))
+          - name: message
+            value: !cel >-
+              steps.again.result ? 'Continue.'
+                : steps.approve.result ? 'Approve architecture ' + join(steps.targets.result.map(t, slice(t.sha256, 0, 12)), ' ') : ''
+          - name: approved
+            value: !cel >-
+              steps.approve.result
+                ? steps.approved.result.filter(a, !steps.targets.result.exists(t, t.path == a.path)) + steps.targets.result
+                : steps.approved.result
+          - name: approvals
+            value: !cel "steps.approvals.result + (steps.approve.result ? 1 : 0)"
+          - name: continued
+            value: !cel "steps.continued.result + (steps.again.result ? 1 : 0)"
+      - name: elapsed
+        value: !cel "int((clock.now - steps.started.result).getSeconds())"
+      - name: records
+        invoke: !ref Chat.conversationRecords
+        inputs:
+          conversationId: !cel "steps.conversation.result.conversation.id"
+          fromTurn: ""
+          fromId: 0
+          limit: 10000
+      - name: listing
+        # Rooted at the workspace, so each path is one `runManifest` takes.
+        invoke:
+          kind: Fs.DirectoryListing
+          cwd: !cel "variables.scratch.joinPath(variables.name).joinPath('workspace')"
+        inputs: { recursive: true, exclude: [".telo", "node_modules", ".git"] }
+      - name: suites
+        invoke:
+          kind: Run.Projection
+          collection: !cel "inputs.paths"
+          steps:
+            - name: suite
+              try:
+                - name: run
+                  invoke: !ref Chat.runManifest
+                  inputs: { path: !cel "item" }
+              catch:
+                # A suite that outlives the run's time limit, or cannot start.
+                - name: broken
+                  value: !cel "error.code"
+          outputs:
+            path: !cel "item"
+            passed: !cel "has(steps.run) && steps.run.result.exitCode == 0"
+            error: !cel "has(steps.broken) ? dyn(steps.broken.result) : null"
+        inputs:
+          paths: !cel >-
+            steps.listing.result.entries.map(e, e.path).filter(p, p == 'tests/telo.yaml' || p.endsWith('/tests/telo.yaml'))
+      # What each manifest of the workspace names by an `oci://` reference outside a
+      # comment, which is where an import names its module.
+      - name: manifests
+        invoke:
+          kind: Run.Projection
+          collection: !cel "inputs.paths"
+          steps:
+            - name: manifest
+              invoke: { kind: Fs.File }
+              inputs:
+                path: !cel "string(variables.scratch.joinPath(variables.name).joinPath('workspace').joinPath(item))"
+          outputs:
+            path: !cel "item"
+            isApplication: !cel "steps.manifest.result.content.split('\\n').exists(l, l.trim() == 'kind: Telo.Application')"
+            sha256: !cel "steps.manifest.result.sha256"
+            modules: !cel >-
+              regexExtractAll(regexReplace(steps.manifest.result.content, '(^|\\s)#.*$', '', 'm'),
+                'oci://[^@#\\s"\',}]+')
+        inputs:
+          paths: !cel >-
+            steps.listing.result.entries.filter(e, e.type == 'file' && e.path.endsWith('.yaml')).map(e, e.path)
+      # The usages the turns' records report, which alone say what was cached: the
+      # naming and summary calls, and each `finish`, which sums the main agent's calls
+      # and its specialists'. In a turn without a `finish` only the main agent's own
+      # calls are known. What `find_kinds` spent is in no record.
+      - name: finished
+        value: !cel "steps.records.result.turns.all(t, t.records.exists(r, r.data.type == 'finish'))"
+      - name: usages
+        value: !cel >-
+          flatten(steps.records.result.turns.map(t, t.records.map(r, r.data)
+            .filter(r, (r.type == (t.records.exists(f, f.data.type == 'finish') ? 'finish' : 'step-finish')
+                || r.type in ['conversation-title', 'context-summary']) && has(r.usage)).map(r, r.usage)))
+      # Every file the turns changed, in order.
+      - name: changed
+        value: !cel "flatten(steps.records.result.turns.map(t, t.summary.files))"
+      # The case's own check of every module, whatever the agent checked.
+      - name: modules
+        value: !cel >-
+          steps.manifests.result.map(m, m.path).filter(p, p == 'telo.yaml' || p.endsWith('/telo.yaml'))
+      - name: checked
+        invoke: !ref Chat.runTelo
+        inputs: { args: !cel "['check'] + steps.modules.result" }
+      # An application the turns created with no target ever beside its `telo.yaml`.
+      - name: unproposed
+        value: !cel >-
+          steps.manifests.result.filter(m, m.isApplication && (m.path == 'telo.yaml' || m.path.endsWith('/telo.yaml'))
+              && !m.path.split('/').exists(p, p in ['tests', '__fixtures__', '.probes'])
+              && steps.changed.result.exists(c, c.path == m.path && c.status == 'created')
+              && !steps.changed.result.exists(c, c.path == trimSuffix(m.path, 'telo.yaml') + 'architecture.desired.yaml'))
+            .map(m, m.path)
+      # `targetMoved` is null where nothing was approved.
+      # `tokensCover` and `cacheCovers` say whose calls the counts beside them hold.
+      - name: line
+        value: !cel >-
+          cel.bind(turns, steps.records.result.turns,
+            cel.bind(read, steps.usages.result.filter(u, 'cachedPromptTokens' in u).map(u, int(u.cachedPromptTokens)),
+              cel.bind(written, steps.usages.result.filter(u, 'cacheWritePromptTokens' in u).map(u, int(u.cacheWritePromptTokens)),
+                {
+                  'case': variables.name,
+                  'model': turns[0].records.filter(r, r.data.type == 'user-message')[0].data.model,
+                  'status': turns[size(turns) - 1].status,
+                  'error': steps.failed.result == '' ? null : dyn(steps.failed.result),
+                  'limit': steps.spent.result ? dyn('max-steps') : null,
+                  'check': size(steps.modules.result) == 0 ? 'none' : steps.checked.result.exitCode == 0 ? 'clean' : 'failing',
+                  'suite': size(steps.suites.result) == 0 ? 'none'
+                    : steps.suites.result.all(s, s.passed) ? 'passed' : 'failed',
+                  'suites': steps.suites.result,
+                  'modules': sort(distinct(flatten(steps.manifests.result.map(m, m.modules)))),
+                  'builtWithoutProposal': size(steps.unproposed.result) > 0,
+                  'targetMoved': size(steps.approved.result) == 0 ? null
+                    : dyn(steps.approved.result.all(t, steps.manifests.result.exists(m, m.sha256 == t.sha256
+                        && m.path == trimSuffix(t.path, 'architecture.desired.yaml') + 'architecture.yaml'))),
+                  'elapsedSeconds': steps.elapsed.result,
+                  'promptTokens': int(sum(turns.map(t, int(t.summary.usage.promptTokens)))),
+                  'completionTokens': int(sum(turns.map(t, int(t.summary.usage.completionTokens)))),
+                  'totalTokens': int(sum(turns.map(t, int(t.summary.usage.totalTokens)))),
+                  'tokensCover': steps.finished.result ? 'every model call' : 'every model call but the specialists\' own',
+                  'cacheCovers': steps.finished.result ? 'every model call but find_kinds\' own'
+                    : 'the main agent\'s, naming and summary calls',
+                  'cachedPromptTokens': size(read) == 0 ? null : dyn(int(sum(read))),
+                  'cacheWritePromptTokens': size(written) == 0 ? null : dyn(int(sum(written)))
+                })))
+      # Recorded before anything is asserted: a failing case is a result too.
+      - name: record
+        invoke: { kind: Fs.FileWrite }
+        inputs:
+          path: !cel "string(variables.scratch.joinPath('results').joinPath(variables.name + '.json'))"
+          content: !cel "json(steps.line.result) + '\\n'"
+          createParents: true
+      - name: print
+        invoke: { kind: Console.Write }
+        inputs:
+          output: !cel "json(steps.line.result) + '\\n'"
+      - name: assert
+        invoke: { kind: Assert.Equals }
+        inputs:
+          actual:
+            status: !cel "steps.line.result.status"
+            check: !cel "steps.line.result.check"
+            suite: !cel "steps.line.result.suite"
+            error: !cel "steps.line.result.error"
+            built: !cel "steps.changed.result.exists(c, !c.path.matches('(^|/)architecture([.]desired)?[.]yaml$'))"
+          expected: { status: finished, check: clean, suite: passed, error: null, built: true }

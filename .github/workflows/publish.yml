@@ -271,7 +271,6 @@ jobs:
     permissions:
       contents: read
       packages: write # zizmor: ignore[excessive-permissions] the called jobs push to GHCR
-      security-events: write # the called jobs upload their Trivy findings
     uses: $/.github/workflows/publish-images.yml
     with:
       commit: ${{ needs.gate.outputs.commit }}
@@ -293,7 +292,6 @@ jobs:
     permissions:
       contents: write # zizmor: ignore[excessive-permissions] the called jobs create the control plane's release
       packages: write # zizmor: ignore[excessive-permissions] the called signing job pushes the release artifact to GHCR
-      security-events: write # the called jobs upload their Trivy findings
     uses: $/.github/workflows/control-plane-release.yml
     with:
       commit: ${{ needs.gate.outputs.commit }}

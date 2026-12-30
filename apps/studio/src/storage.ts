@@ -108,7 +108,7 @@ export interface ClosedWorkspaceView {
 function isValidTab(t: unknown): t is EditorTab {
   if (typeof t !== "object" || t === null) return false;
   const tab = t as { type?: unknown; path?: unknown };
-  return (tab.type === "module" || tab.type === "file") && typeof tab.path === "string";
+  return (tab.type === "module" || tab.type === "file" || tab.type === "map") && typeof tab.path === "string";
 }
 
 export function saveState(state: EditorState): void {

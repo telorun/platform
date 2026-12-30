@@ -1,8 +1,10 @@
 name: Renovate
 
 on:
+  # Sunday night. `renovate.json` holds no schedule of its own: GitHub can start a run hours late, and a
+  # window there would then drop every update.
   schedule:
-    - cron: "23 4 * * 1"
+    - cron: "23 21 * * 0"
   workflow_dispatch:
 
 concurrency:

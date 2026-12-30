@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { FileNode } from "../../loader";
 import type { ModuleKind, Workspace } from "../../model";
 import { useIsMobile } from "../../hooks/useIsMobile";
@@ -27,6 +28,8 @@ interface SidebarProps {
   onRunModule?: (filePath: string) => void;
   /** Absent where nothing may be written. */
   importUpgrades?: ImportUpgrades;
+  /** Under Applications and Libraries. */
+  architectureSection: ReactNode;
   /** Phone width only, where the sidebar is a drawer over the content. */
   drawerOpen: boolean;
   onDrawerOpenChange: (open: boolean) => void;
@@ -53,6 +56,7 @@ export function Sidebar({
   onDeleteModule,
   onRunModule,
   importUpgrades,
+  architectureSection,
   drawerOpen,
   onDrawerOpenChange,
   collapsed,
@@ -87,6 +91,7 @@ export function Sidebar({
         onRunModule={onRunModule}
         importUpgrades={importUpgrades}
       />
+      {architectureSection}
       </div>
       {!isMobile && <CollapseButton onCollapse={() => onCollapsedChange(true)} />}
     </div>

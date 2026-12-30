@@ -1,0 +1,246 @@
+kind: Telo.Application
+metadata:
+  name: ChatAttemptSpend
+  version: 1.0.0
+  description: |
+    What a `find_kinds` call spent is charged once, to the attempt it happened
+    in — offline against the provider stub, whose every call reports 15 tokens.
+    With room for 90 tokens and 10 reserved per attempt: the first attempt names
+    the conversation, calls the model once, spends two calls in discovery and
+    fails (60); continuing it calls the model once more (15). A further turn
+    fits at 75 spent and would not had the discovery been charged again; it
+    brings the spend to 90, so the one after it is refused for capacity, and
+    would fit had the discovery been charged to neither attempt.
+
+    An attempt whose tool outcomes cannot be read is still settled: with room
+    for 35, a turn whose table goes missing while the stub holds its model call
+    spends 30, ends with that failure and is charged those 30, so the next
+    start is refused, where a reservation left as it was would let it in.
+imports:
+  Mcp: oci://ghcr.io/telorun/mcp-client@0.21.2#sha256-RaXa77BiQYjBf-5eCr3zNQHLYlrexWAsroQqcpTG74Y
+  Chat:
+    source: ../
+    resources:
+      hub: !ref hub
+    secrets: { anthropicApiKey: stub-key }
+    needs:
+      agentState: { path: !cel "variables.scratch.joinPath('state')" }
+    variables:
+      workspaceDir: !cel "variables.scratch.joinPath('workspace')"
+      modelEndpoint: !interpolate "http://127.0.0.1:${{ ports.http }}/v1"
+      budgetLimit: 90
+      reservePerTurn: 10
+  Unreadable:
+    source: ../
+    resources:
+      hub: !ref hub
+    secrets: { anthropicApiKey: stub-key }
+    needs:
+      agentState: { path: !cel "variables.scratch.joinPath('unreadable-state')" }
+    variables:
+      workspaceDir: !cel "variables.scratch.joinPath('workspace')"
+      modelEndpoint: !interpolate "http://127.0.0.1:${{ ports.http }}/v1"
+      budgetLimit: 35
+      reservePerTurn: 10
+  App: oci://ghcr.io/telorun/app@0.12.1#sha256-wH6E93o9pdEsGmLb0x1S7uMdBUXr7GdtrqveTdKSAdE
+  SQLite: oci://ghcr.io/telorun/sqlite@0.20.3#sha256-HwovXkuIEphaPS6elUTH2IVBunlAiN6jarM4-WmQxvo
+  HttpClient: oci://ghcr.io/telorun/http-client@0.30.0#sha256-xtS3fDpBsmyIZo7WgMoNlYLMldA3GcG225wKWN_rBwI
+  Stream: oci://ghcr.io/telorun/stream@0.16.1#sha256-cu9FmcehPfL9yfZDpgh4eweuN9mW1OpbZyJRTNAj1kY
+  Assert: oci://ghcr.io/telorun/assert@0.26.2#sha256-FTuCbnqsYdPSL8wys7tsoOPJ_ohQNQCx0OPA1LUct3g
+variables:
+  scratch:
+    env: CHAT_TEST_ATTEMPT_SPEND_SCRATCH
+    type: string
+    x-telo-type: Telo.HostPath
+    default: apps/authoring-agent/chat/tests/.scratch/attempt-spend
+ports: { http: { env: TELO_TEST_PORT, protocol: http, default: 0 } }
+targets:
+  - !ref Chat.ensureWorkspace
+  - !ref Chat.initSchema
+  - !ref Unreadable.initSchema
+  - !ref test
+---
+# The hub the chat library discovers modules through.
+kind: Mcp.HttpClient
+metadata: { name: hub }
+url: !interpolate "http://127.0.0.1:${{ ports.http }}/mcp"
+clientInfo: { name: authoring-agent-test, version: 0.0.0 }
+---
+# The second library's database, reached from outside it.
+kind: SQLite.Connection
+metadata: { name: unreadableDb }
+file: !cel "variables.scratch.joinPath('unreadable-state').joinPath('agent.sqlite')"
+---
+# Reads a turn's journal to the end of its attempt and answers the message it
+# failed with, empty when it finished.
+kind: Telo.Sequence
+metadata: { name: drain }
+inputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [events]
+    properties: { events: { x-telo-stream: true } }
+steps:
+  - name: ending
+    try:
+      - name: all
+        timeout: 30000
+        invoke: { kind: Stream.Collect }
+        inputs:
+          input: !cel "inputs.events"
+    catch:
+      - name: failure
+        value: !cel "error.message"
+outputs:
+  failure: !cel "has(steps.failure) ? steps.failure.result : ''"
+---
+# Fails until the stub holds a request carrying `STUB_SLOW`.
+kind: Telo.Sequence
+metadata: { name: held }
+steps:
+  - name: sent
+    invoke: { kind: HttpClient.Request }
+    inputs: { url: !interpolate "http://127.0.0.1:${{ ports.http }}/requests" }
+  - name: notYet
+    if: !cel >-
+      !steps.sent.result.body.requests.exists(r, json(r).contains('STUB_SLOW')
+        && !json(r).contains('You name conversations'))
+    then:
+      - name: waiting
+        throw: { code: ERR_TEST_NOT_RECEIVED_YET, message: The stub has not received the request yet. }
+---
+kind: Telo.Sequence
+metadata: { name: test }
+with:
+  - kind: App.Instance
+    metadata: { name: stub }
+    source: ./__fixtures__/provider-stub/telo.yaml
+    ports: { http: !cel "ports.http" }
+targets: [ !ref stub ]
+steps:
+  - name: conversation
+    invoke: !ref Chat.createConversation
+  - name: first
+    invoke: !ref Chat.chatStart
+    inputs:
+      conversationId: !cel "steps.conversation.result.conversation.id"
+      idempotencyKey: ""
+      clientIp: test-runner
+      message: !cel >-
+        'STUB_BREAK build it STUB_CALLS:' + base64Encode(json([{'name': 'find_kinds', 'arguments': {'needs': ['greet someone']}}]))
+  - name: firstEvents
+    invoke: !ref Chat.journalSource
+    inputs: { key: !cel "steps.first.result.turnId", fromId: 0 }
+  - name: firstEnd
+    invoke: !ref drain
+    inputs: { events: !cel "steps.firstEvents.result.output" }
+  - name: afterFirst
+    invoke: !ref Chat.getConversation
+    inputs: { conversationId: !cel "steps.conversation.result.conversation.id" }
+  - name: continued
+    invoke: !ref Chat.continueTurn
+    inputs: { turnId: !cel "steps.first.result.turnId", clientIp: test-runner }
+  - name: continuedEvents
+    invoke: !ref Chat.journalSource
+    inputs: { key: !cel "steps.first.result.turnId", fromId: 0 }
+  - name: continuedEnd
+    invoke: !ref drain
+    inputs: { events: !cel "steps.continuedEvents.result.output" }
+  - name: afterContinue
+    invoke: !ref Chat.getConversation
+    inputs: { conversationId: !cel "steps.conversation.result.conversation.id" }
+  - name: further
+    invoke: !ref Chat.chatStart
+    inputs:
+      conversationId: !cel "steps.conversation.result.conversation.id"
+      idempotencyKey: ""
+      clientIp: test-runner
+      message: thanks
+  - name: furtherEvents
+    invoke: !ref Chat.journalSource
+    inputs: { key: !cel "steps.further.result.turnId", fromId: 0 }
+  - name: furtherEnd
+    invoke: !ref drain
+    inputs: { events: !cel "steps.furtherEvents.result.output" }
+  - name: last
+    try:
+      - name: lastStart
+        invoke: !ref Chat.chatStart
+        inputs:
+          conversationId: !cel "steps.conversation.result.conversation.id"
+          idempotencyKey: ""
+          clientIp: test-runner
+          message: once more
+    catch:
+      - name: refused
+        value: !cel "error.code"
+  - name: chargedOnce
+    invoke: { kind: Assert.Equals }
+    inputs:
+      actual:
+        firstFailed: !cel "steps.firstEnd.result.failure != ''"
+        afterFirst: !cel "steps.afterFirst.result.conversation.totalTokens"
+        continued: !cel "steps.continuedEnd.result.failure"
+        afterContinue: !cel "steps.afterContinue.result.conversation.totalTokens"
+        further: !cel "steps.furtherEnd.result.failure"
+        last: !cel "has(steps.refused) ? steps.refused.result : 'admitted'"
+      expected:
+        firstFailed: true
+        afterFirst: 60
+        continued: ""
+        afterContinue: 75
+        further: ""
+        last: ERR_AT_CAPACITY
+  # ── the outcomes cannot be read ────────────────────────────────────────────
+  - name: other
+    invoke: !ref Unreadable.createConversation
+  - name: blind
+    invoke: !ref Unreadable.chatStart
+    inputs:
+      conversationId: !cel "steps.other.result.conversation.id"
+      idempotencyKey: ""
+      clientIp: test-runner
+      message: STUB_SLOW hello
+  - name: blindHeld
+    retry: { attempts: 100, initialDelay: 100, factor: 1, jitter: none }
+    invoke: !ref held
+  # Put back whatever happens: the database outlives the run.
+  - name: missing
+    try:
+      - name: hide
+        invoke: { kind: SQLite.Command, connection: !ref unreadableDb }
+        inputs: { sql: ALTER TABLE tool_outcomes RENAME TO tool_outcomes_hidden }
+      - name: release
+        invoke: { kind: HttpClient.Request }
+        inputs: { url: !interpolate "http://127.0.0.1:${{ ports.http }}/release", method: POST }
+      - name: blindEvents
+        invoke: !ref Unreadable.journalSource
+        inputs: { key: !cel "steps.blind.result.turnId", fromId: 0 }
+      - name: blindEnd
+        invoke: !ref drain
+        inputs: { events: !cel "steps.blindEvents.result.output" }
+    finally:
+      - name: restore
+        invoke: { kind: SQLite.Command, connection: !ref unreadableDb }
+        inputs: { sql: ALTER TABLE tool_outcomes_hidden RENAME TO tool_outcomes }
+  - name: next
+    try:
+      - name: nextStart
+        invoke: !ref Unreadable.chatStart
+        inputs:
+          conversationId: !cel "steps.other.result.conversation.id"
+          idempotencyKey: ""
+          clientIp: test-runner
+          message: hello again
+    catch:
+      - name: nextRefused
+        value: !cel "error.code"
+  - name: settledBlind
+    invoke: { kind: Assert.Equals }
+    inputs:
+      actual:
+        failure: !cel "steps.blindEnd.result.failure.contains('tool_outcomes')"
+        next: !cel "has(steps.nextRefused) ? steps.nextRefused.result : 'admitted'"
+      expected: { failure: true, next: ERR_AT_CAPACITY }

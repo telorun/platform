@@ -180,6 +180,9 @@ export interface ToolCallView {
   name: string;
   args?: unknown;
   state: ToolState;
+  /** When this client received the call from the running turn's stream; absent
+   *  for a call read from the records. */
+  startedAt?: number;
   /** What the model saw: the tool result's `content`. */
   output?: unknown;
   /** The auto-`telo check` verdict of a write, an edit or a check, from the

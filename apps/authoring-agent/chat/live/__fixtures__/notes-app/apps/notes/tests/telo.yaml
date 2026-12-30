@@ -1,0 +1,11 @@
+kind: Telo.Application
+metadata: { name: NotesTests, version: 1.0.0 }
+imports:
+  Test: oci://ghcr.io/telorun/test@0.17.3#sha256-G3l3f1-YagNXY6d_OIS1IG90peRi5xRiX6HCFxkx0bk
+targets:
+  - !ref suite
+---
+kind: Test.Suite
+metadata: { name: suite }
+include: ["*.yaml"]
+exclude: [telo.yaml]

@@ -27,6 +27,9 @@ export const AGENT_FEATURES = {
   /** Files on a message: the upload and read routes, `attachments` on
    *  `POST /chat` and on the `user-message` record. */
   attachments: "attachments",
+  /** The agent keeps architecture files, holds a build to the approving line
+   *  and refreshes them. */
+  architecture: "architecture",
 } as const;
 
 export type AgentFeature = (typeof AGENT_FEATURES)[keyof typeof AGENT_FEATURES];
@@ -40,6 +43,7 @@ const FEATURE_LABELS: Record<AgentFeature, string> = {
   "turn-summary": "A summary of each turn",
   "turn-conclusion": "Continuing after the step limit",
   attachments: "File attachments",
+  architecture: "Approving, changing and refreshing an app's architecture",
 };
 
 export function hasFeature(identity: AgentIdentityState | null, feature: AgentFeature): boolean {

@@ -20,6 +20,10 @@ metadata:
     continue it covers both attempts. A turn from before checkpoints existed
     reports `files: null`.
 
+    Only a manifest is given to `telo check`: a kind's `.mjs` controller written
+    beside its library leaves the set's check clean, and a turn whose one file
+    is no manifest is told it was not checked and is not failing.
+
     A turn that needs more than its two steps ends completed: one more model
     call — the tools still declared, `tool_choice: "none"`, the conclusion
     prompt last — writes the wrap-up, the turn's `finish` record carries
@@ -156,6 +160,9 @@ outputs:
     steps.records.result.turns[0].records.filter(r, r.data.type == 'finish').map(r, r.data)
   text: !cel >-
     join(steps.records.result.turns[0].records.filter(r, r.data.type == 'text-delta').map(r, r.data.delta), '')
+  results: !cel >-
+    steps.records.result.turns[0].records.filter(r, r.data.type == 'tool-result')
+      .map(r, string(r.data.toolResult.content))
 ---
 # Fails until the stub has received `count` agent requests carrying `text`.
 kind: Telo.Sequence
@@ -194,6 +201,17 @@ steps:
     value:
       valid: "kind: Telo.Library\nmetadata:\n  name: Demo\n"
       invalid: "kind: Telo.Library\nmetadata:\n  name: 7demo\n"
+      # Runs to its end, prints nothing and logs a line.
+      passes: |
+        kind: Telo.Application
+        metadata: { name: Passes, version: 1.0.0 }
+        imports: { Fs: oci://ghcr.io/telorun/fs@0.17.1#sha256-yTpLX4hliPcCTwkwKi3U_KakbMIsogUa_P33JiT13PM }
+        targets:
+          - { name: made, invoke: { kind: Fs.DirectoryCreation }, inputs: { path: made } }
+          - { name: removed, invoke: { kind: Fs.FileRemoval }, inputs: { path: made, recursive: true } }
+      # A library with a kind written in code.
+      library: !include-text ./__fixtures__/geo-distance/telo.yaml
+      controller: !include-text ./__fixtures__/geo-distance/nodejs/measure-distance.mjs
   - name: fixtures
     invoke: !ref Chat.syncWorkspace
     inputs:
@@ -213,6 +231,20 @@ steps:
         - { name: write_file, arguments: { path: logo.bin, content: "now text\n" } }
         - { name: run_manifest, arguments: { path: good.yaml } }
         - { name: run_manifest, arguments: { path: ../outside.yaml } }
+  # ── a run that passes ──────────────────────────────────────────────────────
+  - name: passing
+    invoke: !ref begin
+    inputs:
+      message: run it
+      calls:
+        - name: write_file
+          arguments:
+            path: passes.yaml
+            content: !cel "steps.samples.result.passes"
+        - { name: run_manifest, arguments: { path: passes.yaml } }
+  - name: passingEnd
+    invoke: !ref ended
+    inputs: { conversationId: !cel "steps.passing.result.conversationId", turnId: !cel "steps.passing.result.turnId" }
   - name: mixedEnd
     invoke: !ref ended
     inputs: { conversationId: !cel "steps.mixed.result.conversationId", turnId: !cel "steps.mixed.result.turnId" }
@@ -238,6 +270,30 @@ steps:
   - name: wideEnd
     invoke: !ref ended
     inputs: { conversationId: !cel "steps.wide.result.conversationId", turnId: !cel "steps.wide.result.turnId" }
+  # ── a kind written in code ─────────────────────────────────────────────────
+  - name: coded
+    invoke: !ref begin
+    inputs:
+      message: a kind in code
+      calls:
+        - name: apply_changes
+          arguments:
+            changes:
+              - { path: geo/telo.yaml, content: !cel "steps.samples.result.library" }
+              - { path: geo/nodejs/measure-distance.mjs, content: !cel "steps.samples.result.controller" }
+  - name: codedEnd
+    invoke: !ref ended
+    inputs: { conversationId: !cel "steps.coded.result.conversationId", turnId: !cel "steps.coded.result.turnId" }
+  - name: lone
+    invoke: !ref begin
+    inputs:
+      message: the controller alone
+      calls:
+        - { name: write_file, arguments: { path: geo/nodejs/alone.mjs, content: !cel "steps.samples.result.controller" } }
+        - { name: telo_check, arguments: { path: geo/nodejs/alone.mjs } }
+  - name: loneEnd
+    invoke: !ref ended
+    inputs: { conversationId: !cel "steps.lone.result.conversationId", turnId: !cel "steps.lone.result.turnId" }
   - name: idle
     invoke: !ref begin
     inputs: { message: just answer }
@@ -333,6 +389,15 @@ steps:
           files: !cel "steps.cleanEnd.result.summary.files.map(f, f.path + ' ' + f.status)"
           check: !cel "steps.cleanEnd.result.summary.check"
           runs: !cel "steps.cleanEnd.result.summary.runs"
+        # A run leads with its exit, and only a failed one shows its log.
+        ran: !cel >-
+          [steps.passingEnd.result.results[1]]
+            + steps.mixedEnd.result.results.filter(r, r.startsWith('exit 1\n') && r.contains('\nstderr:\n')).map(r, 'failed with its log')
+        coded: !cel "steps.codedEnd.result.results"
+        lone:
+          results: !cel "steps.loneEnd.result.results"
+          files: !cel "steps.loneEnd.result.summary.files.map(f, [f.path, f.checkExitCode])"
+          check: !cel "steps.loneEnd.result.summary.check"
         wide: !cel >-
           steps.wideEnd.result.summary.files.map(f, [f.path, f.status, f.added, f.removed, f.firstLine])
         idle:
@@ -368,12 +433,21 @@ steps:
           files:
             - [ bad.yaml, created, 3, 0, 1, failing ]
             - [ good.yaml, created, 3, 0, 1, clean ]
-            - [ logo.bin, modified, null, null, null, failing ]
+            - [ logo.bin, modified, null, null, null, none ]
           digests: [ null, true ]
           check: failing
           runs: [ [ good.yaml, true ] ]
           usage: { promptTokens: 30, completionTokens: 15, totalTokens: 45 }
         clean: { files: [clean.yaml created], check: clean, runs: [] }
+        ran: ["exit 0\n", failed with its log]
+        coded:
+          - "wrote geo/nodejs/measure-distance.mjs, geo/telo.yaml\ncheck: clean"
+        lone:
+          results:
+            - "wrote geo/nodejs/alone.mjs\nnot checked: geo/nodejs/alone.mjs is not a manifest (.yaml or .yml); of a directory, name its telo.yaml"
+            - "not checked: geo/nodejs/alone.mjs is not a manifest (.yaml or .yml); of a directory, name its telo.yaml"
+          files: [ [ geo/nodejs/alone.mjs, null ] ]
+          check: null
         wide:
           - [ beside.yaml, created, 3, 0, 1 ]
           - [ wide.txt, modified, null, null, null ]

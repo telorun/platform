@@ -1,0 +1,47 @@
+kind: Telo.Application
+metadata:
+  name: LiveTwoContexts
+  version: 1.0.0
+  description: |
+    Live build case: an application with two bounded contexts. Needs
+    ANTHROPIC_API_KEY and skips without it; see `__fixtures__/build-case` for what
+    it records.
+imports:
+  BuildCase: { source: ./__fixtures__/build-case, secrets: { anthropicApiKey: !cel "secrets.anthropicApiKey" }, variables: { name: two-contexts, scratch: !cel "variables.scratch", teloCli: !cel "variables.teloCli" } }
+secrets: { anthropicApiKey: { env: ANTHROPIC_API_KEY, type: string, default: "" } }
+variables:
+  scratch:
+    env: LIVE_SCRATCH_DIR
+    type: string
+    x-telo-type: Telo.HostPath
+    default: apps/authoring-agent/chat/live/.scratch
+  teloCli:
+    env: LIVE_TELO_CLI
+    type: string
+    x-telo-type: Telo.HostPath
+    default: telo/cli/nodejs/bin/telo.mjs
+targets:
+  - name: build
+    invoke: !ref BuildCase.build
+    inputs:
+      files: []
+      message: |
+        Build a new application `apps/library`: the HTTP API of a small lending
+        library. Everything is decided below, so do not ask any question; build it now.
+
+        - Two bounded contexts, each its own feature library with its own tables:
+          `apps/library/catalog` (the books) and `apps/library/lending` (the loans).
+          Lending reaches the catalog only through what the catalog exports, never
+          through its tables. `apps/library/telo.yaml` only wires them.
+        - A book has an id, a title and a number of copies (1 or more).
+          `POST /books` adds one, `GET /books` lists them with their available copies.
+        - A loan has an id, a book, a borrower's name, and whether it was returned.
+          `POST /loans` with `{bookId, borrower}` lends a copy: 404 for an unknown book,
+          409 when no copy is available or the borrower already holds that book.
+          `POST /loans/{id}/return` returns it: 404 for an unknown loan, 409 when it was
+          already returned. `GET /loans` lists the loans that are not returned.
+        - Stored in SQLite, the database file named by the env var DB_FILE, default
+          `./library.db`. The port is the env var PORT, default 8080.
+        - No UI and no authentication.
+        - With tests: a suite at `apps/library/tests/telo.yaml` covering each rule
+          above, running against an in-memory database.

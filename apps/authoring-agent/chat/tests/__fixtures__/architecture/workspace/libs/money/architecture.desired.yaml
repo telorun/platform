@@ -1,0 +1,19 @@
+formatVersion: 1
+type: library
+name: Money
+description: Gives every application of the company one shape for an amount of money.
+contexts:
+  Money:
+    description: Says what an amount and a currency are.
+    manifest: telo.yaml
+    valueObjects:
+      Amount:
+        description: How much, in which currency.
+        fields:
+          value: The number, with as many decimals as the currency has.
+          currency: Currency
+      Currency:
+        description: One currency the company trades in.
+        fields:
+          code: The three letters of ISO 4217, such as EUR.
+    rules: {}

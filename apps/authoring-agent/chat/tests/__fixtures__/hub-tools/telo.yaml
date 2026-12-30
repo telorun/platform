@@ -17,9 +17,7 @@ metadata:
         deprecated backend, the deprecated row marked and naming its
         replacement, and a backend of a deprecated module naming its
         replacement module by `ref` alone, under the marker
-        HUB_IMPLEMENTATIONS;
-      - `list_libraries` lists the greeter, the contract with its `abstracts`
-        and the built-in vocabulary.
+        HUB_IMPLEMENTATIONS.
     It also offers one argument-less guide tool, `guide_build_ui`, whose
     description carries the marker HUB_GUIDE_DESCRIPTION and whose answer is a
     fixed text starting with the marker HUB_GUIDE_TEXT — the shape of the hub's
@@ -97,24 +95,6 @@ tools:
                   + join(request.arguments.kinds.map(k,
                       '---\nkind: Telo.Definition\nmetadata:\n  name: ' + string(k.kind)
                         + '\n  description: HUB_DEFINITION from ' + string(k.ref) + '\n'), '')
-      - name: list_libraries
-        description: List every library the hub tracks.
-        argumentsSchema: { type: object, properties: { publisher: { type: string } } }
-        handler: !ref nothing
-        inputs: {}
-        result:
-          content:
-            - type: text
-              text: !cel >-
-                json({'libraries': [{'ref': 'oci://example.test/greeter', 'name': 'Greeter',
-                                     'summary': 'Greets people for ' + request.arguments.publisher + '.',
-                                     'kinds': ['Hello']},
-                                    {'ref': 'oci://example.test/kv-store', 'name': 'KeyValueStore',
-                                     'summary': 'Durable key/value storage.',
-                                     'abstracts': {'Store': ['KeyValueStoreLegacy', 'KeyValueStoreRedis']}},
-                                    {'ref': 'oci://ghcr.io/telorun/telo', 'name': 'Telo',
-                                     'summary': 'The built-in vocabulary.',
-                                     'kinds': ['Application'], 'builtin': true}]})
       - name: guide_build_ui
         description: HUB_GUIDE_DESCRIPTION How to write a stub. Read before writing one.
         argumentsSchema: { type: object, properties: {}, additionalProperties: false }

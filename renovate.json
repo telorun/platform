@@ -5,11 +5,11 @@
   "cloneSubmodules": true,
   "osvVulnerabilityAlerts": true,
   "minimumReleaseAge": "3 days",
-  "timezone": "UTC",
-  "schedule": ["before 6am on monday"],
+  "prHourlyLimit": 0,
+  "vulnerabilityAlerts": { "groupName": "dependencies with known vulnerabilities", "groupSlug": "security" },
   "lockFileMaintenance": {
     "enabled": true,
-    "schedule": ["before 6am on monday"],
+    "schedule": ["at any time"],
     "postUpgradeTasks": {
       "commands": ["node scripts/renovate-release-fragments.mjs --kind Fixed --body 'Refreshed locked dependency versions within their ranges.'"],
       "fileFilters": [".changes/pending/*.yaml"],
@@ -17,9 +17,9 @@
     }
   },
   "postUpgradeTasks": {
-    "commands": ["node scripts/renovate-release-fragments.mjs --kind {{#if isVulnerabilityAlert}}Security{{else}}Fixed{{/if}} --body 'Updated {{{depName}}} to {{{newVersion}}}.'"],
+    "commands": ["node scripts/renovate-release-fragments.mjs --kind {{#if isVulnerabilityAlert}}Security{{else}}Fixed{{/if}} --body '{{#if groupName}}Updated {{{groupName}}} within their current major versions.{{else}}Updated {{{depName}}}{{#if newVersion}} to {{{newVersion}}}{{/if}}.{{/if}}'"],
     "fileFilters": [".changes/pending/*.yaml"],
-    "executionMode": "update"
+    "executionMode": "branch"
   },
   "customManagers": [
     {
@@ -33,6 +33,11 @@
     }
   ],
   "packageRules": [
+    { "description": "One pull request for each kind of dependency", "matchManagers": ["npm"], "groupName": "npm packages" },
+    { "description": "One pull request for each kind of dependency", "matchManagers": ["cargo"], "groupName": "Rust crates" },
+    { "description": "One pull request for each kind of dependency", "matchManagers": ["github-actions"], "groupName": "GitHub Actions" },
+    { "description": "One pull request for each kind of dependency", "matchManagers": ["dockerfile", "helm-values", "helmv3"], "groupName": "container images" },
+    { "description": "The lockfile refresh cannot share a pull request with updates", "matchUpdateTypes": ["lockFileMaintenance"], "groupName": null },
     { "description": "No major updates, for any manager", "matchUpdateTypes": ["major"], "enabled": false },
     {
       "description": "A 0.x minor is a semver-breaking release, so it is held like a major, for any manager",
@@ -52,15 +57,16 @@
     },
     { "description": "Pin action and base-image digests", "matchManagers": ["github-actions", "dockerfile", "helm-values", "helmv3"], "pinDigests": true },
     {
-      "description": "A stock image's update pins its platforms, then adds its fragment",
+      "description": "The stock images move together: the update pins their platforms, then adds its fragment",
       "matchFileNames": ["apps/agent/upstream-releases.json"],
+      "groupName": "the pinned Caddy and lego images",
       "postUpgradeTasks": {
         "commands": [
           "node apps/agent/scripts/pin-upstream-releases.mjs",
-          "node scripts/renovate-release-fragments.mjs --kind {{#if isVulnerabilityAlert}}Security{{else}}Fixed{{/if}} --body 'Updated {{{depName}}} to {{{newVersion}}}.'"
+          "node scripts/renovate-release-fragments.mjs --kind {{#if isVulnerabilityAlert}}Security{{else}}Fixed{{/if}} --body 'Updated the Caddy and lego images the agent runs.'"
         ],
         "fileFilters": [".changes/pending/*.yaml", "apps/agent/upstream-releases.json"],
-        "executionMode": "update"
+        "executionMode": "branch"
       }
     }
   ]

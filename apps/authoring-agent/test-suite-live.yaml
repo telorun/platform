@@ -1,0 +1,25 @@
+kind: Telo.Application
+metadata:
+  name: AuthoringAgentLiveSuite
+  version: 1.0.0
+  description: |
+    The authoring agent's live build cases: each asks a real model to build or
+    change an application and records whether the built suites pass, the turn's
+    tokens and its duration. Needs ANTHROPIC_API_KEY; the cases skip themselves
+    when it is unset.
+variables:
+  filter:
+    type: string
+    arg: { position: 0 }
+    description: Run only the cases whose path contains this text.
+    default: ""
+imports: { Test: oci://ghcr.io/telorun/test@0.17.3#sha256-G3l3f1-YagNXY6d_OIS1IG90peRi5xRiX6HCFxkx0bk }
+targets:
+  - !ref runAll
+---
+kind: Test.Suite
+metadata: { name: runAll }
+include: ["chat/live/*.yaml"]
+filter: !cel "variables.filter"
+# One at a time: cases sharing the model's rate limit would time one another.
+concurrency: 1

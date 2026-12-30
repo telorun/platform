@@ -1,3 +1,4 @@
 *
 !apps/authoring-agent/**/*.yaml
 !apps/authoring-agent/chat/*.md
+!apps/authoring-agent/chat/authoring-primer/*

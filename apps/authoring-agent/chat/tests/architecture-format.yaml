@@ -1,0 +1,134 @@
+kind: Telo.Application
+metadata:
+  name: ChatArchitectureFormat
+  version: 1.0.0
+  description: |
+    What a tool answers of an architecture file, offline against the provider stub,
+    over the example files Studio's tests draw too (`__fixtures__/architecture`).
+    Each valid one is clean, those with screens alone, with shapes alone and with
+    a rule without examples included, and so is the example in the architect's
+    prompt; a target ends with the line approving the
+    SHA-256 of its bytes. A target with members the format does not have and names
+    that lead nowhere is written all the same and names every problem at once, and
+    so do a check, an edit, a change set and a copy of it. YAML that does not
+    parse is a problem too, and the turn's summary has each file's check. Files written together are told apart, with one line
+    for all targets without a problem.
+imports:
+  Agent:
+    source: ./__fixtures__/scripted-agent
+    variables:
+      scratch: !cel "variables.scratch"
+      stubUrl: !interpolate "http://127.0.0.1:${{ ports.http }}"
+  App: oci://ghcr.io/telorun/app@0.12.1#sha256-wH6E93o9pdEsGmLb0x1S7uMdBUXr7GdtrqveTdKSAdE
+  Fs: oci://ghcr.io/telorun/fs@0.17.1#sha256-yTpLX4hliPcCTwkwKi3U_KakbMIsogUa_P33JiT13PM
+  Assert: oci://ghcr.io/telorun/assert@0.26.2#sha256-FTuCbnqsYdPSL8wys7tsoOPJ_ohQNQCx0OPA1LUct3g
+variables:
+  scratch:
+    env: CHAT_TEST_ARCHITECTURE_FORMAT_SCRATCH
+    type: string
+    x-telo-type: Telo.HostPath
+    default: apps/authoring-agent/chat/tests/.scratch/architecture-format
+  # The architect's prompt, which holds an example of the format.
+  architect:
+    env: CHAT_TEST_ARCHITECTURE_FORMAT_ARCHITECT
+    type: string
+    x-telo-type: Telo.HostPath
+    default: apps/authoring-agent/chat/architect.md
+ports: { http: { env: TELO_TEST_PORT, protocol: http, default: 0 } }
+targets: [ !ref Agent.start, !ref test ]
+---
+kind: Telo.Sequence
+metadata: { name: test }
+with:
+  - kind: App.Instance
+    metadata: { name: stub }
+    source: ./__fixtures__/provider-stub/telo.yaml
+    ports: { http: !cel "ports.http" }
+targets: [ !ref stub ]
+steps:
+  - name: examples
+    value:
+      desk: !include-text ./__fixtures__/architecture/workspace/apps/desk-booking/architecture.desired.yaml
+      room: !include-text ./__fixtures__/architecture/workspace/apps/room-booking/architecture.desired.yaml
+      screens: !include-text ./__fixtures__/architecture/workspace/apps/visitor-guide/architecture.desired.yaml
+      employees: !include-text ./__fixtures__/architecture/workspace/libs/employees/architecture.desired.yaml
+      kind: !include-text ./__fixtures__/architecture/workspace/libs/geo-distance/architecture.desired.yaml
+      shapes: !include-text ./__fixtures__/architecture/workspace/libs/money/architecture.desired.yaml
+      renamed: !include-text ./__fixtures__/architecture/workspace/libs/vat/architecture.desired.yaml
+      built: !include-text ./__fixtures__/architecture/workspace/libs/vat/architecture.yaml
+      invalid: !include-text ./__fixtures__/architecture/invalid/architecture.desired.yaml
+      problems: !include-text ./__fixtures__/architecture/invalid/problems.txt
+  - name: architect
+    invoke: { kind: Fs.File }
+    inputs: { path: !cel "string(variables.architect)" }
+  - name: prepare
+    invoke: !ref Agent.prepare
+    inputs: { files: [] }
+  - name: conversation
+    invoke: !ref Agent.conversation
+  - name: valid
+    invoke: !ref Agent.turn
+    inputs:
+      conversation: !cel "steps.conversation.result.id"
+      message: write the valid ones
+      calls: !cel >-
+        cel.bind(e, steps.examples.result, [
+          ['a/architecture.desired.yaml', e.room], ['b/architecture.desired.yaml', e.employees],
+          ['c/architecture.desired.yaml', e.desk], ['d/architecture.desired.yaml', e.kind],
+          ['e/architecture.desired.yaml', e.renamed], ['f/architecture.desired.yaml', e.screens],
+          ['g/architecture.desired.yaml', e.shapes], ['e/architecture.yaml', e.built],
+          ['l/architecture.yaml', regexGroups(steps.architect.result.content, '```yaml\\n(formatVersion.*?)```', 's')[0]]])
+          .map(f, {'name': 'write_file', 'arguments': {'path': f[0], 'content': f[1]}})
+  - name: invalid
+    invoke: !ref Agent.turn
+    inputs:
+      conversation: !cel "steps.conversation.result.id"
+      message: write an invalid one
+      calls:
+        - { name: write_file, arguments: { path: h/architecture.desired.yaml, content: !cel "steps.examples.result.invalid" } }
+        - { name: telo_check, arguments: { path: ./h//architecture.desired.yaml } }
+        - { name: copy_file, arguments: { path: h/architecture.desired.yaml, destination: i/architecture.desired.yaml } }
+        - { name: edit_file, arguments: { path: i/architecture.desired.yaml, oldString: "description: Decides who", newString: "description: Decides: who" } }
+        - name: apply_changes
+          arguments:
+            changes:
+              - { path: h/architecture.desired.yaml, content: !cel "steps.examples.result.invalid" }
+              - { path: j/architecture.desired.yaml, content: !cel "steps.examples.result.employees" }
+              - { path: k/architecture.desired.yaml, content: !cel "steps.examples.result.desk" }
+              - { path: notes.yaml, content: "a: 1\n" }
+  - name: disk
+    invoke: !ref Agent.files
+    inputs: { paths: [h/architecture.desired.yaml] }
+  - name: assert
+    invoke: { kind: Assert.Equals }
+    inputs:
+      actual:
+        valid: !cel "steps.valid.result.results"
+        invalid: !cel "steps.invalid.result.results"
+        checks: !cel "[steps.valid.result.check, steps.invalid.result.check]"
+        written: !cel "steps.disk.result.texts[0] == steps.examples.result.invalid"
+      expected:
+        valid:
+          - "wrote a/architecture.desired.yaml\narchitecture: clean\nApprove architecture eb85c7d25e9c"
+          - "wrote b/architecture.desired.yaml\narchitecture: clean\nApprove architecture 5daa74fc1333"
+          - "wrote c/architecture.desired.yaml\narchitecture: clean\nApprove architecture a72d916f8798"
+          - "wrote d/architecture.desired.yaml\narchitecture: clean\nApprove architecture 9405c17c385b"
+          - "wrote e/architecture.desired.yaml\narchitecture: clean\nApprove architecture 9252d71313d9"
+          - !cel "'wrote f/architecture.desired.yaml\\narchitecture: clean\\nApprove architecture ' + slice(sha256(steps.examples.result.screens), 0, 12)"
+          - !cel "'wrote g/architecture.desired.yaml\\narchitecture: clean\\nApprove architecture ' + slice(sha256(steps.examples.result.shapes), 0, 12)"
+          - "wrote e/architecture.yaml\narchitecture: clean"
+          - "wrote l/architecture.yaml\narchitecture: clean"
+        invalid:
+          - !cel "'wrote h/architecture.desired.yaml\\n' + steps.examples.result.problems"
+          - !cel "steps.examples.result.problems"
+          - !cel >-
+            'copied h/architecture.desired.yaml to i/architecture.desired.yaml (1 files); references in the copy were not updated\n'
+              + steps.examples.result.problems
+          - "wrote i/architecture.desired.yaml\narchitecture: 1 problem\nthe YAML does not parse: Nested mappings are not allowed in compact mappings at line 86, column 18"
+          - !cel >-
+            'wrote h/architecture.desired.yaml, j/architecture.desired.yaml, k/architecture.desired.yaml, notes.yaml\ncheck: clean\n'
+              + 'h/architecture.desired.yaml\n' + steps.examples.result.problems
+              + '\nj/architecture.desired.yaml\narchitecture: clean\nk/architecture.desired.yaml\narchitecture: clean'
+              + '\nApprove architecture 5daa74fc1333 a72d916f8798'
+        checks: [clean, failing]
+        written: true

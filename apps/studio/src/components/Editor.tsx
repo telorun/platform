@@ -5,7 +5,7 @@ import { concretePathToPointer, pointerToConcretePath } from "../lib/concrete-pa
 import { readPointer } from "../lib/json-pointer";
 import { parseRefValue } from "./resource-schema-form/ref-candidates";
 import { ReferencesBlockedDialog } from "./views/topology/ReferencesBlockedDialog";
-import { File as FileIcon, Lock } from "lucide-react";
+import { File as FileIcon, Lock, Map as MapIcon, Network } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast as notify } from "sonner";
 import { isModuleRootKind, moduleRootResource } from "../application-adapter";
@@ -54,7 +54,7 @@ import type {
   Workspace,
   WorkspaceAdapter,
 } from "../model";
-import { closeTab, findTab, neighborTab, upsertTab } from "../tabs";
+import { closeTab, findTab, neighborTab, upsertTab, WORKSPACE_MAP_TAB } from "../tabs";
 import { DEFAULT_SETTINGS } from "../model";
 import { envFileProblems, resolveApplicationEnv } from "../run/application-env";
 import { applicationInputsOf } from "./views/run/application-inputs";
@@ -134,6 +134,19 @@ import { ModuleWrites, resourceFieldsEdit } from "./module-writes";
 import { EditorTabs } from "./EditorTabs";
 import type { TabItem } from "./EditorTabs";
 import { FileEditor } from "./views/FileEditor";
+import { architectureFileRole } from "../architecture/architecture-files";
+import { ArchitectureSourceEditor } from "./architecture/ArchitectureSourceEditor";
+import {
+  ArchitectureTab,
+  INITIAL_ARCHITECTURE_TAB_STATE,
+  type ArchitectureTabState,
+} from "./architecture/ArchitectureTab";
+import { ArchitectureWorkspaceContext, relativeTo } from "./architecture/architecture-workspace-context";
+import { ConversationTargetHeader } from "./architecture/TargetHeader";
+import { useArchitectureAgent } from "./architecture/use-architecture-agent";
+import { useWorkspaceArchitecture } from "./architecture/use-workspace-architecture";
+import { WorkspaceMap } from "./architecture/WorkspaceMap";
+import { ArchitectureSection } from "./sidebar/ArchitectureSection";
 import { DiagnosticsProvider } from "./diagnostics/DiagnosticsContext";
 import { RegionErrorBoundary } from "./RegionErrorBoundary";
 import { useLanguageSession } from "../hooks/useLanguageSession";
@@ -1206,12 +1219,13 @@ export function Editor() {
     if (!workspace) return;
     const key = normalizePath(filePath);
 
-    if (workspace.modules.has(key)) {
+    // An architecture file is no manifest, even where a module's `include:` names it.
+    if (!architectureFileRole(key) && workspace.modules.has(key)) {
       handleOpenModule(key);
       return;
     }
 
-    for (const [modulePath, manifest] of workspace.modules) {
+    for (const [modulePath, manifest] of architectureFileRole(key) ? [] : workspace.modules) {
       if (getModuleFiles(manifest).includes(key)) {
         setSelection(null);
         revealNonceRef.current += 1;
@@ -1228,6 +1242,14 @@ export function Editor() {
       ...s,
       openTabs: upsertTab(s.openTabs, { type: "file", path: key }),
       activeTabId: key,
+    }));
+  }
+
+  function handleOpenMap() {
+    setState((s) => ({
+      ...s,
+      openTabs: upsertTab(s.openTabs, { type: "map", path: WORKSPACE_MAP_TAB }),
+      activeTabId: WORKSPACE_MAP_TAB,
     }));
   }
 
@@ -1270,6 +1292,30 @@ export function Editor() {
     (p: string) => workspaceAdapterRef.current!.readFile(p),
     [],
   );
+  const listDirCb = useCallback(
+    (p: string) => workspaceAdapterRef.current!.listDir(p),
+    [],
+  );
+  const [architectureTabs, setArchitectureTabs] = useState<Record<string, ArchitectureTabState>>({});
+  const readBytesCb = useCallback(
+    (p: string) => workspaceAdapterRef.current!.readBytes(p),
+    [],
+  );
+  // The open architecture tab's write of what its autosave still holds.
+  const pendingArchitectureRef = useRef<(() => Promise<void>) | null>(null);
+  const registerFlush = useCallback((flush: () => Promise<void>) => {
+    pendingArchitectureRef.current = flush;
+    return () => {
+      if (pendingArchitectureRef.current === flush) pendingArchitectureRef.current = null;
+    };
+  }, []);
+  const flushPendingCb = useCallback(() => pendingArchitectureRef.current?.() ?? Promise.resolve(), []);
+  const architectureModules = useWorkspaceArchitecture(state.workspace, fileTree, {
+    readFile: readFileCb,
+    listDir: listDirCb,
+    changes: workspaceChanges,
+  });
+  const architectureAgent = useArchitectureAgent();
   const saveFileCb = useCallback((p: string, text: string) => {
     if (editingPausedRef.current) {
       return Promise.reject(new Error(editingPausedRef.current));
@@ -1351,7 +1397,14 @@ export function Editor() {
     });
   }
 
-  async function handleDeletePath(path: string) {
+  /** A module's target is discarded as any file is deleted. */
+  async function handleDiscardTarget(path: string) {
+    const rootDir = state.workspace?.rootDir;
+    if (!rootDir) return;
+    await handleDeletePath(path, `Discard ${relativeTo(rootDir, path)}? This cannot be undone.`);
+  }
+
+  async function handleDeletePath(path: string, question?: string) {
     if (editingPaused) return;
     const adapter = workspaceAdapterRef.current;
     if (!adapter) return;
@@ -1366,7 +1419,7 @@ export function Editor() {
       await handleDeleteModule(manifest.filePath);
       return;
     }
-    if (!window.confirm(`Delete ${pathBasename(path)}? This cannot be undone.`)) return;
+    if (!window.confirm(question ?? `Delete ${pathBasename(path)}? This cannot be undone.`)) return;
     await runFileOperation(async () => {
       await adapter.delete(path);
       closePathsUnder(path);
@@ -2272,10 +2325,13 @@ export function Editor() {
         active,
       };
     }
+    if (t.type === "map") {
+      return { path: t.path, label: "Workspace map", icon: <MapIcon className="size-3.5" />, active };
+    }
     return {
       path: t.path,
       label: pathBasename(t.path),
-      icon: <FileIcon className="size-3.5" />,
+      icon: architectureFileRole(t.path) ? <Network className="size-3.5" /> : <FileIcon className="size-3.5" />,
       active,
     };
   });
@@ -2381,6 +2437,21 @@ export function Editor() {
         </div>
       )}
 
+      <ArchitectureWorkspaceContext.Provider
+        value={
+          state.workspace && {
+            rootDir: state.workspace.rootDir,
+            readFile: readFileCb,
+            readBytes: readBytesCb,
+            listDir: listDirCb,
+            changes: workspaceChanges,
+            openFile: handleOpenFile,
+            flushPending: flushPendingCb,
+            discard: handleDiscardTarget,
+            discardBlocked: editingPaused,
+          }
+        }
+      >
       <div className="flex flex-1 overflow-hidden">
         <RegionErrorBoundary
           region="sidebar"
@@ -2400,7 +2471,7 @@ export function Editor() {
           onCreateFile={handleCreateFile}
           onCreateFolder={handleCreateFolder}
           onRenamePath={handleRenamePath}
-          onDeletePath={handleDeletePath}
+          onDeletePath={(path) => handleDeletePath(path)}
           onMovePath={handleMovePath}
           onOpenModule={(filePath) => {
             handleOpenModule(filePath);
@@ -2417,6 +2488,27 @@ export function Editor() {
                   onUpgrade: (filePaths) => void handleUpgradeWorkspaceImports(filePaths),
                 }
               : undefined
+          }
+          architectureSection={
+            state.workspace && (
+              <ArchitectureSection
+                rootDir={state.workspace.rootDir}
+                modules={architectureModules.modules}
+                graph={architectureModules.graph}
+                error={architectureModules.error}
+                activeTabId={state.activeTabId}
+                mapActive={state.activeTabId === WORKSPACE_MAP_TAB}
+                agent={architectureAgent}
+                onOpenFile={(path) => {
+                  handleOpenFile(path);
+                  setNavDrawerOpen(false);
+                }}
+                onOpenMap={() => {
+                  handleOpenMap();
+                  setNavDrawerOpen(false);
+                }}
+              />
+            )
           }
           drawerOpen={navDrawerOpen}
           onDrawerOpenChange={setNavDrawerOpen}
@@ -2472,7 +2564,29 @@ export function Editor() {
             )}
             <div className="flex min-h-0 flex-1 overflow-hidden">
               <RegionErrorBoundary region="open tab" resetKey={state.activeTabId}>
-              {activeTab?.type === "file" ? (
+              {activeTab?.type === "map" ? (
+                <WorkspaceMap
+                  graph={architectureModules.graph}
+                  onOpen={(path) => handleOpenFile(pathJoin(state.workspace!.rootDir, path))}
+                />
+              ) : activeTab?.type === "file" && architectureFileRole(activeTab.path) ? (
+                <ArchitectureTab
+                  key={`${activeTab.path}#${cloud.filesEpoch}`}
+                  filePath={activeTab.path}
+                  readFile={readFileCb}
+                  saveFile={saveFileCb}
+                  listDir={listDirCb}
+                  changes={workspaceChanges}
+                  readOnly={editingPaused !== null}
+                  state={architectureTabs[activeTab.path] ?? INITIAL_ARCHITECTURE_TAB_STATE}
+                  onStateChange={(next) => setArchitectureTabs((held) => ({ ...held, [activeTab.path]: next }))}
+                  onOpenFile={handleOpenFile}
+                  sourceEditor={ArchitectureSourceEditor}
+                  renderTargetHeader={(target) => <ConversationTargetHeader target={target} />}
+                  registerFlush={registerFlush}
+                  onRequestChange={architectureAgent?.ask}
+                />
+              ) : activeTab?.type === "file" ? (
                 <FileEditor
                   // The epoch re-reads the file after a Cloud update rewrote it.
                   key={`${activeTab.path}#${cloud.filesEpoch}`}
@@ -2630,6 +2744,7 @@ export function Editor() {
           </RegionErrorBoundary>
         )}
       </div>
+      </ArchitectureWorkspaceContext.Provider>
       <SettingsModal
         open={settingsOpen}
         onOpenChange={setSettingsOpen}

@@ -4,6 +4,7 @@ import { CircleAlert, CircleHelp, CircleStop, FileText, MessageSquare, RotateCcw
 import type { BuildOutcome, BuildPhase, BuildProgress } from "@/agent";
 import { Loader } from "@/components/ai-elements/loader";
 import { Button } from "@/components/ui/button";
+import { SPECIALIST_TOOL, specialistCall } from "./SpecialistCard";
 import { toolHeadline } from "./ToolCard";
 import { EditorFileContext, WorkspaceFileLink } from "./WorkspaceFileLink";
 
@@ -108,13 +109,16 @@ function RunningLine({ phase }: { phase: BuildPhase }) {
       if (step === null) return "Working…";
       if (step.kind === "thinking") return "Thinking…";
       if (step.kind === "replying") return "Writing a reply…";
-      const args = toolHeadline(step.tool.args);
+      const specialist = step.tool.name === SPECIALIST_TOOL ? specialistCall(step.tool.args) : null;
+      const detail = specialist ? specialist.task : toolHeadline(step.tool.args);
       return (
         <span className="flex min-w-0 items-center gap-1.5">
-          <span className="shrink-0 font-medium text-zinc-700 dark:text-zinc-300">{step.tool.name}</span>
-          {args && (
-            <span className="min-w-0 truncate font-mono text-xs" data-tooltip={args}>
-              {args}
+          <span className="shrink-0 font-medium text-zinc-700 dark:text-zinc-300">
+            {specialist ? specialist.name : step.tool.name}
+          </span>
+          {detail && (
+            <span className={specialist ? "min-w-0 truncate" : "min-w-0 truncate font-mono text-xs"} data-tooltip={detail}>
+              {detail}
             </span>
           )}
         </span>

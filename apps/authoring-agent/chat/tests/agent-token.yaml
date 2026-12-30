@@ -1,0 +1,44 @@
+kind: Telo.Application
+metadata:
+  name: ChatAgentToken
+  version: 1.0.0
+  description: |
+    A command the agent starts does not see AGENT_TOKEN, although the agent's own
+    process holds it: a manifest run under ALLOW_MANIFEST_RUNS could otherwise
+    call the agent's guarded routes. No model and no API key. The environment of a
+    running kernel cannot be set from inside it, so the case starts another one
+    with the variable set and lets that one assert both halves.
+imports:
+  Shell: oci://ghcr.io/telorun/shell@0.15.1#sha256-iZjlW7ejg9vnwFd8SFzdtJcSFhLcX8XLyVHlUeYoWWg
+  Assert: oci://ghcr.io/telorun/assert@0.26.2#sha256-FTuCbnqsYdPSL8wys7tsoOPJ_ohQNQCx0OPA1LUct3g
+variables:
+  teloCli:
+    env: CHAT_TEST_AGENT_TOKEN_TELO_CLI
+    type: string
+    x-telo-type: Telo.HostPath
+    default: telo/cli/nodejs/bin/telo.mjs
+  probe:
+    env: CHAT_TEST_AGENT_TOKEN_PROBE
+    type: string
+    x-telo-type: Telo.HostPath
+    default: apps/authoring-agent/chat/tests/__fixtures__/agent-token/telo.yaml
+targets:
+  - !ref test
+---
+kind: Telo.Sequence
+metadata: { name: test }
+steps:
+  - name: run
+    invoke:
+      kind: Shell.Command
+      host: { kind: Shell.LocalHost, env: { AGENT_TOKEN: probe-token-91c4 } }
+    inputs:
+      args: !cel "['node', string(variables.teloCli), 'run', string(variables.probe)]"
+  - name: assert
+    invoke: { kind: Assert.Equals }
+    inputs:
+      actual:
+        exitCode: !cel "steps.run.result.exitCode"
+        # Rides along so a failure shows the probe's own diagnostic.
+        messages: !cel "steps.run.result.exitCode == 0 ? '' : steps.run.result.stderr"
+      expected: { exitCode: 0, messages: "" }

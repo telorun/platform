@@ -1,0 +1,60 @@
+formatVersion: 1
+type: application
+name: DeskBooking
+description: Lets employees take a desk for a day.
+actors:
+  employee: Anyone who works at the company and is signed in.
+applications:
+  RoomBooking: ../room-booking
+contexts:
+  Desks:
+    description: Decides who sits where on which day.
+    manifest: desks.yaml
+    imports:
+      Employees: ../../libs/employees
+      HttpClient: oci://ghcr.io/telorun/http-client
+      SQLite: oci://ghcr.io/telorun/sqlite
+      Ui: oci://ghcr.io/telorun/ui
+    entities:
+      Desk:
+        description: A desk anyone may take.
+        fields:
+          place: The floor and the number on the desk.
+    aggregates:
+      DeskDay:
+        description: One desk on one day, taken by at most one person.
+        fields:
+          desk: Desk
+          day: The calendar day at the office.
+          takenBy: Employees.Employee
+    commands:
+      takeDesk:
+        description: Takes a free desk for a day.
+        actors: [employee]
+        uses: [Employees.findEmployee]
+        changes: { DeskDay: {} }
+    queries:
+      listDesks:
+        description: Every desk on one day, who has it, and the rooms the person asking has booked then.
+        actors: [employee]
+        uses: [RoomBooking.Bookings.listOwnBookings]
+    stores:
+      desks:
+        kind: SQLite.Table
+        keeps: [Desk]
+      deskDays:
+        kind: SQLite.Table
+        keeps: [DeskDay]
+    screens:
+      desksPage:
+        description: The desks of a day, to take a free one.
+        actors: [employee]
+        uses: [listDesks, takeDesk]
+    rules:
+      oneDeskOnePerson:
+        statement: A desk has at most one person on a day.
+        appliesTo: [takeDesk]
+        otherwise: Nothing is taken, and the page shows who has the desk.
+        examples:
+          sameMoment: Two people take the same desk at once, and exactly one gets it.
+          nextDay: A desk taken on Monday is free on Tuesday.

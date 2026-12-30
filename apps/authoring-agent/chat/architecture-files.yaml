@@ -1,0 +1,1154 @@
+# The architecture files of a workspace: their format and what is wrong with one,
+# the module a path belongs to, what a user approved, and the two rules the file
+# tools hold a change to. Included by `telo.yaml`, whose resources it uses.
+#
+# The format of `architecture.yaml` and `architecture.desired.yaml`, as the README
+# specifies it. A name map is spelled with `patternProperties`, so that a member
+# of the wrong case is refused by its name. What a schema cannot say — a name
+# that leads nowhere — is `architectureNameProblems`.
+kind: Telo.JsonSchema
+metadata: { name: ArchitectureFile }
+schema:
+  type: object
+  additionalProperties: false
+  required: [formatVersion, type, name, description, contexts]
+  properties:
+    formatVersion: { const: 1 }
+    type: { type: string, enum: [application, library] }
+    name: { $ref: "#/$defs/pascalName" }
+    description: { $ref: "#/$defs/sentence" }
+    actors: { $ref: "#/$defs/sentences" }
+    externalSystems: { $ref: "#/$defs/sentences" }
+    applications:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      patternProperties: { "^[A-Z][A-Za-z0-9_]*$": { $ref: "#/$defs/directory" } }
+    contexts:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      patternProperties: { "^[A-Z][A-Za-z0-9_]*$": { $ref: "#/$defs/context" } }
+  $defs:
+    sentence: { type: string, pattern: '\S' }
+    pascalName: { type: string, pattern: "^[A-Z][A-Za-z0-9_]*$" }
+    camelName: { type: string, pattern: "^[a-z_][A-Za-z0-9_]*$" }
+    # `getRoom`, `Rooms.getRoom`, `RoomBooking.Bookings.listOwnBookings`.
+    references:
+      type: array
+      minItems: 1
+      items: { type: string, pattern: '^([A-Z][A-Za-z0-9_]*\.){0,2}[A-Za-z_][A-Za-z0-9_]*$' }
+    itemName: { type: string, pattern: '^([A-Z][A-Za-z0-9_]*\.){0,2}[A-Z][A-Za-z0-9_]*$' }
+    directory: { type: string, pattern: '^\.\.?(/[A-Za-z0-9._-]+)*$' }
+    manifestPath: { type: string, pattern: '^([A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.ya?ml$' }
+    sentences:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      patternProperties: { "^[a-z_][A-Za-z0-9_]*$": { $ref: "#/$defs/sentence" } }
+    # A sentence, one item's name or several.
+    fields:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      patternProperties:
+        "^[a-z_][A-Za-z0-9_]*$":
+          anyOf:
+            - { $ref: "#/$defs/sentence" }
+            - { type: array, minItems: 1, items: { $ref: "#/$defs/itemName" } }
+    avoid: { type: array, minItems: 1, items: { $ref: "#/$defs/sentence" } }
+    states: { type: array, minItems: 1, items: { $ref: "#/$defs/camelName" } }
+    actorNames: { type: array, minItems: 1, items: { $ref: "#/$defs/camelName" } }
+    context:
+      type: object
+      additionalProperties: false
+      required: [description, manifest, rules]
+      properties:
+        description: { $ref: "#/$defs/sentence" }
+        manifest: { $ref: "#/$defs/manifestPath" }
+        imports:
+          type: object
+          minProperties: 1
+          additionalProperties: false
+          patternProperties:
+            "^[A-Z][A-Za-z0-9_]*$": { type: string, pattern: '^(oci://[^@#\s]+|\.\.?(/[A-Za-z0-9._-]+)*)$' }
+        aggregates:
+          type: object
+          minProperties: 1
+          additionalProperties: false
+          patternProperties: { "^[A-Z][A-Za-z0-9_]*$": { $ref: "#/$defs/aggregate" } }
+        entities: { $ref: "#/$defs/entities" }
+        valueObjects:
+          type: object
+          minProperties: 1
+          additionalProperties: false
+          patternProperties: { "^[A-Z][A-Za-z0-9_]*$": { $ref: "#/$defs/valueObject" } }
+        commands:
+          type: object
+          minProperties: 1
+          additionalProperties: false
+          patternProperties: { "^[a-z_][A-Za-z0-9_]*$": { $ref: "#/$defs/command" } }
+        queries:
+          type: object
+          minProperties: 1
+          additionalProperties: false
+          patternProperties: { "^[a-z_][A-Za-z0-9_]*$": { $ref: "#/$defs/query" } }
+        events:
+          type: object
+          minProperties: 1
+          additionalProperties: false
+          patternProperties: { "^[A-Z][A-Za-z0-9_]*$": { $ref: "#/$defs/event" } }
+        stores:
+          type: object
+          minProperties: 1
+          additionalProperties: false
+          patternProperties: { "^[a-z_][A-Za-z0-9_]*$": { $ref: "#/$defs/store" } }
+        screens:
+          type: object
+          minProperties: 1
+          additionalProperties: false
+          patternProperties: { "^[a-z_][A-Za-z0-9_]*$": { $ref: "#/$defs/screen" } }
+        kinds:
+          type: object
+          minProperties: 1
+          additionalProperties: false
+          patternProperties: { "^[A-Z][A-Za-z0-9_]*$": { $ref: "#/$defs/kind" } }
+        # The one list that may be empty: it states that nothing must hold.
+        rules:
+          type: object
+          additionalProperties: false
+          patternProperties: { "^[a-z_][A-Za-z0-9_]*$": { $ref: "#/$defs/rule" } }
+    aggregate:
+      type: object
+      additionalProperties: false
+      required: [description, fields]
+      properties:
+        description: { $ref: "#/$defs/sentence" }
+        fields: { $ref: "#/$defs/fields" }
+        avoid: { $ref: "#/$defs/avoid" }
+        states: { $ref: "#/$defs/states" }
+        entities: { $ref: "#/$defs/entities" }
+        renamedFrom: { $ref: "#/$defs/pascalName" }
+    entities:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      patternProperties: { "^[A-Z][A-Za-z0-9_]*$": { $ref: "#/$defs/entity" } }
+    entity:
+      type: object
+      additionalProperties: false
+      required: [description, fields]
+      properties:
+        description: { $ref: "#/$defs/sentence" }
+        fields: { $ref: "#/$defs/fields" }
+        avoid: { $ref: "#/$defs/avoid" }
+        states: { $ref: "#/$defs/states" }
+        renamedFrom: { $ref: "#/$defs/pascalName" }
+    valueObject:
+      type: object
+      additionalProperties: false
+      required: [description, fields]
+      properties:
+        description: { $ref: "#/$defs/sentence" }
+        fields: { $ref: "#/$defs/fields" }
+        avoid: { $ref: "#/$defs/avoid" }
+        renamedFrom: { $ref: "#/$defs/pascalName" }
+    command:
+      type: object
+      additionalProperties: false
+      required: [description]
+      properties:
+        description: { $ref: "#/$defs/sentence" }
+        actors: { $ref: "#/$defs/actorNames" }
+        reactsTo: { $ref: "#/$defs/references" }
+        schedule: { $ref: "#/$defs/sentence" }
+        changes:
+          type: object
+          minProperties: 1
+          additionalProperties: false
+          patternProperties:
+            '^([A-Z][A-Za-z0-9_]*\.){0,2}[A-Z][A-Za-z0-9_]*$':
+              type: object
+              additionalProperties: false
+              properties: { from: { $ref: "#/$defs/states" }, to: { $ref: "#/$defs/states" } }
+        publishes: { $ref: "#/$defs/references" }
+        uses: { $ref: "#/$defs/references" }
+        renamedFrom: { $ref: "#/$defs/camelName" }
+    query:
+      type: object
+      additionalProperties: false
+      required: [description]
+      properties:
+        description: { $ref: "#/$defs/sentence" }
+        actors: { $ref: "#/$defs/actorNames" }
+        uses: { $ref: "#/$defs/references" }
+        renamedFrom: { $ref: "#/$defs/camelName" }
+    event:
+      type: object
+      additionalProperties: false
+      required: [description, fields]
+      properties:
+        description: { $ref: "#/$defs/sentence" }
+        fields: { $ref: "#/$defs/fields" }
+        renamedFrom: { $ref: "#/$defs/pascalName" }
+    store:
+      type: object
+      additionalProperties: false
+      required: [kind, keeps]
+      properties:
+        kind: { type: string, pattern: '^[A-Z][A-Za-z0-9_]*\.[A-Z][A-Za-z0-9_]*$' }
+        keeps: { type: array, minItems: 1, items: { $ref: "#/$defs/itemName" } }
+        description: { $ref: "#/$defs/sentence" }
+        renamedFrom: { $ref: "#/$defs/camelName" }
+    screen:
+      type: object
+      additionalProperties: false
+      required: [description, actors]
+      properties:
+        description: { $ref: "#/$defs/sentence" }
+        actors: { $ref: "#/$defs/actorNames" }
+        uses: { $ref: "#/$defs/references" }
+        renamedFrom: { $ref: "#/$defs/camelName" }
+    kind:
+      type: object
+      additionalProperties: false
+      required: [description, extends]
+      properties:
+        description: { $ref: "#/$defs/sentence" }
+        extends: { type: string, pattern: '^([A-Z][A-Za-z0-9_]*\.)?[A-Z][A-Za-z0-9_]*$' }
+        fields: { $ref: "#/$defs/fields" }
+        codeReason: { $ref: "#/$defs/sentence" }
+        renamedFrom: { $ref: "#/$defs/pascalName" }
+    rule:
+      type: object
+      additionalProperties: false
+      required: [statement, appliesTo, otherwise]
+      properties:
+        statement: { $ref: "#/$defs/sentence" }
+        appliesTo: { $ref: "#/$defs/references" }
+        otherwise: { $ref: "#/$defs/sentence" }
+        examples: { $ref: "#/$defs/sentences" }
+        tests: { type: array, minItems: 1, items: { $ref: "#/$defs/manifestPath" } }
+        notMet: { $ref: "#/$defs/sentence" }
+        renamedFrom: { $ref: "#/$defs/camelName" }
+---
+# Refuses a document that does not have the format. A contract reports the first
+# failure alone, except a union's, whose branch it reports whole: so the format
+# stands inside the one branch of a union, and every problem is named at once. The
+# union is the input's and not the document's, since a branch refused at the
+# union's own place, as by a member it does not have, is not reported whole.
+kind: Telo.Value
+metadata: { name: architectureShape }
+inputType:
+  kind: Telo.JsonSchema
+  schema:
+    anyOf:
+      - type: object
+        additionalProperties: false
+        required: [document]
+        properties: { document: { $ref: "telo://Self/ArchitectureFile" } }
+value: true
+---
+# What the place at a path of the file is called in a problem.
+kind: Telo.Function
+metadata:
+  name: architecturePlace
+  description: What a part of an architecture file is, by the members leading to it, or an empty text for a map of names.
+params:
+  - { name: path, schema: { type: array, items: { type: string } } }
+returns: { schema: { type: string } }
+body: !cel >-
+  cel.bind(items, {'aggregates': 'an aggregate', 'entities': 'an entity', 'valueObjects': 'a value object',
+      'commands': 'a command', 'queries': 'a query', 'events': 'an event', 'stores': 'a store', 'screens': 'a screen',
+      'kinds': 'a kind', 'rules': 'a rule', 'changes': 'a change', 'contexts': 'a context'},
+    size(path) == 0 ? 'an architecture file'
+      : size(path) in [2, 4, 6] && path[size(path) - 2] in items ? items[path[size(path) - 2]] : '')
+---
+# A refusal's sentences, each `<pointer> <what is wrong>`, as problems of the file.
+# Their wording is telo's, the same in every runtime.
+kind: Telo.Function
+metadata:
+  name: architectureShapeProblems
+  description: The problems a refused architecture file's error message lists, each led by its path in the file.
+params:
+  - { name: message, schema: { type: string } }
+returns: { schema: { type: array, items: { type: string } } }
+body: !cel >-
+  cel.bind(told, message.split('. Error: '),
+    told[size(told) - 1].split('; /document').map(sentence,
+      cel.bind(pointer, regexExtract(trimPrefix(sentence, '/document'), '^[^ ]*'),
+        cel.bind(path, pointer.split('/').filter(s, s != '').map(s, replace(replace(s, '~1', '/'), '~0', '~')),
+          cel.bind(wrong, trimPrefix(sentence, '/document').substring(size(pointer)).trim(),
+            cel.bind(extra, regexGroups(wrong, '^must NOT have additional properties \\(\'(.*)\' is not allowed\\)$', 's'),
+              (size(path) == 0 ? '' : join(path, '.') + ': ')
+                + (size(extra) == 0 ? wrong
+                  : '"' + extra[0] + '" is ' + (Self.architecturePlace(path) == ''
+                    ? 'not a name in ' + (path[size(path) - 1] in ['applications', 'contexts', 'imports',
+                          'aggregates', 'entities', 'valueObjects', 'events', 'kinds', 'changes'] ? 'PascalCase' : 'camelCase')
+                    : 'not a member of ' + Self.architecturePlace(path)))))))))
+---
+kind: Telo.Function
+metadata:
+  name: membersOf
+  description: The map at a member of a value, empty where the value or the member is no map.
+params:
+  - { name: value, schema: {} }
+  - { name: member, schema: { type: string } }
+returns: { schema: { type: object } }
+body: !cel >-
+  type(value) == type({}) && member in value && type(value[member]) == type({}) ? value[member] : {}
+---
+kind: Telo.Function
+metadata:
+  name: textsOf
+  description: The texts of the list at a member of a value, empty where the value is no map or the member no list.
+params:
+  - { name: value, schema: {} }
+  - { name: member, schema: { type: string } }
+returns: { schema: { type: array, items: { type: string } } }
+body: !cel >-
+  type(value) == type({}) && member in value && type(value[member]) == type([])
+    ? value[member].filter(v, type(v) == string) : []
+---
+# The model items of a context, those inside its aggregates included, each with
+# its place, its states and whether a command can change it.
+kind: Telo.Function
+metadata:
+  name: architectureModel
+  description: Every model item of a context of an architecture file, with its place in the context, its states and whether a command changes it.
+params:
+  - { name: context, schema: { type: object } }
+returns: { schema: { type: array, items: { type: object } } }
+body: !cel >-
+  cel.bind(aggregates, Self.membersOf(context, 'aggregates'),
+    aggregates.map(a, {'name': a, 'at': 'aggregates.' + a, 'item': aggregates[a], 'changed': true})
+    + flatten(aggregates.map(a, Self.membersOf(aggregates[a], 'entities')
+        .map(e, {'name': e, 'at': 'aggregates.' + a + '.entities.' + e, 'item': aggregates[a].entities[e], 'changed': true})))
+    + Self.membersOf(context, 'entities').map(e, {'name': e, 'at': 'entities.' + e, 'item': context.entities[e], 'changed': true})
+    + Self.membersOf(context, 'valueObjects')
+        .map(v, {'name': v, 'at': 'valueObjects.' + v, 'item': context.valueObjects[v], 'changed': false}))
+---
+# What a name of the file may lead to, by context.
+kind: Telo.Function
+metadata:
+  name: architectureIndex
+  description: The names each context of an architecture file offers to a reference, by what they are.
+params:
+  - { name: document, schema: { type: object } }
+returns: { schema: { type: array, items: { type: object } } }
+body: !cel >-
+  cel.bind(contexts, Self.membersOf(document, 'contexts'),
+    contexts.map(c, {
+      'name': c,
+      'operations': keys(Self.membersOf(contexts[c], 'commands')) + keys(Self.membersOf(contexts[c], 'queries')),
+      'events': keys(Self.membersOf(contexts[c], 'events')),
+      'kinds': keys(Self.membersOf(contexts[c], 'kinds')),
+      'models': Self.architectureModel(contexts[c]).map(m, m.name),
+      'changed': Self.architectureModel(contexts[c]).filter(m, m.changed).map(m, m.name),
+      'imports': keys(Self.membersOf(contexts[c], 'imports'))
+    }))
+---
+# What is wrong with one reference, or an empty text. A name in an imported
+# library or another application is not in this file, so only its prefix is judged.
+kind: Telo.Function
+metadata:
+  name: architectureReferenceProblem
+  description: Says what a reference in an architecture file does not lead to, or nothing where it leads somewhere or out of the file.
+params:
+  - { name: reference, schema: { type: string } }
+  # `operations`, `used` (operations and external systems), `events`, `kinds`, `models`, `changed`.
+  - { name: wanted, schema: { type: string } }
+  - { name: own, schema: { type: object } }
+  - { name: index, schema: { type: array } }
+  - { name: externalSystems, schema: { type: array } }
+  - { name: applications, schema: { type: array } }
+returns: { schema: { type: string } }
+body: !cel >-
+  cel.bind(nouns, {'operations': 'command or query', 'used': 'command, query or external system', 'events': 'event',
+      'kinds': 'kind', 'models': 'aggregate, entity or value object', 'changed': 'aggregate or entity'},
+    cel.bind(parts, reference.split('.'),
+      cel.bind(offered, wanted == 'used' ? 'operations' : wanted,
+        cel.bind(there, index.filter(c, c.name == parts[0]),
+          size(parts) == 1
+            ? (reference in own[offered] || wanted == 'used' && reference in externalSystems ? ''
+              : 'no ' + nouns[wanted] + ' "' + reference + '" in ' + string(own.name))
+            : size(parts) == 3
+              ? (!(parts[0] in applications) ? 'no application "' + parts[0] + '" in the file'
+                : offered in ['operations', 'models'] ? ''
+                : '"' + reference + '" is of another application, which can only be used')
+              : wanted == 'kinds' && parts[0] == 'Telo' ? ''
+              : wanted == 'kinds' && parts[0] == 'Self'
+                ? (parts[1] in own.kinds ? '' : 'no kind "' + parts[1] + '" in ' + string(own.name))
+              : size(there) > 0
+                ? (parts[1] in there[0][offered] ? '' : 'no ' + nouns[offered] + ' "' + parts[1] + '" in ' + parts[0])
+              : parts[0] in own.imports ? '' : 'no context or import "' + parts[0] + '"'))))
+---
+# Every reference a context writes: where, the name, and what it has to lead to.
+kind: Telo.Function
+metadata:
+  name: architectureReferences
+  description: Every reference one context of an architecture file writes, with its place and what it names.
+params:
+  - { name: context, schema: { type: object } }
+returns: { schema: { type: array, items: { type: object } } }
+body: !cel >-
+  cel.bind(operations, ['commands', 'queries', 'screens'],
+    cel.bind(shaped, Self.architectureModel(context).map(m, {'at': m.at, 'item': m.item})
+        + flatten(['events', 'kinds'].map(l, Self.membersOf(context, l).map(n, {'at': l + '.' + n, 'item': context[l][n]}))),
+      flatten(operations.map(l, flatten(Self.membersOf(context, l).map(n,
+          Self.textsOf(context[l][n], 'uses')
+              .map(r, {'at': l + '.' + n + '.uses', 'name': r, 'wanted': l == 'screens' ? 'operations' : 'used'})
+            + flatten(['reactsTo', 'publishes'].filter(m, l == 'commands').map(m, Self.textsOf(context[l][n], m)
+                .map(r, {'at': l + '.' + n + '.' + m, 'name': r, 'wanted': 'events'})))
+            + (l != 'commands' ? [] : keys(Self.membersOf(context[l][n], 'changes'))
+                .map(r, {'at': l + '.' + n + '.changes', 'name': r, 'wanted': 'changed'}))))))
+      + flatten(shaped.map(s, flatten(Self.membersOf(s.item, 'fields').map(f,
+          type(s.item.fields[f]) == type([])
+            ? Self.textsOf(s.item.fields, f).map(r, {'at': s.at + '.fields.' + f, 'name': r, 'wanted': 'models'})
+            : type(s.item.fields[f]) == string && s.item.fields[f].matches('^([A-Z][A-Za-z0-9_]*\\.){0,2}[A-Z][A-Za-z0-9_]*$')
+              ? [{'at': s.at + '.fields.' + f, 'name': string(s.item.fields[f]), 'wanted': 'models'}] : []))))
+      + flatten(Self.membersOf(context, 'stores').map(s,
+          Self.textsOf(context.stores[s], 'keeps').map(r, {'at': 'stores.' + s + '.keeps', 'name': r, 'wanted': 'models'})))
+      + flatten([['stores', 'kind'], ['kinds', 'extends']].map(p, Self.membersOf(context, p[0])
+          .filter(n, type(context[p[0]][n]) == type({}) && p[1] in context[p[0]][n] && type(context[p[0]][n][p[1]]) == string)
+          .map(n, {'at': p[0] + '.' + n + '.' + p[1], 'name': string(context[p[0]][n][p[1]]), 'wanted': 'kinds'})))))
+---
+# The states a command names that the item it changes does not have. An item that
+# is not in this file, or that did not resolve, says nothing about its states.
+kind: Telo.Function
+metadata:
+  name: architectureStateProblems
+  description: The states a command of an architecture file moves an item from or to that the item does not have.
+params:
+  - { name: contextName, schema: { type: string } }
+  - { name: context, schema: { type: object } }
+  - { name: contexts, schema: { type: object } }
+returns: { schema: { type: array, items: { type: string } } }
+body: !cel >-
+  flatten(Self.membersOf(context, 'commands').map(n,
+    flatten(keys(Self.membersOf(context.commands[n], 'changes')).map(r,
+      cel.bind(parts, string(r).split('.'),
+        cel.bind(changed, (size(parts) > 2 ? [] : Self.architectureModel(size(parts) == 1 ? context : Self.membersOf(contexts, parts[0])))
+            .filter(m, m.changed && m.name == parts[size(parts) - 1]),
+          size(changed) == 0 ? []
+            : flatten(['from', 'to'].map(d, Self.textsOf(context.commands[n].changes[r], d)
+                .filter(s, !(s in Self.textsOf(changed[0].item, 'states')))
+                .map(s, 'contexts.' + contextName + '.commands.' + n + '.changes.' + r + '.' + d + ': ' + parts[size(parts) - 1]
+                  + ' has no state "' + s + '"')))))))))
+---
+# Every name the file gives, with its place: none may be a word CEL reserves, since
+# the manifests write it in an expression.
+kind: Telo.Function
+metadata:
+  name: architectureNames
+  description: Every name an architecture file gives, with the place that gives it.
+params:
+  - { name: document, schema: { type: object } }
+returns: { schema: { type: array, items: { type: object } } }
+body: !cel >-
+  cel.bind(contexts, Self.membersOf(document, 'contexts'),
+    flatten(['actors', 'externalSystems', 'applications', 'contexts'].map(l,
+        keys(Self.membersOf(document, l)).map(n, {'at': l, 'name': n})))
+      + flatten(contexts.map(c, cel.bind(context, Self.membersOf(contexts, c), cel.bind(at, 'contexts.' + c + '.',
+          flatten(['imports', 'commands', 'queries', 'events', 'stores', 'screens', 'kinds', 'rules'].map(l,
+              keys(Self.membersOf(context, l)).map(n, {'at': at + l, 'name': n})))
+            + flatten(Self.architectureModel(context).map(m, [{'at': at + m.at, 'name': m.name}]
+                + keys(Self.membersOf(m.item, 'fields')).map(f, {'at': at + m.at + '.fields', 'name': f})
+                + Self.textsOf(m.item, 'states').map(s, {'at': at + m.at + '.states', 'name': s})))
+            + flatten([['events', 'fields'], ['kinds', 'fields'], ['rules', 'examples']].map(p,
+                flatten(Self.membersOf(context, p[0]).map(n, keys(Self.membersOf(context[p[0]][n], p[1]))
+                  .map(f, {'at': at + p[0] + '.' + n + '.' + p[1], 'name': f}))))))))))
+---
+# What a schema cannot say of the file: the names that lead nowhere in it. A name
+# in an imported library or another application is not looked up; the reviewer and
+# the map show what is only unusual, such as contexts that use each other.
+kind: Telo.Function
+metadata:
+  name: architectureNameProblems
+  description: The names in an architecture file that resolve to nothing in it, each led by its path.
+params:
+  - { name: document, schema: { type: object } }
+returns: { schema: { type: array, items: { type: string } } }
+body: !cel >-
+  cel.bind(contexts, Self.membersOf(document, 'contexts'),
+    cel.bind(index, Self.architectureIndex(document),
+      cel.bind(actors, keys(Self.membersOf(document, 'actors')),
+        (type(document) == type({}) && 'type' in document && document.type == 'library' && 'name' in document
+            && size(contexts) > 0 && keys(contexts) != [document.name]
+          ? ['contexts: a library has exactly one context, of its own name "' + string(document.name) + '"'] : [])
+        + flatten(index.map(own, cel.bind(context, Self.membersOf(contexts, own.name), cel.bind(at, 'contexts.' + own.name + '.',
+            flatten(Self.membersOf(context, 'rules').map(r, Self.textsOf(context.rules[r], 'appliesTo')
+                .filter(n, !(n in own.operations + own.kinds))
+                .map(n, at + 'rules.' + r + '.appliesTo: no command, query or kind "' + n + '" in ' + own.name)))
+            + flatten(Self.membersOf(context, 'imports').map(i, context.imports[i])
+                .filter(i, type(i) == string && (i.endsWith('.yaml') || i.endsWith('.yml')))
+                .map(i, [at + 'imports: "' + i + '" is a file; name the directory of a shared library, and leave out a library of this application']))
+            + flatten(['commands', 'queries', 'screens'].map(l, flatten(Self.membersOf(context, l).map(n,
+                Self.textsOf(context[l][n], 'actors').filter(a, !(a in actors))
+                  .map(a, at + l + '.' + n + '.actors: no actor "' + a + '" in the file')))))
+            + Self.architectureReferences(context)
+                .map(r, {'at': r.at, 'wrong': Self.architectureReferenceProblem(r.name, r.wanted, own, index,
+                    keys(Self.membersOf(document, 'externalSystems')), keys(Self.membersOf(document, 'applications')))})
+                .filter(r, r.wrong != '').map(r, at + r.at + ': ' + r.wrong)
+            + Self.architectureStateProblems(own.name, context, contexts)))))
+        + Self.architectureNames(document)
+            .filter(n, n.name in ['as', 'break', 'const', 'continue', 'else', 'false', 'for', 'function', 'if', 'import', 'in',
+              'let', 'loop', 'namespace', 'null', 'package', 'return', 'true', 'var', 'void', 'while'])
+            .map(n, n.at + ': "' + n.name + '" is a word CEL reserves'))))
+---
+# The document an architecture file's text holds, or why it holds none.
+kind: Telo.Sequence
+metadata: { name: readArchitecture }
+inputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [text]
+    properties: { text: { type: string } }
+outputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [document, failure]
+    properties:
+      # Null where `failure` says why.
+      document: {}
+      failure: { type: [string, "null"] }
+steps:
+  - name: parsed
+    try:
+      - name: parse
+        invoke: { kind: Yaml.Parse }
+        inputs:
+          text: !cel "inputs.text"
+    catch:
+      - name: other
+        if: !cel "error.code != 'ERR_PARSE_FAILED'"
+        then:
+          - { name: reraise, rethrow: {} }
+      # The parser's first failure, without the lines it quotes.
+      - name: unreadable
+        value: !cel >-
+          cel.bind(told, has(error.data) && error.data != null && 'errors' in error.data && size(error.data.errors) > 0
+              ? string(error.data.errors[0].message) : error.message,
+            'the YAML does not parse: ' + trimSuffix(told.split('\n')[0], ':'))
+  - name: count
+    value: !cel "has(steps.parse) ? size(steps.parse.result.docs) : 0"
+outputs:
+  document: !cel "steps.count.result == 1 ? steps.parse.result.docs[0] : null"
+  failure: !cel >-
+    has(steps.unreadable) ? dyn(steps.unreadable.result)
+      : steps.count.result == 1 ? null
+      : steps.count.result == 0 ? dyn('the file is empty')
+      : dyn('the file holds ' + string(steps.count.result) + ' documents and has to be one')
+---
+# What is wrong with the text of an architecture file, one entry per problem.
+kind: Telo.Sequence
+metadata: { name: architectureProblems }
+inputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [text]
+    properties: { text: { type: string } }
+outputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [problems]
+    properties: { problems: { type: array, items: { type: string } } }
+steps:
+  - name: read
+    invoke: !ref readArchitecture
+    inputs:
+      text: !cel "inputs.text"
+  - name: readable
+    if: !cel "steps.read.result.failure == null"
+    then:
+      - name: shaped
+        try:
+          - name: shape
+            invoke: !ref architectureShape
+            inputs:
+              document: !cel "steps.read.result.document"
+        catch:
+          - name: other
+            if: !cel "error.code != 'ERR_INPUT_INVALID'"
+            then:
+              - { name: reraise, rethrow: {} }
+          - name: misshapen
+            value: !cel "Self.architectureShapeProblems(error.message)"
+outputs:
+  problems: !cel >-
+    steps.read.result.failure != null ? [string(steps.read.result.failure)]
+      : (has(steps.misshapen) ? steps.misshapen.result : [])
+        + (type(steps.read.result.document) == type({}) ? Self.architectureNameProblems(steps.read.result.document) : [])
+---
+# The rules a file would no longer hold as another text of it did: one that is
+# gone, or whose statement, otherwise or examples differ.
+kind: Telo.Function
+metadata:
+  name: lostRules
+  description: The rules one version of an architecture file holds that another lacks or words differently, as Context.rule.
+params:
+  - { name: before, schema: {} }
+  - { name: after, schema: {} }
+returns: { schema: { type: array, items: { type: string } } }
+body: !cel >-
+  cel.bind(contexts, Self.membersOf(before, 'contexts'),
+    flatten(contexts.map(c, cel.bind(held, Self.membersOf(contexts[c], 'rules'),
+      cel.bind(kept, Self.membersOf(Self.membersOf(Self.membersOf(after, 'contexts'), c), 'rules'),
+        held.filter(r, !(r in kept) || type(held[r]) != type(kept[r])
+            || (type(held[r]) == type({}) ? ['statement', 'otherwise', 'examples'].exists(m,
+                  (m in held[r]) != (m in kept[r]) || m in held[r] && dyn(held[r][m]) != dyn(kept[r][m]))
+                : dyn(held[r]) != dyn(kept[r])))
+          .map(r, string(c) + '.' + string(r)))))))
+---
+# An architecture file is a file of one of the two names where a module may be:
+# never in or beneath a `tests` or `__fixtures__` directory, whose files belong to
+# the module around them, and never under `.probes/` at the workspace root, which
+# belongs to none.
+kind: Telo.Function
+metadata:
+  name: mayHoldModule
+  description: Whether a workspace directory may be the directory of an application or a shared library.
+params:
+  - { name: directory, schema: { type: string } }
+returns: { schema: { type: boolean } }
+body: !cel >-
+  directory != '.probes' && !directory.startsWith('.probes/')
+    && !directory.split('/').exists(s, s in ['tests', '__fixtures__'])
+---
+kind: Telo.Function
+metadata:
+  name: foldersAbove
+  description: Every directory above a normal workspace path, from the workspace root, an empty text, to its own directory.
+params:
+  - { name: path, schema: { type: string } }
+returns: { schema: { type: array, items: { type: string } } }
+body: !cel "cel.bind(segments, path.split('/'), range(size(segments)).map(i, join(slice(segments, 0, i), '/')))"
+---
+kind: Telo.Function
+metadata:
+  name: isArchitectureFile
+  description: Whether a normal workspace path is an architecture file of the given name.
+params:
+  - { name: path, schema: { type: string } }
+  - { name: names, schema: { type: array, items: { type: string } } }
+returns: { schema: { type: boolean } }
+body: !cel >-
+  cel.bind(segments, path.split('/'), segments[size(segments) - 1] in names
+    && Self.mayHoldModule(join(slice(segments, 0, size(segments) - 1), '/')))
+---
+kind: Telo.Function
+metadata:
+  name: inFolder
+  description: The normal workspace path of a file in a directory, the workspace root being an empty text.
+params:
+  - { name: directory, schema: { type: string } }
+  - { name: file, schema: { type: string } }
+returns: { schema: { type: string } }
+body: !cel "directory == '' ? file : directory + '/' + file"
+---
+# The module a path belongs to: the nearest directory above it that holds a
+# `telo.yaml` or a target. The root is an empty text, so a list of one or none.
+kind: Telo.Function
+metadata:
+  name: moduleAbove
+  description: The directory of the application or shared library a workspace path belongs to, among the directories that hold one, or an empty list.
+params:
+  - { name: path, schema: { type: string } }
+  - { name: modules, schema: { type: array, items: { type: string } } }
+returns: { schema: { type: array, items: { type: string } } }
+body: !cel >-
+  path.startsWith('.probes/') || path == '.probes' ? []
+    : cel.bind(found, Self.foldersAbove(path).filter(d, d in modules && Self.mayHoldModule(d)),
+        size(found) == 0 ? [] : [found[size(found) - 1]])
+---
+# The files of a tree that belong to the module the tree lies in, rather than to
+# a module lying whole within the tree, which no approval covers: a module within
+# it is a directory of the tree holding a `telo.yaml` or a target, and stays one
+# where the tree is put. `root` is where the files are, `placed` where they are
+# judged: the same for a tree that is taken away, the destination for one that arrives.
+kind: Telo.Function
+metadata:
+  name: looseFiles
+  description: The files of a moved, copied or deleted tree that are no architecture file and in no module lying whole within the tree.
+params:
+  - { name: files, schema: { type: array, items: { type: string } } }
+  - { name: root, schema: { type: string } }
+  - { name: placed, schema: { type: string } }
+returns: { schema: { type: array, items: { type: string } } }
+body: !cel >-
+  cel.bind(modules, files.filter(f, f.endsWith('/telo.yaml') || f.endsWith('/architecture.desired.yaml'))
+      .map(f, join(slice(f.split('/'), 0, size(f.split('/')) - 1), '/'))
+      .filter(d, (d == root || d.startsWith(root + '/')) && Self.mayHoldModule(d) && Self.mayHoldModule(placed + trimPrefix(d, root))),
+    files.filter(f, !Self.isArchitectureFile(placed + trimPrefix(f, root), ['architecture.yaml', 'architecture.desired.yaml'])
+      && !modules.exists(d, f.startsWith(d + '/'))))
+---
+# What a workspace operation of a tool touches, by normal paths: the files it
+# writes, the tree it takes away and the place it puts a tree at; an empty text
+# where there is none. `built` is the directory of the module whose target the
+# operation moves onto its `architecture.yaml`.
+kind: Telo.Function
+metadata:
+  name: touchedPaths
+  description: The paths a workspace operation writes, takes from and puts to, and the module whose build it ends.
+params:
+  - { name: operation, schema: { type: object } }
+returns:
+  schema:
+    type: object
+    additionalProperties: false
+    required: [turnId, written, source, takes, destination, built]
+    properties:
+      turnId: { type: string }
+      written: { type: array, items: { type: string } }
+      source: { type: string }
+      takes: { type: boolean }
+      destination: { type: string }
+      built: { type: array, items: { type: string } }
+body: !cel >-
+  cel.bind(tree, 'remove' in operation ? operation.remove : 'move' in operation ? operation.move
+      : 'copy' in operation ? operation.copy : {},
+    cel.bind(source, 'path' in tree ? Self.normalPath(string(tree.path)) : '',
+      cel.bind(destination, 'destination' in tree ? Self.normalPath(string(tree.destination)) : '', {
+        'turnId': string(operation[keys(operation)[0]].turnId),
+        'written': ('write' in operation ? [string(operation.write.path)] : 'edit' in operation ? [string(operation.edit.path)]
+            : 'apply' in operation ? operation.apply.changes.map(c, string(c.path)) : [])
+          .map(p, Self.normalPath(p)).filter(p, !Self.isArchitectureFile(p, ['architecture.yaml', 'architecture.desired.yaml'])),
+        'source': source,
+        'takes': 'remove' in operation || 'move' in operation,
+        'destination': destination,
+        'built': 'move' in operation && Self.endsBuild(source, destination)
+          ? [trimSuffix(trimSuffix(source, 'architecture.desired.yaml'), '/')] : []
+      })))
+---
+kind: Telo.Function
+metadata:
+  name: endsBuild
+  description: Whether a move puts a target onto the architecture.yaml beside it, which is how a build ends.
+params:
+  - { name: source, schema: { type: string } }
+  - { name: destination, schema: { type: string } }
+returns: { schema: { type: boolean } }
+body: !cel >-
+  Self.isArchitectureFile(source, ['architecture.desired.yaml'])
+    && destination == trimSuffix(source, 'architecture.desired.yaml') + 'architecture.yaml'
+---
+kind: Telo.Function
+metadata:
+  name: approvalOf
+  description: What names the bytes of a target in the line that approves it, from their SHA-256.
+params:
+  - { name: sha256, schema: { type: string } }
+returns: { schema: { type: string } }
+body: !cel "slice(sha256, 0, 12)"
+---
+kind: Telo.Function
+metadata:
+  name: notApprovedMessage
+  description: The refusal for a change to a module whose target is not approved, with the line that approves it.
+params:
+  - name: targets
+    schema:
+      type: array
+      items:
+        type: object
+        required: [path, sha256]
+        properties: { path: { type: string }, sha256: { type: string } }
+returns: { schema: { type: string } }
+body: !cel >-
+  'ERR_ARCHITECTURE_NOT_APPROVED: ' + join(targets.map(t, t.path), ' and ')
+    + (size(targets) == 1 ? ' is not approved in this conversation as it stands.' : ' are not approved in this conversation as they stand.')
+    + ' Nothing was written. End the turn and ask the user to press Approve, or to send: Approve architecture '
+    + join(targets.map(t, Self.approvalOf(t.sha256)), ' ')
+---
+kind: Telo.Function
+metadata:
+  name: rulesLostMessage
+  description: The refusal for a change that would drop or reword rules an architecture file held when the turn started.
+params:
+  - { name: path, schema: { type: string } }
+  - { name: rules, schema: { type: array, items: { type: string } } }
+  - { name: failure, schema: { type: string }, nullable: true }
+returns: { schema: { type: string } }
+body: !cel >-
+  'ERR_ARCHITECTURE_RULE_LOST: ' + path + ' would lose the rule' + (size(rules) == 1 ? ' ' : 's ') + join(rules, ', ')
+    + (failure == null ? '' : ', since ' + failure)
+    + '. Nothing was written. Keep the rule as it is and say in its notMet what is wrong; a rule changes or goes by an approved target.'
+---
+# What a write or a check of architecture files answers: the problems of each,
+# then one line that approves every target without any.
+kind: Telo.Function
+metadata:
+  name: renderArchitecture
+  description: Renders what is wrong with architecture files, ending with the line that approves the targets among them that have no problem.
+params:
+  - name: files
+    schema:
+      type: array
+      items:
+        type: object
+        required: [path, sha256, problems]
+        properties: { path: { type: string }, sha256: { type: string }, problems: { type: array, items: { type: string } } }
+returns: { schema: { type: string } }
+body: !cel >-
+  cel.bind(clean, files.filter(f, size(f.problems) == 0 && Self.isArchitectureFile(f.path, ['architecture.desired.yaml'])),
+    join(files.map(f, (size(files) == 1 ? '' : f.path + '\n') + 'architecture: '
+        + (size(f.problems) == 0 ? 'clean'
+          : string(size(f.problems)) + (size(f.problems) == 1 ? ' problem\n' : ' problems\n') + join(f.problems, '\n'))), '\n')
+      + (size(clean) == 0 ? '' : '\nApprove architecture ' + join(clean.map(f, Self.approvalOf(f.sha256)), ' ')))
+---
+# Refuses a tool's change to a file of a module whose target is not approved in the
+# turn's conversation, and the move that ends a build for such a target. Run inside
+# the workspace lease, ahead of every change a tool makes, so that the target
+# cannot change between this and the write. The conversation is the turn's: neither
+# comes from a model. Approved is a target whose bytes, as they are now, are named by
+# a message of the user that is the approving line and nothing else.
+kind: Telo.Sequence
+metadata: { name: requireApproval }
+inputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [operation]
+    properties: { operation: !ref WorkspaceOperation }
+steps:
+  - name: touched
+    value: !cel "Self.touchedPaths(inputs.operation)"
+  # Every path whose module may have to be approved, a tree by its root.
+  - name: paths
+    value: !cel >-
+      steps.touched.result.written + (steps.touched.result.takes ? [steps.touched.result.source] : [])
+        + (steps.touched.result.destination == '' ? [] : [steps.touched.result.destination])
+  - name: folders
+    value: !cel "distinct(flatten(steps.paths.result.map(p, Self.foldersAbove(p)))).filter(d, Self.mayHoldModule(d))"
+  - name: at
+    invoke: !ref pathStates
+    inputs:
+      paths: !cel >-
+        flatten(steps.folders.result.map(d, [Self.inFolder(d, 'telo.yaml'), Self.inFolder(d, 'architecture.desired.yaml')]))
+  - name: targets
+    value: !cel >-
+      enumerate(steps.folders.result).filter(e, steps.at.result.states[2 * e.index + 1].state in ['file', 'other']).map(e, e.value)
+  - name: modules
+    value: !cel >-
+      distinct(steps.targets.result + enumerate(steps.folders.result)
+        .filter(e, steps.at.result.states[2 * e.index].state in ['file', 'other']).map(e, e.value))
+  - name: concerned
+    value: !cel >-
+      distinct(flatten(steps.paths.result.map(p, Self.moduleAbove(p, steps.modules.result))) + steps.touched.result.built)
+        .filter(d, d in steps.targets.result)
+  - name: proposed
+    if: !cel "size(steps.concerned.result) > 0"
+    then:
+      - name: read
+        invoke:
+          kind: Run.Projection
+          collection: !cel "inputs.directories"
+          steps:
+            - name: target
+              invoke: !ref readFile
+              inputs:
+                path: !cel "Self.inFolder(item, 'architecture.desired.yaml')"
+          outputs:
+            directory: !cel "item"
+            path: !cel "Self.inFolder(item, 'architecture.desired.yaml')"
+            sha256: !cel "steps.target.result.sha256"
+        inputs:
+          directories: !cel "steps.concerned.result"
+      # A message of text alone is projected as a plain string; one with an upload is a list of parts.
+      - name: messages
+        invoke: !ref historyRows
+        inputs:
+          sql: |
+            SELECT m.content ->> '$' AS text
+            FROM turns s JOIN turns t ON t.conversation_id = s.conversation_id AND t.removed_at IS NULL
+              JOIN messages m ON m.turn_id = t.turn_id AND m.seq = 0 AND m.role = 'user'
+            WHERE s.turn_id = ? AND json_type(m.content) = 'text' AND m.content ->> '$' LIKE 'Approve architecture %'
+          bindings: [ !cel "steps.touched.result.turnId" ]
+      - name: approved
+        value: !cel >-
+          flatten(steps.messages.result.rows.map(r, string(r.text))
+            .filter(t, t.matches('^Approve architecture [0-9a-f]{12}( [0-9a-f]{12})*$')).map(t, slice(t.split(' '), 2, size(t.split(' ')))))
+      - name: waiting
+        value: !cel "steps.read.result.filter(t, !(Self.approvalOf(t.sha256) in steps.approved.result))"
+      - name: judged
+        if: !cel "size(steps.waiting.result) > 0"
+        then:
+          # What the tree named holds, since a module lying whole in it is not covered.
+          - { name: files, value: [] }
+          - name: moved
+            if: !cel "steps.touched.result.source != ''"
+            then:
+              - name: root
+                invoke: !ref pathStates
+                inputs:
+                  paths: !cel "[steps.touched.result.source]"
+              - name: tree
+                invoke: !ref enumerateTree
+                inputs:
+                  path: !cel "steps.touched.result.source"
+                  state: !cel "steps.root.result.states[0].state"
+                  size: !cel "steps.root.result.states[0].size"
+                  recursive: true
+              - name: files
+                value: !cel "steps.tree.result.listed.map(f, f.path)"
+          - name: changed
+            value: !cel >-
+              cel.bind(t, steps.touched.result,
+                t.written
+                  + (t.takes && size(Self.looseFiles(steps.files.result, t.source, t.source)) > 0 ? [t.source] : [])
+                  + (t.destination != '' && size(Self.looseFiles(steps.files.result, t.source, t.destination)) > 0
+                    ? [t.destination] : []))
+          - name: closed
+            value: !cel >-
+              cel.bind(directories, flatten(steps.changed.result.map(p, Self.moduleAbove(p, steps.modules.result)))
+                  + steps.touched.result.built,
+                steps.waiting.result.filter(t, t.directory in directories))
+          - name: refuse
+            if: !cel "size(steps.closed.result) > 0"
+            then:
+              - name: refuseNotApproved
+                throw:
+                  code: ERR_ARCHITECTURE_NOT_APPROVED
+                  message: !cel "Self.notApprovedMessage(steps.closed.result)"
+---
+# Refuses a tool's change to an `architecture.yaml` that drops a rule the file held
+# when the turn started, or changes its statement, otherwise or examples: `text` is
+# what the change leaves at the path, null where it takes the file away. The file is
+# compared as the turn's checkpoint first found it, else as it is now, or, once a
+# target was moved onto it in this turn, as that target; a rule first written in this
+# turn can still be corrected in it. A file that does not parse protects nothing.
+# Run inside the workspace lease, before anything is stored.
+kind: Telo.Sequence
+metadata: { name: requireRules }
+inputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [turnId, files]
+    properties:
+      turnId: { type: string }
+      files:
+        type: array
+        items:
+          type: object
+          required: [path, text]
+          properties: { path: { type: string }, text: { type: [string, "null"] } }
+steps:
+  - name: compared
+    invoke:
+      kind: Run.Projection
+      collection: !cel "inputs.files"
+      steps:
+        - name: known
+          invoke: !ref historyRows
+          inputs:
+            sql: |
+              WITH mine AS (SELECT * FROM checkpoint_entries WHERE turn_id = ?),
+                   here AS (SELECT * FROM mine WHERE path = ?)
+              SELECT (SELECT COUNT(*) FROM here) AS entries,
+                     (SELECT before_hash FROM here ORDER BY id LIMIT 1) AS first,
+                     (SELECT h.after_hash FROM here h JOIN mine m ON m.call_id = h.call_id AND m.path <> h.path
+                        AND m.after_hash IS NULL AND m.before_hash = h.after_hash
+                      WHERE h.confirmed = 1 ORDER BY h.id DESC LIMIT 1) AS moved
+            bindings: [ !cel "inputs.turnId", !cel "item.path" ]
+        - name: copy
+          value: !cel >-
+            cel.bind(row, steps.known.result.rows[0], row.moved != null ? string(row.moved) : row.first != null ? string(row.first) : '')
+        - { name: before, value: "" }
+        - name: stored
+          if: !cel "steps.copy.result != ''"
+          then:
+            - name: blob
+              invoke: !ref readBlob
+              inputs:
+                path: !cel "inputs.turnId + '/' + steps.copy.result"
+            - name: before
+              value: !cel "steps.blob.result.content"
+          elseif:
+            - if: !cel "int(steps.known.result.rows[0].entries) == 0"
+              then:
+                - name: at
+                  invoke: !ref pathStates
+                  inputs:
+                    paths: !cel "[item.path]"
+                - name: present
+                  if: !cel "steps.at.result.states[0].state == 'file'"
+                  then:
+                    - name: current
+                      invoke: !ref readFile
+                      inputs:
+                        path: !cel "item.path"
+                    - name: before
+                      value: !cel "steps.current.result.content"
+        - name: held
+          invoke: !ref readArchitecture
+          inputs:
+            text: !cel "steps.before.result"
+        - name: left
+          invoke: !ref readArchitecture
+          inputs:
+            text: !cel "item.text == null ? '' : string(item.text)"
+      outputs:
+        path: !cel "item.path"
+        lost: !cel "Self.lostRules(steps.held.result.document, steps.left.result.document)"
+        failure: !cel "item.text == null ? null : steps.left.result.failure"
+    inputs:
+      turnId: !cel "inputs.turnId"
+      files: !cel >-
+        inputs.files.filter(f, Self.isArchitectureFile(Self.normalPath(string(f.path)), ['architecture.yaml']))
+          .map(f, {'path': Self.normalPath(string(f.path)), 'text': f.text})
+  - name: lost
+    value: !cel "steps.compared.result.filter(c, size(c.lost) > 0)"
+  - name: refuse
+    if: !cel "size(steps.lost.result) > 0"
+    then:
+      - name: refuseRuleLost
+        throw:
+          code: ERR_ARCHITECTURE_RULE_LOST
+          message: !cel "Self.rulesLostMessage(steps.lost.result[0].path, steps.lost.result[0].lost, steps.lost.result[0].failure)"
+---
+# The manifests among some paths: the `.yaml` and `.yml` files that are no
+# architecture file. Nothing else is given to `telo check`.
+kind: Telo.Function
+metadata:
+  name: manifestsAmong
+  description: Picks the manifests out of a list of workspace paths.
+params:
+  - { name: paths, schema: { type: array, items: { type: string } } }
+returns: { schema: { type: array, items: { type: string } } }
+body: !cel >-
+  paths.filter(p, !Self.isArchitectureFile(Self.normalPath(p), ['architecture.yaml', 'architecture.desired.yaml'])
+    && (p.endsWith('.yaml') || p.endsWith('.yml')))
+---
+# What a tool answers of the files it wrote or was asked to check: one `telo check`
+# over the manifests, and the format of each architecture file, which is no
+# manifest. `checkMessages` is the checker's prose, then what is said of the
+# architecture files; `checkExitCode` is not 0 where either finds something, and
+# null where there was neither to check. Each
+# architecture file's outcome is recorded under the turn; a manifest's where it was
+# checked alone, since one exit code of several says of none whether it is clean.
+kind: Telo.Sequence
+metadata: { name: checkFiles }
+inputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [turnId, attemptId, paths, single]
+    properties:
+      turnId: { type: string }
+      attemptId: { type: string }
+      paths: { type: array, items: { type: string } }
+      # Whether the tool names one file.
+      single: { type: boolean }
+outputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [checkExitCode, checkReport, checkMessages]
+    properties:
+      checkExitCode: { type: [integer, "null"] }
+      checkReport:
+        anyOf:
+          - { $ref: "telo://Self/CheckReport" }
+          - { type: "null" }
+      checkMessages: { type: string }
+steps:
+  - name: described
+    value: !cel >-
+      inputs.paths.filter(p, Self.isArchitectureFile(Self.normalPath(p), ['architecture.yaml', 'architecture.desired.yaml']))
+  - name: manifests
+    value: !cel "Self.manifestsAmong(inputs.paths)"
+  - name: run
+    if: !cel "size(steps.manifests.result) > 0"
+    then:
+      - name: check
+        invoke: !ref runCommand
+        inputs:
+          args: !cel "variables.teloProgram + ['check', '-o', 'json'] + steps.manifests.result"
+      - name: alone
+        if: !cel "inputs.single"
+        then:
+          - name: record
+            invoke: !ref recordOutcome
+            inputs:
+              turnId: !cel "inputs.turnId"
+              attemptId: !cel "inputs.attemptId"
+              outcome:
+                type: check
+                path: !cel "steps.manifests.result[0]"
+                exitCode: !cel "steps.check.result.exitCode"
+  - name: files
+    invoke:
+      kind: Run.Projection
+      collection: !cel "inputs.paths"
+      steps:
+        - name: file
+          invoke: !ref readFile
+          inputs:
+            path: !cel "item"
+        - name: judged
+          invoke: !ref architectureProblems
+          inputs:
+            text: !cel "steps.file.result.content"
+        - name: recordFile
+          invoke: !ref recordOutcome
+          inputs:
+            turnId: !cel "inputs.turnId"
+            attemptId: !cel "inputs.attemptId"
+            outcome:
+              type: check
+              path: !cel "item"
+              exitCode: !cel "size(steps.judged.result.problems) == 0 ? 0 : 1"
+      outputs:
+        path: !cel "item"
+        sha256: !cel "steps.file.result.sha256"
+        problems: !cel "steps.judged.result.problems"
+    inputs:
+      turnId: !cel "inputs.turnId"
+      attemptId: !cel "inputs.attemptId"
+      paths: !cel "steps.described.result.map(p, Self.normalPath(p))"
+outputs:
+  checkExitCode: !cel >-
+    has(steps.check) && steps.check.result.exitCode != 0 ? dyn(steps.check.result.exitCode)
+      : steps.files.result.exists(f, size(f.problems) > 0) ? dyn(1)
+      : has(steps.check) || size(steps.files.result) > 0 ? dyn(0) : null
+  checkReport: !cel >-
+    !has(steps.check) || steps.check.result.stdout.trim() == '' ? null : parseJson(steps.check.result.stdout)
+  checkMessages: !cel >-
+    size(steps.files.result) == 0 ? (has(steps.check) ? steps.check.result.stderr : '')
+      : (has(steps.check) && steps.check.result.stderr.trim() != '' ? steps.check.result.stderr.trim() + '\n' : '')
+        + Self.renderArchitecture(steps.files.result)
+---
+# What `checkFiles` found as the model reads it, under the paths it is about.
+kind: Telo.Function
+metadata:
+  name: renderFiles
+  description: Renders the check of manifests and of architecture files as the lines a tool result carries.
+params:
+  - { name: paths, schema: { type: array, items: { type: string } } }
+  - { name: exitCode, schema: { type: integer }, nullable: true }
+  - name: report
+    schema: !ref CheckReport
+    nullable: true
+  - { name: messages, schema: { type: string } }
+returns: { schema: { type: string } }
+body: !cel >-
+  cel.bind(described, paths.filter(p, Self.isArchitectureFile(Self.normalPath(p), ['architecture.yaml', 'architecture.desired.yaml'])),
+    size(Self.manifestsAmong(paths)) == 0
+      ? (size(described) > 0 ? messages
+        : 'not checked: ' + (size(paths) == 1 ? paths[0] + ' is not a manifest' : 'none of these files is a manifest')
+          + ' (.yaml or .yml); of a directory, name its telo.yaml')
+      : size(described) == 0 ? Self.renderCheck(dyn(exitCode), report, messages)
+      : Self.renderCheck(report != null && report.ok ? dyn(0) : dyn(exitCode), report, '') + '\n' + messages)

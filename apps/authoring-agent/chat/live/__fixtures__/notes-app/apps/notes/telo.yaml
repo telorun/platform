@@ -1,0 +1,52 @@
+kind: Telo.Application
+metadata:
+  name: Notes
+  version: 1.0.0
+  description: An HTTP API that keeps short text notes.
+imports:
+  Http: oci://ghcr.io/telorun/http-server@0.53.0#sha256-X-fi8H1PDLCIhoQomoRrCSQ79DkSvgCkcwXPCG0XrrE
+  SQLite: oci://ghcr.io/telorun/sqlite@0.20.3#sha256-HwovXkuIEphaPS6elUTH2IVBunlAiN6jarM4-WmQxvo
+  NoteStore:
+    source: ./store
+    resources:
+      db: !ref db
+variables:
+  dbFile: { env: DB_FILE, type: string, x-telo-type: Telo.HostPath, default: "./notes.db" }
+ports: { http: { env: PORT, default: 8080, protocol: http } }
+targets:
+  - !ref NoteStore.schema
+  - !ref server
+---
+kind: SQLite.Connection
+metadata: { name: db }
+file: !cel "variables.dbFile"
+---
+kind: Http.Api
+metadata: { name: api }
+routes:
+  - request:
+      path: /notes
+      method: POST
+      schema:
+        body:
+          type: object
+          additionalProperties: false
+          required: [text]
+          properties: { text: { type: string, minLength: 1 } }
+    handler: !ref NoteStore.addNote
+    inputs:
+      text: !cel "request.body.text"
+    returns:
+      - { status: 201, content: { application/json: { body: !cel "result" } } }
+  - request: { path: /notes, method: GET }
+    handler: !ref NoteStore.listNotes
+    returns:
+      - { status: 200, content: { application/json: { body: !cel "result" } } }
+---
+kind: Http.Server
+metadata: { name: server }
+listen:
+  port: !cel "ports.http"
+mounts:
+  - path: /
+    mount: !ref api

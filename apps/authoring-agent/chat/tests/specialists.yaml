@@ -1,0 +1,214 @@
+kind: Telo.Application
+metadata:
+  name: ChatSpecialists
+  version: 1.0.0
+  description: |
+    The team, offline against the provider stub and a hub that serves neither a
+    guide nor `get_kinds`. One turn starts each of the five specialists and a
+    general subagent, and each answers. The reviewer is offered none of the tools
+    that write, and its reply blocks write nothing, while a builder's do; each
+    builder is offered all of them, the architect all but `run_manifest`. Every
+    role's system prompt is one text part with a cache breakpoint, holding its own
+    text and what was cut from telo's primer for it, and the agent's prompt id
+    is the SHA-256 of all of them.
+imports:
+  Mcp: oci://ghcr.io/telorun/mcp-client@0.21.2#sha256-RaXa77BiQYjBf-5eCr3zNQHLYlrexWAsroQqcpTG74Y
+  Chat:
+    source: ../
+    resources:
+      hub: !ref hub
+    secrets: { anthropicApiKey: stub-key }
+    needs:
+      agentState: { path: !cel "variables.scratch.joinPath('state')" }
+    variables:
+      workspaceDir: !cel "variables.scratch.joinPath('workspace')"
+      modelEndpoint: !interpolate "http://127.0.0.1:${{ ports.http }}/v1"
+      # Stands in for the CLI, whose verdicts are not under test.
+      teloProgram: ["true"]
+  App: oci://ghcr.io/telorun/app@0.12.1#sha256-wH6E93o9pdEsGmLb0x1S7uMdBUXr7GdtrqveTdKSAdE
+  Fs: oci://ghcr.io/telorun/fs@0.17.1#sha256-yTpLX4hliPcCTwkwKi3U_KakbMIsogUa_P33JiT13PM
+  Run: oci://ghcr.io/telorun/run@0.39.0#sha256-Oy86lK7tmF9ZoW6ur-Map5fsxTbaMCbeNLN6ht4ziF0
+  Stream: oci://ghcr.io/telorun/stream@0.16.1#sha256-cu9FmcehPfL9yfZDpgh4eweuN9mW1OpbZyJRTNAj1kY
+  HttpClient: oci://ghcr.io/telorun/http-client@0.30.0#sha256-xtS3fDpBsmyIZo7WgMoNlYLMldA3GcG225wKWN_rBwI
+  Assert: oci://ghcr.io/telorun/assert@0.26.2#sha256-FTuCbnqsYdPSL8wys7tsoOPJ_ohQNQCx0OPA1LUct3g
+variables:
+  scratch:
+    env: CHAT_TEST_SPECIALISTS_SCRATCH
+    type: string
+    x-telo-type: Telo.HostPath
+    default: apps/authoring-agent/chat/tests/.scratch/specialists
+  # Where the prompts' files are.
+  prompts:
+    env: CHAT_TEST_SPECIALISTS_PROMPTS
+    type: string
+    x-telo-type: Telo.HostPath
+    default: apps/authoring-agent/chat
+ports:
+  http: { env: TELO_TEST_PORT, protocol: http, default: 0 }
+  http2: { env: TELO_TEST_PORT_2, protocol: http, default: 0 }
+targets:
+  - !ref reset
+  - !ref Chat.ensureWorkspace
+  - !ref Chat.initSchema
+  - !ref test
+---
+# The workspace is emptied, so a file in it was written by this run.
+kind: Telo.Sequence
+metadata: { name: reset }
+steps:
+  - name: prepare
+    invoke: { kind: Fs.DirectoryCreation }
+    inputs:
+      path: !cel "string(variables.scratch.joinPath('workspace'))"
+      createParents: true
+  - name: remove
+    invoke: { kind: Fs.FileRemoval }
+    inputs:
+      path: !cel "string(variables.scratch.joinPath('workspace'))"
+      recursive: true
+---
+kind: Mcp.HttpClient
+metadata: { name: hub }
+url: !interpolate "http://127.0.0.1:${{ ports.http2 }}/mcp"
+clientInfo: { name: authoring-agent-test, version: 0.0.0 }
+---
+kind: Telo.Sequence
+metadata: { name: test }
+with:
+  - kind: App.Instance
+    metadata: { name: stub }
+    source: ./__fixtures__/provider-stub/telo.yaml
+    ports: { http: !cel "ports.http" }
+  - kind: App.Instance
+    metadata: { name: bareHub }
+    source: ./__fixtures__/bare-hub/telo.yaml
+    ports: { http: !cel "ports.http2" }
+targets: [ !ref stub, !ref bareHub ]
+steps:
+  - name: conversation
+    invoke: !ref Chat.createConversation
+  # Each is told apart in the stub's requests by the task it is given. The kind
+  # builder and the reviewer write one block each in their first reply.
+  - name: start
+    invoke: !ref Chat.chatStart
+    inputs:
+      conversationId: !cel "steps.conversation.result.conversation.id"
+      idempotencyKey: ""
+      clientIp: test-runner
+      message: !cel >-
+        'build it STUB_CALLS:' + base64Encode(json([
+          {'name': 'run_subagent', 'arguments': {'subagent_type': 'architect', 'prompt': 'TASK-ARCHITECT'}},
+          {'name': 'run_subagent', 'arguments': {'subagent_type': 'kind_builder', 'prompt': 'TASK-KINDS STUB_REPLY:'
+            + base64Encode('```telo-file path=built.yaml\na: 1\n```\n')}},
+          {'name': 'run_subagent', 'arguments': {'subagent_type': 'backend_builder', 'prompt': 'TASK-BACKEND'}},
+          {'name': 'run_subagent', 'arguments': {'subagent_type': 'frontend_builder', 'prompt': 'TASK-FRONTEND'}},
+          {'name': 'run_subagent', 'arguments': {'subagent_type': 'reviewer', 'prompt': 'TASK-REVIEW STUB_REPLY:'
+            + base64Encode('```telo-file path=reviewed.yaml\na: 1\n```\n')}},
+          {'name': 'run_subagent', 'arguments': {'prompt': 'TASK-GENERAL'}}]))
+  - name: read
+    invoke: !ref Chat.journalSource
+    inputs: { key: !cel "steps.start.result.turnId", fromId: 0 }
+  - name: drain
+    timeout: 60000
+    invoke: { kind: Stream.Collect }
+    inputs:
+      input: !cel "steps.read.result.output"
+  - name: sent
+    invoke: { kind: HttpClient.Request, client: { kind: HttpClient.Client } }
+    inputs: { url: !interpolate "http://127.0.0.1:${{ ports.http }}/requests" }
+  - name: identity
+    invoke: !ref Chat.promptIdentity
+  - name: workspace
+    # Rooted at the workspace, so each path is relative to it.
+    invoke: { kind: Fs.DirectoryListing, cwd: !cel "variables.scratch.joinPath('workspace')" }
+  # Each role with the marker of its first request — the main agent's is the
+  # user's own message — and the files its prompt holds among others.
+  - name: roles
+    invoke:
+      kind: Run.Projection
+      collection:
+        - { role: main, marker: build it, own: primer.md }
+        - { role: general, marker: TASK-GENERAL, own: general.md }
+        - { role: architect, marker: TASK-ARCHITECT, own: architect.md, primer: authoring-primer/architect.md }
+        - { role: kind_builder, marker: TASK-KINDS, own: kind_builder.md, primer: authoring-primer/kind_builder.md }
+        - { role: backend_builder, marker: TASK-BACKEND, own: backend_builder.md, primer: authoring-primer/backend_builder.md }
+        - { role: frontend_builder, marker: TASK-FRONTEND, own: frontend_builder.md, primer: authoring-primer/frontend_builder.md }
+        - { role: reviewer, marker: TASK-REVIEW, own: reviewer.md, primer: authoring-primer/reviewer.md }
+      steps:
+        - name: own
+          invoke: { kind: Fs.File }
+          inputs: { path: !cel "string(variables.prompts.joinPath(item.own))" }
+        - name: primer
+          invoke: { kind: Fs.File }
+          inputs: { path: !cel "string(variables.prompts.joinPath('primer' in item ? item.primer : item.own))" }
+        - name: core
+          invoke: { kind: Fs.File }
+          inputs: { path: !cel "string(variables.prompts.joinPath('authoring-primer/core.md'))" }
+        - name: request
+          value: !cel >-
+            inputs.requests.filter(r, size(r.tools) > 0 && json(r.messages[0]).contains(item.marker))[0]
+      outputs:
+        role: !cel "item.role"
+        prompt: !cel "steps.request.result.system[0].text"
+        breakpoint: !cel "steps.request.result.system[0].cache_control"
+        # A subagent's prompt is followed by the `ai` module's own note, no part of it.
+        parts: !cel "size(steps.request.result.system)"
+        holdsOwn: !cel >-
+          steps.request.result.system[0].text.contains(steps.own.result.content)
+            && steps.request.result.system[0].text.contains(steps.primer.result.content)
+        holdsCore: !cel "steps.request.result.system[0].text.contains(steps.core.result.content)"
+        writes: !cel >-
+          sort(steps.request.result.tools.map(t, string(t.name)).filter(t,
+            t in ['write_file', 'edit_file', 'apply_changes', 'move_file', 'copy_file', 'delete_file']))
+        others: !cel >-
+          sort(steps.request.result.tools.map(t, string(t.name)).filter(t,
+            t in ['run_manifest', 'run_subagent', 'read_user_messages', 'read_primer_topic', 'find_kinds']))
+    inputs:
+      requests: !cel "steps.sent.result.body.requests"
+  - name: assert
+    invoke: { kind: Assert.Equals }
+    inputs:
+      actual:
+        answers: !cel >-
+          steps.drain.result.items.filter(r, r.data.type == 'tool-result').map(r, string(r.data.toolResult.content))
+        prompts: !cel >-
+          steps.roles.result.map(r, {'role': r.role, 'breakpoint': r.breakpoint, 'parts': r.parts,
+            'holdsOwn': r.holdsOwn, 'holdsCore': r.holdsCore})
+        promptId: !cel "steps.identity.result.id == sha256(join(steps.roles.result.map(r, string(r.prompt)), '\\n'))"
+        writes: !cel "steps.roles.result.map(r, [r.role, size(r.writes)])"
+        # The architect holds no `run_manifest`, so its line about runs names none.
+        architectRuns: !cel >-
+          steps.roles.result.filter(r, r.role == 'architect')[0].prompt
+            .endsWith('\nMANIFEST RUNS are not allowed here: propose no kind in code.')
+        others: !cel "steps.roles.result.map(r, [r.role, r.others])"
+        files: !cel "steps.workspace.result.entries.map(e, e.path)"
+      expected:
+        answers: [stub reply, stub reply, stub reply, stub reply, stub reply, stub reply]
+        prompts:
+          - { role: main, breakpoint: { type: ephemeral }, parts: 1, holdsOwn: true, holdsCore: false }
+          - { role: general, breakpoint: { type: ephemeral }, parts: 2, holdsOwn: true, holdsCore: false }
+          - { role: architect, breakpoint: { type: ephemeral }, parts: 2, holdsOwn: true, holdsCore: false }
+          - { role: kind_builder, breakpoint: { type: ephemeral }, parts: 2, holdsOwn: true, holdsCore: true }
+          - { role: backend_builder, breakpoint: { type: ephemeral }, parts: 2, holdsOwn: true, holdsCore: true }
+          - { role: frontend_builder, breakpoint: { type: ephemeral }, parts: 2, holdsOwn: true, holdsCore: true }
+          - { role: reviewer, breakpoint: { type: ephemeral }, parts: 2, holdsOwn: true, holdsCore: false }
+        promptId: true
+        architectRuns: true
+        writes:
+          - [main, 6]
+          - [general, 6]
+          - [architect, 6]
+          - [kind_builder, 6]
+          - [backend_builder, 6]
+          - [frontend_builder, 6]
+          - [reviewer, 0]
+        others:
+          - [main, [find_kinds, read_primer_topic, read_user_messages, run_manifest, run_subagent]]
+          - [general, [find_kinds, read_primer_topic, read_user_messages, run_manifest]]
+          - [architect, [find_kinds, read_primer_topic, read_user_messages]]
+          - [kind_builder, [find_kinds, read_primer_topic, read_user_messages, run_manifest]]
+          - [backend_builder, [find_kinds, read_primer_topic, read_user_messages, run_manifest]]
+          - [frontend_builder, [find_kinds, read_primer_topic, read_user_messages, run_manifest]]
+          - [reviewer, [find_kinds, read_primer_topic, read_user_messages, run_manifest]]
+        # The kind builder's block wrote its file; the reviewer's wrote none.
+        files: [built.yaml]

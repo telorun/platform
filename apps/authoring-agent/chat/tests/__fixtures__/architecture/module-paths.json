@@ -1,0 +1,55 @@
+[
+  {
+    "files": [
+      "apps/shop/telo.yaml",
+      "apps/shop/architecture.yaml",
+      "apps/shop/architecture.desired.yaml",
+      "apps/shop/tests/telo.yaml",
+      "apps/shop/tests/__fixtures__/stub/telo.yaml",
+      "apps/shop/admin/telo.yaml",
+      "apps/shop/reports/architecture.desired.yaml",
+      "apps/planned/architecture.desired.yaml",
+      "libs/money/telo.yaml",
+      "libs/money/architecture.desired.yaml",
+      "tests/telo.yaml",
+      ".probes/telo.yaml"
+    ],
+    "paths": [
+      { "path": "apps/shop/telo.yaml", "module": "apps/shop" },
+      { "path": "apps/shop/orders.yaml", "module": "apps/shop" },
+      { "path": "apps/shop/orders/pages/list.yaml", "module": "apps/shop" },
+      { "path": "apps/shop/tests/telo.yaml", "module": "apps/shop" },
+      { "path": "apps/shop/tests/orders-total.yaml", "module": "apps/shop" },
+      { "path": "apps/shop/tests/__fixtures__/stub/server.mjs", "module": "apps/shop" },
+      { "path": "apps/shop/__fixtures__/sample.yaml", "module": "apps/shop" },
+      { "path": "apps/shop/.probes/sheet.yaml", "module": "apps/shop" },
+      { "path": "apps/shop/testsuite/telo.yaml", "module": "apps/shop" },
+      { "path": "apps/shop/admin/telo.yaml", "module": "apps/shop/admin" },
+      { "path": "apps/shop/admin/users.yaml", "module": "apps/shop/admin" },
+      { "path": "apps/shop/reports/monthly.yaml", "module": "apps/shop/reports" },
+      { "path": "apps/planned/telo.yaml", "module": "apps/planned" },
+      { "path": "libs/money/nodejs/round.mjs", "module": "libs/money" },
+      { "path": "apps/shops.yaml", "module": null },
+      { "path": "apps/other/telo.yaml", "module": null },
+      { "path": "tests/orders.yaml", "module": null },
+      { "path": "README.md", "module": null },
+      { "path": ".probes/sheet.yaml", "module": null },
+      { "path": ".probes/shop/telo.yaml", "module": null }
+    ]
+  },
+  {
+    "files": [
+      "telo.yaml",
+      "architecture.desired.yaml",
+      "apps/shop/telo.yaml"
+    ],
+    "paths": [
+      { "path": "telo.yaml", "module": "" },
+      { "path": "orders.yaml", "module": "" },
+      { "path": "tests/orders-total.yaml", "module": "" },
+      { "path": "apps/README.md", "module": "" },
+      { "path": "apps/shop/telo.yaml", "module": "apps/shop" },
+      { "path": ".probes/sheet.yaml", "module": null }
+    ]
+  }
+]

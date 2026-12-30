@@ -1,5 +1,5 @@
 ---
-status: draft
+status: done
 priority: high
 depends-on: []
 packages: [apps/authoring-agent, apps/studio, scripts, docs]

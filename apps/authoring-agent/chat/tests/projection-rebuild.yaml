@@ -8,8 +8,11 @@ metadata:
     plain — and each ends with its rows projected: the user's message, the
     assistant's tool call, the tool's result, the assistant's reply. Dropping
     every projected row and running rebuildProjection writes the same rows back,
-    byte for byte, from the journal alone — the per-turn readings a conversation
-    is summed from (tokens, model, context) included.
+    byte for byte, from the journal, the checkpoint and what the tools recorded
+    — the per-turn readings a conversation is summed from (tokens, model,
+    context) and those a summary is read from (usage by direction, runs, each
+    file's check) included, of a turn that wrote a file, ran a manifest and
+    searched the hub.
 imports:
   Mcp: oci://ghcr.io/telorun/mcp-client@0.21.2#sha256-RaXa77BiQYjBf-5eCr3zNQHLYlrexWAsroQqcpTG74Y
   Chat:
@@ -22,6 +25,9 @@ imports:
     variables:
       workspaceDir: !cel "variables.scratch.joinPath('workspace')"
       modelEndpoint: !interpolate "http://127.0.0.1:${{ ports.http }}/v1"
+      # Stands in for the CLI: a check exits 0 and a run 3.
+      teloProgram: [sh, -c, 'test "$0" = check || exit 3']
+      allowManifestRuns: true
   App: oci://ghcr.io/telorun/app@0.12.1#sha256-wH6E93o9pdEsGmLb0x1S7uMdBUXr7GdtrqveTdKSAdE
   Fs: oci://ghcr.io/telorun/fs@0.17.1#sha256-yTpLX4hliPcCTwkwKi3U_KakbMIsogUa_P33JiT13PM
   SQLite: oci://ghcr.io/telorun/sqlite@0.20.3#sha256-HwovXkuIEphaPS6elUTH2IVBunlAiN6jarM4-WmQxvo
@@ -36,9 +42,27 @@ variables:
     default: apps/authoring-agent/chat/tests/.scratch/projection-rebuild
 ports: { http: { env: TELO_TEST_PORT, protocol: http, default: 0 } }
 targets:
+  - !ref reset
   - !ref Chat.ensureWorkspace
   - !ref Chat.initSchema
   - !ref test
+---
+# The workspace is emptied, so the turn's write is a change on every run; the
+# state directory is not — the conversation database is already open by the time
+# a target runs.
+kind: Telo.Sequence
+metadata: { name: reset }
+steps:
+  - name: prepare
+    invoke: { kind: Fs.DirectoryCreation }
+    inputs:
+      path: !cel "string(variables.scratch.joinPath('workspace'))"
+      createParents: true
+  - name: remove
+    invoke: { kind: Fs.FileRemoval }
+    inputs:
+      path: !cel "string(variables.scratch.joinPath('workspace'))"
+      recursive: true
 ---
 # The hub the chat library discovers modules through.
 kind: Mcp.HttpClient
@@ -110,10 +134,18 @@ steps:
     inputs:
       sql: >-
         SELECT turn_id, through_id, provider_state, provider_model, tokens, model, context_tokens,
-               summary, summary_through
+               summary, summary_through, prompt_tokens, completion_tokens, runs
         FROM turn_projections WHERE conversation_id = ? ORDER BY turn_id
       bindings: [ !cel "inputs.conversationId" ]
+  - name: changes
+    invoke: !ref stateQuery
+    inputs:
+      sql: >-
+        SELECT c.* FROM turn_changes c JOIN turns t ON t.turn_id = c.turn_id
+        WHERE t.conversation_id = ? ORDER BY c.turn_id, c.path
+      bindings: [ !cel "inputs.conversationId" ]
 outputs:
+  changes: !cel "steps.changes.result.rows"
   messages: !cel "steps.messages.result.rows"
   projections: !cel "steps.projections.result.rows"
 ---
@@ -179,3 +211,51 @@ steps:
     inputs:
       actual: !cel "steps.rebuilt.result"
       expected: !cel "steps.projected.result"
+  # ── a turn whose tools recorded what they came to ──────────────────────────
+  - name: building
+    invoke: !ref Chat.createConversation
+  - name: built
+    invoke: !ref turn
+    inputs:
+      conversationId: !cel "steps.building.result.conversation.id"
+      message: !cel >-
+        'build it STUB_CALLS:' + base64Encode(json([
+          {'name': 'write_file', 'arguments': {'path': 'made.yaml', 'content': 'a: 1\n'}},
+          {'name': 'run_manifest', 'arguments': {'path': 'made.yaml'}},
+          {'name': 'find_kinds', 'arguments': {'needs': ['greet someone']}}]))
+  - name: builtRows
+    invoke: !ref projectedRows
+    inputs: { conversationId: !cel "steps.building.result.conversation.id" }
+  # The naming call, the agent's two and discovery's two, at 10 + 5 each.
+  - name: summarized
+    invoke: { kind: Assert.Equals }
+    inputs:
+      actual:
+        usage: !cel "steps.builtRows.result.projections.map(p, [int(p.prompt_tokens), int(p.completion_tokens), int(p.tokens)])"
+        runs: !cel "steps.builtRows.result.projections.map(p, parseJson(string(p.runs)))"
+        checks: !cel "steps.builtRows.result.changes.map(c, [c.path, int(c.check_exit_code)])"
+      expected:
+        usage: [ [ 50, 25, 75 ] ]
+        runs: [ [ { path: made.yaml, exitCode: 3 } ] ]
+        checks: [ [ made.yaml, 0 ] ]
+  - name: dropBuiltProjection
+    invoke: !ref stateCommand
+    inputs:
+      sql: "DELETE FROM turn_projections WHERE conversation_id = ?"
+      bindings: [ !cel "steps.building.result.conversation.id" ]
+  - name: dropBuiltChanges
+    invoke: !ref stateCommand
+    inputs:
+      sql: "DELETE FROM turn_changes WHERE turn_id IN (SELECT turn_id FROM turns WHERE conversation_id = ?)"
+      bindings: [ !cel "steps.building.result.conversation.id" ]
+  - name: rebuildBuilt
+    invoke: !ref Chat.rebuildProjection
+    inputs: { conversationId: !cel "steps.building.result.conversation.id" }
+  - name: rebuiltRows
+    invoke: !ref projectedRows
+    inputs: { conversationId: !cel "steps.building.result.conversation.id" }
+  - name: identicalSummary
+    invoke: { kind: Assert.Equals }
+    inputs:
+      actual: !cel "steps.rebuiltRows.result"
+      expected: !cel "steps.builtRows.result"

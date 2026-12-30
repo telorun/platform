@@ -3,9 +3,10 @@ metadata:
   name: ChatCheckpointRemoval
   version: 1.0.0
   description: |
-    A turn's checkpoint goes where the turn goes, offline against the provider
-    stub. Deleting a conversation, truncating it and the retention sweep each
-    remove the removed turns' checkpoint directories and rows; a turn a crash
+    A turn's checkpoint and what its tools recorded go where the turn goes,
+    offline against the provider stub. Deleting a conversation, truncating it
+    and the retention sweep each remove the removed turns' checkpoint
+    directories and rows; a turn a crash
     left marked removed with its directory still present is finished by the
     next sweep. A branch's copied turn carries the source's checkpoint under
     its own id — the same summary, its blobs in its own directory — so it can
@@ -96,8 +97,8 @@ outputs:
   turnId: !cel "steps.start.result.turnId"
 ---
 # What is left of a set of turns: which still have a checkpoint directory, and
-# how many checkpoint, change and revert rows name them. And whether every
-# directory under `checkpoints/` belongs to a live turn.
+# how many checkpoint, tool outcome, change and revert rows name them. And
+# whether every directory under `checkpoints/` belongs to a live turn.
 kind: Telo.Sequence
 metadata: { name: left }
 inputType:
@@ -118,6 +119,7 @@ steps:
     inputs:
       sql: |
         SELECT (SELECT COUNT(*) FROM checkpoint_entries WHERE turn_id IN (SELECT value FROM json_each(?1)))
+             + (SELECT COUNT(*) FROM tool_outcomes WHERE turn_id IN (SELECT value FROM json_each(?1)))
              + (SELECT COUNT(*) FROM turn_changes WHERE turn_id IN (SELECT value FROM json_each(?1)))
              + (SELECT COUNT(*) FROM turn_reverts WHERE turn_id IN (SELECT value FROM json_each(?1)))
              + (SELECT COUNT(*) FROM turns WHERE turn_id IN (SELECT value FROM json_each(?1))) AS n

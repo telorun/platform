@@ -89,7 +89,7 @@ jobs:
       # `__fixtures__` manifests are not checked alone: one is a deliberate refusal, and each
       # runs through the test that imports it.
       - name: Check the authoring agent's manifests
-        run: pnpm run telo check apps/authoring-agent/telo.yaml apps/authoring-agent/test-suite-e2e.yaml apps/authoring-agent/chat/tests/*.yaml
+        run: pnpm run telo check apps/authoring-agent/telo.yaml apps/authoring-agent/test-suite-e2e.yaml apps/authoring-agent/chat/tests/*.yaml apps/authoring-agent/test-suite-live.yaml apps/authoring-agent/chat/live/*.yaml
 
   # Decides which jobs the diff reaches: only Studio's desktop shell is narrowed, as every
   # other job takes its inputs from far and wide. A push, or a diff that cannot be read, runs it.

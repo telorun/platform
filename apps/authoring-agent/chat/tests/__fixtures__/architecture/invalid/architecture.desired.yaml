@@ -1,0 +1,253 @@
+formatVersion: 1
+type: application
+name: RoomBooking
+description: Lets employees book meeting rooms, see which are free and hear by mail what happens to a booking.
+actors:
+  employee: Anyone who works at the company and is signed in.
+  officeManager: Looks after the rooms.
+externalSystems:
+  companyLogin: Says who is signed in and gives their mail address.
+  companyMail: Delivers mail to employees.
+contexts:
+  Rooms:
+    description: Knows which meeting rooms exist, what each offers and whether it can be used.
+    manifest: rooms.yaml
+    imports:
+      Crud: oci://ghcr.io/telorun/crud
+      DataModel: oci://ghcr.io/telorun/data-model
+      Domain: oci://ghcr.io/telorun/domain-events
+      SQLite: oci://ghcr.io/telorun/sqlite
+      Ui: oci://ghcr.io/telorun/ui
+    aggregates:
+      Room:
+        description: A meeting room people can book.
+        avoid: [space, venue]
+        fields:
+          name: What people call it, such as Oak.
+          seats: How many people fit.
+          equipment: What is in it, such as a screen or a whiteboard.
+        states: [open, closed]
+    commands:
+      addRoom:
+        description: Adds a room people can book from then on.
+        actors: [officeManager]
+        changes: { Room: { to: [open] } }
+      changeRoom:
+        description: Corrects the name, seats or equipment of a room.
+        actors: [officeManager]
+        changes: { Room: {} }
+      closeRoom:
+        description: Takes a room out of use, for a repair for example.
+        actors: [officeManager]
+        changes: { Room: { from: [open], to: [closed] } }
+        publishes: [RoomClosed]
+      reopenRoom:
+        description: Puts a closed room back into use.
+        actors: [officeManager]
+        changes: { Room: { from: [closed], to: [open] } }
+    queries:
+      listRooms:
+        description: Every room with its seats and equipment, closed ones marked.
+        actors: [employee, officeManager]
+      getRoom:
+        description: One room and whether it is open.
+    events:
+      RoomClosed:
+        description: A room can no longer be used.
+        fields:
+          room: Room
+          reason: What the office manager wrote as the reason.
+    stores:
+      rooms:
+        kind: SQLite.Table
+        keeps: [Room]
+    screens:
+      roomsPage:
+        description: The list of rooms. The office manager also adds, changes, closes and reopens them here.
+        actors: [employee, officeManager]
+        uses: [listRooms, addRoom, changeRoom, closeRoom, reopenRoom]
+    rules:
+      roomNameIsUnique:
+        statement: No two rooms have the same name, whatever the upper and lower case.
+        appliesTo: [addRoom, changeRoom]
+        otherwise: Nothing is saved, and the form says that the name is taken.
+        examples:
+          otherCase: Oak exists, so OAK is refused.
+          closedRoom: Oak is closed, and a second Oak is still refused.
+          unchangedName: Oak is saved with more seats and the same name, which is accepted.
+      roomHasSeats:
+        statement: A room has at least one seat.
+        appliesTo: [addRoom, changeRoom]
+        otherwise: Nothing is saved, and the form points at the number of seats.
+        examples:
+          oneSeat: A room with 1 seat is accepted.
+          noSeats: A room with 0 seats is refused.
+  Bookings:
+    description: Decides who has which room and when.
+    manifest: bookings.yaml
+    imports:
+      Domain: oci://ghcr.io/telorun/domain-events
+      Mail: oci://ghcr.io/telorun/mail
+      Rooms: ./rooms.yaml
+      SQLite: oci://ghcr.io/telorun/sqlite
+      Ui: oci://ghcr.io/telorun/ui
+    aggregates:
+      RoomDay:
+        description: One room on one day with all its bookings. They change together, so two people can never take the same time.
+        fields:
+          room: Rooms.Room
+          day: The calendar day at the office.
+          bookings: [Booking]
+        entities:
+          Booking:
+            description: One person's claim to the room for a time.
+            avoid: [reservation, appointment]
+            fields:
+              title: What the meeting is about.
+              slot: TimeSlot
+              attendees: How many people come.
+              bookedBy: The employee who made it.
+            states: [booked, checkedIn, cancelled, released]
+    valueObjects:
+      TimeSlot:
+        description: A start and an end, on the quarter hour.
+        fields:
+          start: When the room is needed from.
+          end: When the room is free again.
+    commands:
+      bookRoom:
+        description: Books an open room for a time slot.
+        actors: [employee]
+        uses: [Rooms.getRoom]
+        changes: { Booking: { to: [booked] } }
+        publishes: [RoomBooked]
+      cancelBooking:
+        description: Gives the room back before the meeting.
+        actors: [employee, officeManager]
+        changes: { Booking: { from: [reserved], to: [cancelled] } }
+        publishes: [RoomFreed]
+      checkIn:
+        description: Says that the meeting takes place.
+        actors: [employee]
+        changes: { Booking: { from: [booked], to: [checkedIn] } }
+      releaseUnused:
+        description: Frees each room whose booking nobody checked in to.
+        schedule: Every five minutes.
+        changes: { Booking: { from: [booked], to: [released] } }
+        publishes: [RoomFreed]
+      cancelForClosedRoom:
+        description: Cancels the coming bookings of a room that was closed, one day at a time.
+        reactsTo: [Rooms.RoomClosed]
+        changes: { Booking: { from: [booked], to: [cancelled] } }
+        publishes: [RoomFreed]
+      notifyBooker:
+        description: Mails the person who booked what happened to the booking.
+        reactsTo: [RoomBooked, RoomFreed]
+        uses: [companyMail]
+    queries:
+      listBookings:
+        description: All rooms on one day with their bookings and free times.
+        actors: [employee, officeManager]
+        uses: [Rooms.listRooms]
+      listOwnBookings:
+        description: The coming bookings of the person who asks.
+        actors: [employee]
+    events:
+      RoomBooked:
+        description: Someone got a room.
+        fields:
+          booking: Booking
+          room: Rooms.Room
+          slot: TimeSlot
+          bookedBy: The employee and their mail address.
+      RoomFreed:
+        description: A booking ended before its time, and the room is free again.
+        fields:
+          booking: Booking
+          room: Rooms.Room
+          slot: TimeSlot
+          bookedBy: The employee and their mail address.
+          reason: Whether it was cancelled, not used, or the room was closed.
+    stores:
+      bookings:
+        kind: SQLite.Table
+        keeps: [RoomDay]
+    screens:
+      bookPage:
+        description: Shows the free times of every room on a day and books one. The office manager cancels here.
+        actors: [employee, officeManager]
+        uses: [listBookings, bookRoom, cancelBooking]
+      ownBookingsPage:
+        description: A person's coming bookings, to check in to or cancel.
+        actors: [employee]
+        uses: [listOwnBookings, checkIn, cancelBooking]
+    rules:
+      noOverlap:
+        statement: A room is never booked twice for the same time.
+        appliesTo: [bookRoom]
+        otherwise: Nothing is booked, and the page shows who has the room and until when.
+        exmaples:
+          backToBack: Oak is booked 09:00 to 10:00, and 10:00 to 11:00 can be booked.
+          partOverlap: Oak is booked 09:00 to 10:00, and 09:45 to 10:15 is refused.
+          sameMoment: Two people ask for the same time at once, and exactly one gets it.
+          cancelledTime: A cancelled booking leaves its time free to book.
+      slotLength:
+        statement: A booking lasts from 15 minutes to 4 hours and ends on the day it starts.
+        appliesTo: [bookARoom]
+        otherwise: Nothing is booked, and the form says how long a booking may be.
+        examples:
+          fourHours: 09:00 to 13:00 is accepted.
+          overFourHours: 09:00 to 13:15 is refused.
+          pastMidnight: 23:00 to 01:00 is refused.
+      bookingWindow:
+        statement: A room can be booked from now until 30 days ahead.
+        appliesTo: [bookRoom]
+        otherwise: Nothing is booked, and the page names the last day that can be booked.
+        examples:
+          lastDay: The 30th day from today is accepted.
+          dayTooFar: The 31st day from today is refused.
+          alreadyStarted: A slot that began a minute ago is refused.
+      openRoomsOnly:
+        statement: A closed room cannot be booked.
+        appliesTo: [bookRoom]
+        otherwise: Nothing is booked, and the page says that the room is closed.
+        examples:
+          closedRoom: Oak is closed, so booking it is refused.
+          reopenedRoom: Oak was reopened, so booking it is accepted.
+      seatsSuffice:
+        statement: A room is only booked for as many people as it seats.
+        appliesTo: [bookRoom]
+        otherwise: Nothing is booked, and the page offers larger rooms free at that time.
+        examples:
+          fullRoom: 8 people in a room with 8 seats is accepted.
+          oneTooMany: 9 people in a room with 8 seats is refused.
+      ownBookingsOnly:
+        statement: Only the person who booked can cancel, and the office manager can cancel any booking.
+        appliesTo: [cancelBooking]
+        otherwise: The booking stays, and the person is told that it is not theirs.
+        examples:
+          otherPerson: Ben cancels Ada's booking and is refused.
+          officeManager: The office manager cancels Ada's booking, which is accepted.
+      unusedIsReleased:
+        statement: A booking nobody checks in to within 15 minutes of its start is released.
+        appliesTo: [checkIn, releaseUnused]
+        otherwise: A later check-in is refused, since the room may already be someone else's.
+        severity: high
+        examples:
+          onTheMinute: A check-in 15 minutes after the start is accepted.
+          tooLate: A check-in 16 minutes after the start is refused.
+          checkedIn: A booking that was checked in to is never released.
+      closedRoomIsFreed:
+        statement: Closing a room cancels its coming bookings and leaves a meeting that has begun.
+        appliesTo: [cancelForClosedRoom]
+        otherwise: A booking that could not be cancelled is tried again and holds up no other.
+        examples:
+          comingBooking: Oak is closed at noon, and its booking at 15:00 is cancelled.
+          runningBooking: Oak is closed at noon, and the meeting since 11:30 goes on.
+      mailIsNotRequired:
+        statement: A booking stands even when its mail cannot be sent, and one event sends one mail.
+        appliesTo: [notifyBooker]
+        otherwise: The mail is tried again for a day, then given up and logged.
+        examples:
+          mailIsDown: Mail is down, and the room is booked all the same.
+          eventRepeated: The same event handled twice sends one mail.

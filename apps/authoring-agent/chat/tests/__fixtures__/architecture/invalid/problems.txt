@@ -1,0 +1,6 @@
+architecture: 5 problems
+contexts.Bookings.rules.noOverlap: "exmaples" is not a member of a rule
+contexts.Bookings.rules.unusedIsReleased: "severity" is not a member of a rule
+contexts.Bookings.rules.slotLength.appliesTo: no command, query or kind "bookARoom" in Bookings
+contexts.Bookings.imports: "./rooms.yaml" is a file; name the directory of a shared library, and leave out a library of this application
+contexts.Bookings.commands.cancelBooking.changes.Booking.from: Booking has no state "reserved"

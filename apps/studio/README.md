@@ -79,6 +79,43 @@ used instead.
 The setting is per workspace, and **Run** asks the workspace's control plane for
 the same version the module is edited against.
 
+## Architecture files
+
+A module's `architecture.yaml` (what it is) and `architecture.desired.yaml` (what
+it is to become) open from the file explorer in a tab with two views:
+
+- **Architecture**, the default: the module's parts and what they use and react
+  to, other modules and outside systems, and for each part its rules with their
+  examples, what it deals with, what can be done and asked, what it stores, its
+  screens, kinds and imports. Selecting a rule highlights what it applies to. A
+  module of one part opens inside it, and another module's box opens that module.
+- **Source**: the YAML. Both views show the same text, unsaved edits included. A
+  save that is refused keeps the text and shows why; the next edit, **Approve** or
+  **Discard** writes it again, unless the file was changed meanwhile: then it says
+  so and writes nothing. That holds for an edit not yet saved too. Copy your edit
+  and open the file again, or type on to save your text over the change.
+
+A target shows what it adds, changes, renames and removes against the
+`architecture.yaml` beside it, which in turn links to the target. **Missing**
+marks a name that leads nowhere and a file that does not exist, **Not tested** a
+rule with no test file, and **Not met** a rule the module does not keep now, with
+why. In a target, a missing file or test is marked only for what the built module
+holds too. Studio does not check
+the format; it says where a file does not parse. Neither file is a Telo manifest.
+The format is described in the
+[authoring agent](../authoring-agent/README.md#the-architecture-of-a-module)'s guide.
+
+The sidebar's **Architecture** section lists every application and shared library,
+and a **Workspace map** where there is more than one. With an agent that keeps
+architecture files, a proposal is a card in the chat and a target's tab holds
+**Approve**, **Request changes** and **Discard**. What a user does with them is in
+[Telo Studio](../../docs/studio.md#architecture-and-proposals).
+
+A specialist the agent delegates to shows in the chat as one card: its name, its
+task, how long it has been working and its answer. Where an empty workspace shows
+the turn as it builds, a working specialist is named there with its task, and the
+files specialists wrote are listed once the turn has ended.
+
 ## Development
 
 Run the Vite dev server on its own (browser-only, no native shell):

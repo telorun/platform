@@ -1,0 +1,140 @@
+kind: Telo.Application
+metadata:
+  name: ChatPromptCache
+  version: 1.0.0
+  description: |
+    The system prompt is cached, offline against the provider stub: it leaves as
+    one text part with a cache breakpoint, and the two turns of a conversation send the same bytes
+    up to the breakpoint — the tools, then that part.
+imports:
+  App: oci://ghcr.io/telorun/app@0.12.1#sha256-wH6E93o9pdEsGmLb0x1S7uMdBUXr7GdtrqveTdKSAdE
+  Fs: oci://ghcr.io/telorun/fs@0.17.1#sha256-yTpLX4hliPcCTwkwKi3U_KakbMIsogUa_P33JiT13PM
+  HttpClient: oci://ghcr.io/telorun/http-client@0.30.0#sha256-xtS3fDpBsmyIZo7WgMoNlYLMldA3GcG225wKWN_rBwI
+  Sse: oci://ghcr.io/telorun/sse-codec@0.19.0#sha256-s_uF7fi4J7ZATdYgeIRhAXhbX7QMp7FeK4jeAvnBMcE
+  Stream: oci://ghcr.io/telorun/stream@0.16.1#sha256-cu9FmcehPfL9yfZDpgh4eweuN9mW1OpbZyJRTNAj1kY
+  Assert: oci://ghcr.io/telorun/assert@0.26.2#sha256-FTuCbnqsYdPSL8wys7tsoOPJ_ohQNQCx0OPA1LUct3g
+variables:
+  scratch:
+    env: CHAT_TEST_PROMPT_CACHE_SCRATCH
+    type: string
+    x-telo-type: Telo.HostPath
+    default: apps/authoring-agent/chat/tests/.scratch/prompt-cache
+ports:
+  http: { env: TELO_TEST_PORT, protocol: http, default: 0 }
+  http2: { env: TELO_TEST_PORT_2, protocol: http, default: 0 }
+targets:
+  - !ref test
+---
+kind: HttpClient.Client
+metadata: { name: client }
+---
+kind: HttpClient.Request
+metadata: { name: call }
+client: !ref client
+---
+# One turn to its end.
+kind: Telo.Sequence
+metadata: { name: turn }
+inputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [conversationId, message]
+    properties: { conversationId: { type: string }, message: { type: string } }
+steps:
+  - name: start
+    invoke: !ref call
+    inputs:
+      url: !interpolate "http://127.0.0.1:${{ ports.http2 }}/chat"
+      method: POST
+      body:
+        conversationId: !cel "inputs.conversationId"
+        message: !cel "inputs.message"
+  - name: events
+    invoke: !ref call
+    inputs:
+      url: !interpolate "http://127.0.0.1:${{ ports.http2 }}/chat/${{ steps.start.result.body.turnId }}/events"
+      responseType: stream
+  - name: frames
+    invoke: { kind: Sse.Decoder }
+    inputs:
+      input: !cel "steps.events.result.body"
+  - name: all
+    timeout: 30000
+    invoke: { kind: Stream.Collect }
+    inputs:
+      input: !cel "steps.frames.result.records"
+outputs:
+  count: !cel "size(steps.all.result.items)"
+---
+kind: Telo.Sequence
+metadata: { name: test }
+with:
+  - kind: App.Instance
+    metadata: { name: stub }
+    source: ./__fixtures__/provider-stub/telo.yaml
+    ports: { http: !cel "ports.http" }
+targets: [ !ref stub ]
+steps:
+  - name: prepare
+    invoke: { kind: Fs.DirectoryCreation }
+    inputs:
+      path: !cel "string(variables.scratch)"
+      createParents: true
+  - name: reset
+    invoke: { kind: Fs.FileRemoval }
+    inputs:
+      path: !cel "string(variables.scratch)"
+      recursive: true
+  - name: agent
+    invoke:
+      kind: Telo.Sequence
+      with:
+        - kind: App.Instance
+          metadata: { name: agent }
+          source: ../../telo.yaml
+          ports: { http: !cel "ports.http2" }
+          needs:
+            agentState: { path: !cel "variables.scratch.joinPath('agent-state')" }
+          variables:
+            workspaceDir: !cel "variables.scratch.joinPath('workspace')"
+            hubMcpUrl: !interpolate "http://127.0.0.1:${{ ports.http }}/mcp"
+            modelEndpoint: !interpolate "http://127.0.0.1:${{ ports.http }}/v1"
+          secrets: { anthropicApiKey: stub-key }
+      targets: [ !ref agent ]
+      steps:
+        - name: conversation
+          invoke: !ref call
+          inputs: { url: !interpolate "http://127.0.0.1:${{ ports.http2 }}/conversations", method: POST }
+        - name: t1
+          invoke: !ref turn
+          inputs: { conversationId: !cel "steps.conversation.result.body.id", message: message t1 }
+        - name: t2
+          invoke: !ref turn
+          inputs: { conversationId: !cel "steps.conversation.result.body.id", message: message t2 }
+        - name: requests
+          invoke: !ref call
+          inputs: { url: !interpolate "http://127.0.0.1:${{ ports.http }}/requests" }
+      outputs:
+        requests: !cel "steps.requests.result.body.requests"
+  # The agent's own calls are the ones that declare tools: one for each turn.
+  - name: calls
+    value: !cel "steps.agent.result.requests.filter(r, size(r.tools) > 0)"
+  - name: verify
+    invoke: { kind: Assert.Equals }
+    inputs:
+      actual:
+        calls: !cel "size(steps.calls.result)"
+        system: !cel >-
+          steps.calls.result.map(r, r.system.map(part,
+            {'type': part.type, 'breakpoint': part.cache_control}))
+        samePrefix: !cel >-
+          json([steps.calls.result[0].tools, steps.calls.result[0].system])
+            == json([steps.calls.result[1].tools, steps.calls.result[1].system])
+      expected:
+        calls: 2
+        system:
+          - - { type: text, breakpoint: { type: ephemeral } }
+          - - { type: text, breakpoint: { type: ephemeral } }
+        samePrefix: true

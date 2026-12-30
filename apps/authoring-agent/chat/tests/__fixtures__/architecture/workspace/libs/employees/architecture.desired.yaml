@@ -1,0 +1,32 @@
+formatVersion: 1
+type: library
+name: Employees
+description: Knows who works here, for every application of the company.
+externalSystems:
+  companyDirectory: Holds the accounts of all employees.
+contexts:
+  Employees:
+    description: Finds a person and says whether they still work here.
+    manifest: telo.yaml
+    imports:
+      HttpClient: oci://ghcr.io/telorun/http-client
+    entities:
+      Employee:
+        description: A person who works or worked here.
+        avoid: [user, staff]
+        fields:
+          name: The full name.
+          mail: The company address.
+          leftOn: The last day, for someone who left.
+    queries:
+      findEmployee:
+        description: One person by mail address.
+        uses: [companyDirectory]
+    rules:
+      leaversAreHidden:
+        statement: Someone who left is never found.
+        appliesTo: [findEmployee]
+        otherwise: The answer is the same as for an unknown address.
+        examples:
+          lastDay: On their last day the person is still found.
+          dayAfter: The day after, the person is not found.

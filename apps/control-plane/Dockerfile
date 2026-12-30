@@ -17,10 +17,11 @@ WORKDIR /platform
 RUN corepack enable
 COPY . .
 # The packages of telo's that Studio links, installed and built in telo's workspace by its own lockfile.
+# The kernel is installed and not built: each package's `build` reads two of its sources and their dependency.
 RUN set -eu; \
     filters="$(node -p 'const s = require("./apps/studio/package.json"); Object.entries({ ...s.dependencies, ...s.devDependencies }).filter(([, v]) => v.startsWith("link:../../telo/")).map(([n]) => `--filter=${n}...`).join(" ")')"; \
     cd telo; \
-    pnpm install --frozen-lockfile $filters; \
+    pnpm install --frozen-lockfile $filters --filter=@telorun/kernel; \
     pnpm $filters run build
 # Not the root's install scripts: they install the whole of telo and stage the authoring agent's primer.
 RUN pnpm install --frozen-lockfile --ignore-scripts --filter "@telorun/studio"

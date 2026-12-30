@@ -26,8 +26,8 @@ metadata:
     whose window ended before it changed leaves it whole, and one whose window
     ends after removes it, its turns and their keys.
 imports:
-  Run: oci://ghcr.io/telorun/run@0.38.0#sha256-oVb2J7H-3ogoK321drmilB2IkWk_nIK8R-uMN3AgOvA
-  Mcp: oci://ghcr.io/telorun/mcp-client@0.21.1#sha256-Ih8ENUV0Qd8GAjfUaQ2l5JnDTxPzpiCuZEQe9skYJK8
+  Run: oci://ghcr.io/telorun/run@0.39.0#sha256-Oy86lK7tmF9ZoW6ur-Map5fsxTbaMCbeNLN6ht4ziF0
+  Mcp: oci://ghcr.io/telorun/mcp-client@0.21.2#sha256-RaXa77BiQYjBf-5eCr3zNQHLYlrexWAsroQqcpTG74Y
   Chat:
     source: ../
     resources:
@@ -38,15 +38,15 @@ imports:
     variables:
       workspaceDir: !cel "variables.libraryScratch.joinPath('workspace')"
       modelEndpoint: !interpolate "http://127.0.0.1:${{ ports.http }}/v1"
-  App: oci://ghcr.io/telorun/app@0.12.0#sha256-Vg8TwO8NGY42wwSD-B5QnftY_9s37gUmQft5jb7bNTs
-  Fs: oci://ghcr.io/telorun/fs@0.17.0#sha256-RB78JO0o48oqKKhuaE4LLgWJOLVfivVxbEIJVPCSrMU
-  HttpClient: oci://ghcr.io/telorun/http-client@0.29.0#sha256-sb2TXGAbciSvNlwjBPPacuj6FQcK8EgKdiu56n7agjA
-  Sse: oci://ghcr.io/telorun/sse-codec@0.18.0#sha256-AuMpsylb3SYNGmzga6jhaAsmgiaY-ET969B56cxesOU
-  Stream: oci://ghcr.io/telorun/stream@0.16.0#sha256-7nwvqN51GKvGZOer-IfutkG7FJubN-PnaWgIDvVdFgM
-  SQLite: oci://ghcr.io/telorun/sqlite@0.20.1#sha256-Np5Gksw6BG0GZcmi_ngx7G-AikdPPMsLu_zuaj66tRI
-  RecordStreamSql: oci://ghcr.io/telorun/record-stream-sql@0.16.0#sha256-G5ikZjcBaYf6sOdQr7e0ZDIaCxDgtSotY9HRbeWwYe0
-  Timer: oci://ghcr.io/telorun/timer@0.12.0#sha256-kxiNytY1JEHkKh5eT6inQ7FLvgZMdTiW3sGdEySR3Rk
-  Assert: oci://ghcr.io/telorun/assert@0.26.1#sha256-Poxm6ATRL3N5fQ3MWcYxJYRpwdvnTL8RyiYcX-QGOOo
+  App: oci://ghcr.io/telorun/app@0.12.1#sha256-wH6E93o9pdEsGmLb0x1S7uMdBUXr7GdtrqveTdKSAdE
+  Fs: oci://ghcr.io/telorun/fs@0.17.1#sha256-yTpLX4hliPcCTwkwKi3U_KakbMIsogUa_P33JiT13PM
+  HttpClient: oci://ghcr.io/telorun/http-client@0.30.0#sha256-xtS3fDpBsmyIZo7WgMoNlYLMldA3GcG225wKWN_rBwI
+  Sse: oci://ghcr.io/telorun/sse-codec@0.19.0#sha256-s_uF7fi4J7ZATdYgeIRhAXhbX7QMp7FeK4jeAvnBMcE
+  Stream: oci://ghcr.io/telorun/stream@0.16.1#sha256-cu9FmcehPfL9yfZDpgh4eweuN9mW1OpbZyJRTNAj1kY
+  SQLite: oci://ghcr.io/telorun/sqlite@0.20.3#sha256-HwovXkuIEphaPS6elUTH2IVBunlAiN6jarM4-WmQxvo
+  RecordStreamSql: oci://ghcr.io/telorun/record-stream-sql@0.16.1#sha256-wNYco4S_aQ3kikVs5tlTAiPkU4bbHwZIIlWsVX7fjhU
+  Timer: oci://ghcr.io/telorun/timer@0.12.1#sha256-XnF3HCe8O-U4McJn5eDKJMt8RKmNRBoosF2s_hpqfUY
+  Assert: oci://ghcr.io/telorun/assert@0.26.2#sha256-FTuCbnqsYdPSL8wys7tsoOPJ_ohQNQCx0OPA1LUct3g
 variables:
   scratch:
     env: CHAT_TEST_CONVERSATION_REMOVAL_SCRATCH

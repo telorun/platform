@@ -42,6 +42,7 @@ serde_json = "1"
 telo-agent-protocol = { path = "../../packages/agent-protocol" }
 telorun-application-archive = { path = "../../telo/packages/application-archive/rust" }
 telorun-deploy-protocol = { path = "../../telo/packages/deploy-protocol/rust" }
+telorun-egress-policy = { path = "../../telo/packages/egress-policy/rust" }
 telorun-http-transport = { path = "../../telo/packages/http-transport" }
 telorun-oci-client = { path = "../../telo/packages/oci-client/rust", default-features = false, features = ["tokio"] }
 telorun-release-signature = { path = "../../telo/packages/release-signature/rust" }

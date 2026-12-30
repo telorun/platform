@@ -7,7 +7,7 @@ metadata:
     agent's discovery runs offline. It serves the hub tools of `../hub-tools`
     at /mcp.
 imports:
-  Http: oci://ghcr.io/telorun/http-server@0.52.0#sha256-uIm9HE3f_jnxy52PupReuz3kc-TJwgQh8fJQTEIB3ew
+  Http: oci://ghcr.io/telorun/http-server@0.53.0#sha256-X-fi8H1PDLCIhoQomoRrCSQ79DkSvgCkcwXPCG0XrrE
   HubTools: ../hub-tools
 ports: { http: { env: PORT, default: 0, protocol: http } }
 targets:

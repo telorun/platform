@@ -44,7 +44,7 @@ metadata:
 # 0.129.0: the hub's `retry:` durations, which 0.128.0 refuses (verified by execution).
 # 0.131.0: the modules the chat library now imports; 0.129.0 reads their
 # handlers as `{∅}` and rejects the routes' catches (verified by execution).
-requires: { telo: ">=0.150.0" }
+requires: { telo: ">=0.151.0" }
 imports:
   Chat:
     source: ./chat
@@ -67,17 +67,17 @@ imports:
       maxCheckpointBytes: !cel "variables.maxCheckpointBytes"
       maxCheckpointFiles: !cel "variables.maxCheckpointFiles"
       maxAttachmentBytes: !cel "variables.maxAttachmentBytes"
-  Http: oci://ghcr.io/telorun/http-server@0.52.0#sha256-uIm9HE3f_jnxy52PupReuz3kc-TJwgQh8fJQTEIB3ew
+  Http: oci://ghcr.io/telorun/http-server@0.53.0#sha256-X-fi8H1PDLCIhoQomoRrCSQ79DkSvgCkcwXPCG0XrrE
   # `Mcp` and `Run` come from where the chat library takes them, so every
   # module in this graph has one origin. The hub's `retry:` needs the next
   # release; the import sync moves this pin to it.
-  Mcp: oci://ghcr.io/telorun/mcp-client@0.21.1#sha256-Ih8ENUV0Qd8GAjfUaQ2l5JnDTxPzpiCuZEQe9skYJK8
-  Octet: oci://ghcr.io/telorun/octet-codec@0.15.0#sha256-IJDPbWXa7FzzEzDej6byrI6cSukif79ROm60ca2kg-4
-  Sse: oci://ghcr.io/telorun/sse-codec@0.18.0#sha256-AuMpsylb3SYNGmzga6jhaAsmgiaY-ET969B56cxesOU
-  Stream: oci://ghcr.io/telorun/stream@0.16.0#sha256-7nwvqN51GKvGZOer-IfutkG7FJubN-PnaWgIDvVdFgM
-  Scheduler: oci://ghcr.io/telorun/scheduler@0.14.0#sha256-E2SHtsASYXc6JQ2zLeh5LdHPkIrEHv-ZnENwSn4XJAs
-  Log: oci://ghcr.io/telorun/log@0.4.0#sha256-tip1I6T0AePVEmeGBBEAG8cHDfu_3etz1SD9jTIZ5Eg
-  Otlp: oci://ghcr.io/telorun/otlp@0.11.0#sha256-V2su2TW2DZs9fXMV0IvXtYD2O0Mz3iBOqu5fhQpXLcc
+  Mcp: oci://ghcr.io/telorun/mcp-client@0.21.2#sha256-RaXa77BiQYjBf-5eCr3zNQHLYlrexWAsroQqcpTG74Y
+  Octet: oci://ghcr.io/telorun/octet-codec@0.16.0#sha256-T8KeNYDg8ZO90-mV4hjLfTEnjaaEyg5aVR2MwLd3YKw
+  Sse: oci://ghcr.io/telorun/sse-codec@0.19.0#sha256-s_uF7fi4J7ZATdYgeIRhAXhbX7QMp7FeK4jeAvnBMcE
+  Stream: oci://ghcr.io/telorun/stream@0.16.1#sha256-cu9FmcehPfL9yfZDpgh4eweuN9mW1OpbZyJRTNAj1kY
+  Scheduler: oci://ghcr.io/telorun/scheduler@0.14.1#sha256-IpewJesIpawiy2kOGE1oO262MSqXq9pQQJBKEac6QE0
+  Log: oci://ghcr.io/telorun/log@0.4.1#sha256-3tDPhBvK657gpwCj2aF5KwMc2fEMLnEQYZUg7gSMTFw
+  Otlp: oci://ghcr.io/telorun/otlp@0.11.1#sha256-MDhOXUEgj92mVHPiRTc7OelZ4BvvL9ZdajYexeZUubc
 ports: { http: { env: PORT, default: 8080, protocol: http } }
 # Where the agent keeps its own state: `agent.sqlite`, the turns' checkpoints
 # and the attachments. Outside the workspace, so nothing syncs it and SQLite

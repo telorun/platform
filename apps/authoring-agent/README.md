@@ -98,6 +98,56 @@ state had a directory of its own may still hold a `.telo-agent` directory:
 `GET /workspace`, the per-turn `WORKSPACE STATE:` listing and the `list_dir`
 tool leave it out, and Studio never syncs it in either direction.
 
+## The team
+
+The agent you talk to is a coordinator with a short prompt. It asks what only you
+know, hands each piece of work to a specialist and reports what came of it; it
+builds nothing itself, and only ends a build or discards a target (see The
+architecture of a module). Each specialist is an `Ai.Subagent` it starts with
+`run_subagent`, on the same `MODEL`, with a prompt of its own:
+
+| `subagent_type` | Does | Tools it is not given |
+| --- | --- | --- |
+| `architect` | proposes what is new, or a change to what a module is, and describes a module that exists, in its architecture files | `run_manifest` |
+| `kind_builder` | custom resource kinds with their tests | none |
+| `backend_builder` | feature libraries, storage, the API, tests, the server's wiring, probes, credentials by the device flow | none |
+| `frontend_builder` | pages, forms, listings, navigation, mounting the UI | none |
+| `reviewer` | judges what was built, and answers `green` or `blocked` with findings | `write_file`, `edit_file`, `apply_changes` and with it the `telo-edit` / `telo-file` blocks, `move_file`, `copy_file`, `delete_file` |
+
+A new application goes through the architect, then, once you approved its proposal,
+the builders it takes, one at a time in the order of the table, then the reviewer,
+with at most two rounds of fixes. A small edit is one builder and no review. A question about Telo or about
+the code goes to the builder that knows the subject, which then changes nothing.
+
+A specialist sees nothing of the conversation but the brief it is given, so two
+tools let it read for itself:
+
+- `read_user_messages` (no arguments) answers what you wrote and attached in this
+  conversation, word for word, the newest first and the message being answered
+  included: `message N of M`, the text, then an `attachment: <name>` line for each
+  file with the file itself. Within `MAX_TOOL_RESULT_BYTES` the newest is whole;
+  the oldest texts are cut, a last line says which, and their files still come.
+- `read_primer_topic` (`{ topic }`) answers one part of Telo's authoring primer
+  that is in no prompt, such as `queues` or `inbound-auth`. An unknown topic
+  answers with the list of them.
+
+**Which role knows what.** Telo's authoring primer is cut by its headings into
+what every builder is told, what one role is told beside it, and the topics.
+`scripts/authoring-primer-map.mjs` says where each heading goes.
+
+**One run starts at most 20 specialists.** At that limit the agent writes the same
+wrap-up as for a spent step budget, and `Continue.` goes on from the files.
+
+**What the turn shows of a specialist** is its `run_subagent` call and its answer.
+Its own tool calls are not in the turn's records: the files it changed, its checks
+and its runs are in the turn's summary, and its model calls in the turn's usage. A
+turn cut off while a specialist worked keeps the files it had written.
+
+**The spend of a stopped or failed turn is too low.** The model calls of a
+specialist are known only once the agent finishes, and they can be most of a turn.
+A turn that did not complete is charged without them, though at least its
+reservation, so `BUDGET_LIMIT` is not exact for it (see What an attempt is charged).
+
 ## Changing files — blocks, moves and copies
 
 The agent writes file text in its reply, not in a tool call: a fenced
@@ -112,7 +162,9 @@ SEARCH must occur exactly once, in order, as the earlier sections left it),
 changes naming one path compose in order, and every resulting text passes the
 credential scan. Any refusal leaves the workspace and the checkpoint as they
 were; otherwise one checkpoint entry per distinct path is recorded, the files
-are written in path order, and ONE `telo check` runs over all of them. The
+are written in path order, and ONE `telo check` runs over the manifests among
+them (the `.yaml` and `.yml` files), while the architecture files are checked for
+their own format. The
 result is `wrote <paths>` and the check. A patch that does not apply is
 `ERR_EDIT_SECTION_ABSENT`, `ERR_EDIT_SECTION_AMBIGUOUS` or
 `ERR_EDIT_BLOCK_MALFORMED`, leading with the change's position, its path and
@@ -129,15 +181,274 @@ the workspace or a source holding the state directory
 (`ERR_PATH_NOT_A_FILE`), before anything changes. A move is checkpointed as the
 removal of every source file and the creation of each at the destination, a copy
 as the creation of each destination file, in one call, so one revert undoes it.
+One move may replace its destination: an approved target onto the
+`architecture.yaml` beside it (see The architecture of a module). The result's
+`output` holds `checkMessages`, what the check says of an architecture file the call
+put at the destination, else an empty text.
 References in a moved or copied manifest are not rewritten, and the result says
 so.
+
+## The architecture of a module
+
+A **module** is an application or a shared library. Beside its `telo.yaml` it has up
+to two files, both in the format below:
+
+- `architecture.yaml`: what the module is.
+- `architecture.desired.yaml`: its **target**, the whole module as it is to become,
+  from the proposal until it is built.
+
+| Workspace | Files |
+| --- | --- |
+| One application at the root | `architecture.yaml` |
+| One application under `apps/` | `apps/<slug>/architecture.yaml` |
+| Several applications | one in each `apps/<slug>/` |
+| Shared libraries | one in each `libs/<slug>/` |
+
+A feature library of an application is a context of it and has no file of its own,
+and it cannot be called `architecture.yaml` or `architecture.desired.yaml`.
+
+**A path belongs to the module** whose `telo.yaml`, or target, is in the nearest
+directory above it. A directory called `tests` or `__fixtures__`, and everything
+beneath it, never holds a module: it belongs to the module around it. `.probes/` at
+the workspace root, with everything beneath it, belongs to none.
+
+**A module goes from proposal to built in four steps.**
+
+1. **Proposed.** The architect brings `architecture.yaml` up to date with the
+   manifests, copies it to the target and changes the copy. The turn ends.
+2. **Approved.** You approve the target's bytes (below).
+3. **Built.** The builders build what differs, and the reviewer judges it.
+4. **Done.** After a `green` review the agent moves the target onto
+   `architecture.yaml`, byte for byte.
+
+A small edit needs no proposal and leaves the file as it is. Asked for a **refresh**,
+the architect reads the manifests and rewrites `architecture.yaml`; it needs no
+approval and is not made while a target stands. An unapproved target stays in the
+workspace until it is approved or deleted, also when its conversation is deleted.
+
+### Approving a target
+
+A client approves with an ordinary message that is exactly one line and nothing else,
+with no attachment: `Approve architecture `, then the first 12 hex digits of the
+SHA-256 of the target file's bytes, and one more hash for each further target,
+separated by one space.
+
+```http
+POST /chat
+Content-Type: application/json
+
+{ "conversationId": "0c6f1c9e-6a0e-4c55-9a43-0f6c1f4f1f0b", "message": "Approve architecture eb85c7d25e9c" }
+
+200 OK
+{ "turnId": "0199b0de-7c1e-7d3a-8a51-3f1f7a2f7f10" }
+```
+
+The approval stands for those bytes in that conversation. A target edited afterwards,
+by the agent or by hand, needs another one; put back to the approved bytes, it is
+approved again. "Looks good" approves nothing. The agent gives the line in its reply,
+since a write of a target without a problem, and `telo_check` on one, end with it:
+
+```text
+wrote apps/room-booking/architecture.desired.yaml
+architecture: clean
+Approve architecture eb85c7d25e9c
+```
+
+| Event | The files | The approval |
+| --- | --- | --- |
+| Conversation deleted, truncated or expired | stay, an unapproved target included | goes with its turn |
+| Conversation branched | unchanged | copied; it stands while the file holds what was approved |
+| Proposing turn reverted | the target goes back to what it was | counts for the version it names, if that returns |
+| Build turn reverted | go back with the code, a target that was moved included | stands, so the build can run again |
+| Target edited by hand | the edit is kept | no longer matches |
+| Another conversation proposes for the same module | the target is replaced | the earlier approval no longer matches |
+| Another conversation or person | readable | needed there before a build |
+
+**While a target is not approved, no tool changes a file of its module.**
+`write_file`, `edit_file`, `apply_changes`, `move_file`, `copy_file` and `delete_file`
+are refused, whoever calls them, for every path they would write, remove, move or
+copy to; a change set is refused whole:
+
+```text
+ERR_ARCHITECTURE_NOT_APPROVED: apps/room-booking/architecture.desired.yaml is not approved in this conversation as it stands. Nothing was written. End the turn and ask the user to press Approve, or to send: Approve architecture eb85c7d25e9c
+```
+
+Not covered are other modules, the architecture files themselves, a whole module
+directory that is moved, copied or deleted, and what you do yourself: `POST
+/workspace` and a revert are never refused for it. A file reached through a symbolic
+link is judged by the path as written, not by where the link leads. A new application written without
+a target is not held up by this check either, but by the review. The check stops a
+mistaken or misled model, not hostile code: a manifest run under
+`ALLOW_MANIFEST_RUNS` runs as the agent's user.
+
+`move_file` puts a target onto the `architecture.yaml` beside it only when the target
+is approved, and is refused with the same code otherwise.
+
+**A rule is kept.** A change by a tool that would drop a rule `architecture.yaml` held
+when the turn started, or change its `statement`, `otherwise` or `examples`, is
+refused, and so is deleting the file, moving it alone or leaving it as YAML that does
+not parse:
+
+```text
+ERR_ARCHITECTURE_RULE_LOST: apps/room-booking/architecture.yaml would lose the rule Bookings.noOverlap. Nothing was written. Keep the rule as it is and say in its notMet what is wrong; a rule changes or goes by an approved target.
+```
+
+What the file held when the turn started is read from the turn's checkpoint, so a rule
+first written in a turn can still be corrected in it. A file whose YAML did not parse
+then protects nothing. Once a target was moved onto it in the turn, the target's rules
+are the ones kept.
+
+**Every write of either file goes through otherwise, and answers with every problem**,
+one line each, led by its place in the file. So do `telo_check` on one and a move or
+copy onto one, except the move of an approved target, which says nothing where there
+is none:
+
+```text
+wrote apps/room-booking/architecture.desired.yaml
+architecture: 3 problems
+contexts.Bookings.rules.noOverlap: "exmaples" is not a member of a rule
+contexts.Bookings.rules.slotLength.appliesTo: no command, query or kind "bookARoom" in Bookings
+contexts.Bookings.commands.cancelBooking.changes.Booking.from: Booking has no state "reserved"
+```
+
+Several files written together are each led by their path, and one last line approves
+every target among them that has no problem.
+
+### The format
+
+Both files are YAML, one document. The language is domain-driven: a **context** is one
+feature library or one shared library, an **aggregate** is what changes together, an
+**external system** is something the module talks to and nobody here owns.
+
+```yaml
+formatVersion: 1
+type: library
+name: Vat
+description: Adds the tax to a price, for every application of the company.
+contexts:
+  Vat:
+    description: Knows the tax rates and works out prices with tax.
+    manifest: telo.yaml
+    valueObjects:
+      Price:
+        description: An amount before and after tax.
+        fields:
+          net: The amount before tax.
+          gross: The amount with tax.
+    queries:
+      priceWithTax:
+        description: The price with tax, for an amount, a country and the day of the sale.
+        renamedFrom: addTax
+    rules:
+      rateIsKnown:
+        statement: Tax is only added where the country's rate on the day of the sale is known.
+        appliesTo: [priceWithTax]
+        otherwise: No price is answered, and the caller is told which country and day are missing.
+        examples:
+          oldRate: A sale of the day before a new rate began has the old rate.
+          unknownCountry: A sale to a country without a rate is refused.
+        tests: [tests/prices.yaml]
+        renamedFrom: knownCountriesOnly
+```
+
+**A name is the name in the manifests**, and the item's identity.
+
+- PascalCase: the module, contexts, aliases, model items, events and custom kinds.
+  camelCase: commands, queries, stores, screens, rules, fields, states, examples,
+  actors and external systems. All match `^[A-Za-z_][A-Za-z0-9_]*$`, and none is a
+  word CEL reserves.
+- A reference is a bare name in the same context, `Rooms.getRoom` in another context,
+  `Employees.findEmployee` in an imported library and
+  `RoomBooking.Bookings.listOwnBookings` in another application. Another application
+  can only be used: its events do not reach this one, and nothing here changes its
+  items.
+- Actors, external systems, fields and examples are `name: sentence`; everything else
+  is a map of members.
+- A list with nothing in it is left out, except `rules`.
+- A renamed item has the new name and `renamedFrom: <old name>`, which counts while
+  `architecture.yaml` still holds the old name. A context, a field, a state and an
+  example have none.
+- No value of a credential is written.
+
+**The file**
+
+| Member | Required | Form | Is |
+| --- | --- | --- | --- |
+| `formatVersion` | yes | `1` | the version of the format |
+| `type` | yes | `application` or `library` | what its `telo.yaml` is or will be |
+| `name` | yes | PascalCase | its `metadata.name` |
+| `description` | yes | sentence | what it is for |
+| `actors` | no | name: sentence | who asks something of it, a person's role or another program |
+| `externalSystems` | no | name: sentence | what it talks to and nobody here owns |
+| `applications` | no | PascalCase: directory, such as `../room-booking` | other applications of the workspace it calls over the network |
+| `contexts` | yes | PascalCase: context | one library each; a library has exactly one, of its own name |
+
+**A context**
+
+| Member | Required | Form | Is |
+| --- | --- | --- | --- |
+| `description` | yes | sentence | what it is responsible for |
+| `manifest` | yes | path | the file of its library; `telo.yaml` for a shared library, or for an application built as one file |
+| `imports` | no | alias: `oci://` reference without version and pin, or the directory of a shared library | the `imports:` of that manifest |
+| `aggregates`, `entities`, `valueObjects` | no | PascalCase: item | the model |
+| `commands`, `queries` | no | camelCase: item | exported operations, or routes of a generated API |
+| `events` | no | PascalCase: item | exported domain events |
+| `stores` | no | camelCase: item | the resources that keep data |
+| `screens` | no | camelCase: item | the page of that name; in a library, the exported screen |
+| `kinds` | no | PascalCase: item | its custom kinds |
+| `rules` | yes | camelCase: item | what must hold; `rules: {}` states that nothing does |
+
+Feature libraries of the same application are not listed under `imports`, since
+`contexts` holds them; naming a file there is a problem. The application's own
+`telo.yaml`, which starts them, is no context.
+
+**Items**
+
+| Item | Required | Optional |
+| --- | --- | --- |
+| Aggregate | `description`, `fields` | `avoid`: words nobody should use for it. `states`. `entities`: those that live only inside it, each as an entity |
+| Entity, a plain record | `description`, `fields` | `avoid`, `states` |
+| Value object | `description`, `fields` | `avoid` |
+| Command | `description` | who starts it: `actors`, `reactsTo` (events), `schedule` (when it runs by itself, in words). `changes`: each aggregate or entity it changes, with the states it goes `from` and `to`, or `{}`. `publishes`: events. `uses`: operations and external systems |
+| Query | `description` | `actors`, `uses` |
+| Event | `description`, `fields` | none |
+| Store | `kind`: `<Alias>.<Kind>`. `keeps`: model items | `description` |
+| Screen | `description`, `actors` | `uses`: operations |
+| Kind | `description`, `extends`: the kind it extends, `Telo.<Kind>` for a built-in one such as `Telo.Operation`, `<Alias>.<Kind>` for an imported one, a bare name for one of its context | `fields`: what whoever declares one writes. `codeReason`: that it is written in code, and why nothing else does |
+| Rule | `statement`, `appliesTo` (commands, queries or kinds of its context), `otherwise`: what happens when it would be broken | `examples`. `tests`: paths of its tests. `notMet`: what is wrong with it now |
+
+**A field** is a sentence, one item's name (`slot: TimeSlot`) or a list of them
+(`bookings: [Booking]`). A single PascalCase word is read as a name.
+
+**What the words promise**
+
+- An aggregate is read and changed as one, in one transaction.
+- A rule holds at every moment for every operation it applies to, simultaneous
+  requests included.
+- A reaction runs after the command that announced the event succeeded, at least once,
+  and its failure does not undo that command.
+- `to` alone creates; `from` alone only restricts.
+- `actors` are the only ones who may ask for the operation. One without them cannot be
+  asked for from outside.
+
+**A rule finds its test by name**: `tests/<context>-<rule>.yaml` in kebab-case, with
+one step per example, named as the example is. `tests` lists the paths where they lie
+elsewhere. A rule may have no examples; the architect gives every new or changed one
+some.
+
+**What is a problem**: YAML that does not parse or is not one document, a member or a
+value the format does not have, and a name that leads nowhere in the file — a context,
+an import, an application, an actor, a state or an item. A name inside an imported
+library or another application is not looked up. Not problems are what only looks
+unusual: contexts that use each other in a circle, an event nobody publishes, a
+command that changes two aggregates.
 
 ## Asking before building
 
 A request to build something new usually leaves decisions unmade — what the
 thing exposes, where its data lives, whether it needs auth. The agent surfaces
-those before it builds. A request that already answers everything material is
-built immediately: asking is conditional on something being unsaid, so a
+those before it proposes. A request that already answers everything material is
+proposed at once: asking is conditional on something being unsaid, so a
 specified request never pays for a round-trip. Neither does an edit, a fix, or a
 second request in a thread that already settled them.
 
@@ -148,7 +459,8 @@ where the specifics live: you cannot ask for a spreadsheet tab's column headers
 until you know which tab, and asking for everything at once produces compound
 questions ("provide: (1) the id, (2) the tab, (3) the headers, (4) the mapping")
 that are unanswerable in a text box. Three rounds is the ceiling; past it the
-agent builds with a stated assumption rather than asking again.
+agent goes on with a stated assumption rather than asking again. Being told to just
+build it waives the questions and never the approval of a proposal.
 
 Each round writes no files and ends with one fenced block:
 
@@ -210,6 +522,13 @@ empty workspace — a question the runtime can answer exactly and for free, and 
 that reads as not having looked. A tool the model must remember to call is a tool
 it sometimes will not; a message in the turn is not.
 
+**Every system prompt is cached**, the agent's and each specialist's. It is sent as
+one text part marked as a cache breakpoint, so the tools and the prompt are written
+to the model's prompt cache once and read back by every later model call that
+begins with the same bytes,
+within the cache's lifetime (five minutes, renewed on each read). Everything that
+moves from turn to turn is sent after it, never inside it.
+
 **It is told the time the same way.** Each turn also opens with a `CURRENT TIME:`
 message in UTC, so "last week" and "since Friday" resolve to real dates instead
 of guesses, and the agent reports the absolute range it resolved them to. It
@@ -234,7 +553,7 @@ exports, and only then wires the application:
 
 ```
 apps/todo/telo.yaml            # wiring only — imports, ports, targets
-apps/todo/ordering/telo.yaml   # Telo.Library — one domain area
+apps/todo/ordering.yaml        # Telo.Library — one domain area
 apps/todo/tests/telo.yaml      # Test.Suite over the files beside it
 apps/todo/tests/*.yaml         # one test per behaviour
 ```
@@ -262,15 +581,16 @@ vendor's URL written into it cannot be tested at all.
 throwaway probe. It is **off by default** and `ALLOW_MANIFEST_RUNS` turns it on;
 when off it refuses with `ERR_MANIFEST_RUNS_NOT_ALLOWED` and the agent falls back
 to checking manifests and asking questions it might otherwise have answered
-itself.
+itself. The result leads with `exit N`, then holds what the manifest printed; the log
+(`stderr:`) of a run that passed is left out, and only a failed one shows it.
 
 The default is the security boundary, not a preference, and the switch grants
 strictly more than "run the tests". A manifest the agent wrote is arbitrary
 code: it can declare a `Shell.Command`, read any file the container can, and
 reach the network **with whatever credentials that container holds**.
 `Shell.LocalHost.env` is an *overlay*, so a child inherits every operator
-variable except the ones named — provider keys are scrubbed, and whatever else
-is set is not, because a module cannot enumerate it. There is no narrower
+variable except the ones named — the provider keys and `AGENT_TOKEN` are unset,
+and whatever else is set is not, because a module cannot enumerate it. There is no narrower
 reading available: once a manifest can run, it can call your live third-party
 systems. So turn it on only where the person prompting owns the container — a
 per-session or co-resident agent in the user's own workspace, which is already
@@ -544,8 +864,8 @@ A turn that fails records no terminal record of its own: the journal marks the
 key failed with the error's code, message and data, and every reader is told.
 Its status is `running` while its key is open, `finished` once the key finished,
 `failed` once the key failed — including a turn whose process died, which the
-journal fails as `ERR_JOURNAL_WRITER_LOST` once its writer has been silent for 30
-seconds — and `aborted` when a user's abort failed it with
+journal fails as `ERR_JOURNAL_WRITER_LOST` once its writer has been silent for two
+minutes — and `aborted` when a user's abort failed it with
 `ERR_INVOKE_CANCELLED`. A shutdown cancels a turn the same way, and that turn
 stays `failed`, so it can be continued.
 
@@ -653,9 +973,29 @@ of a call does and adds its note as a user message, so a continued turn replays
 every attempt in order. The last recorded provider state is replayed only to an
 attempt running on the model that produced it, and never across a summary.
 `rebuildProjection` (exported by the chat library) projects a conversation again
-from its journal; `catchUpProjections` runs at boot and projects every turn a
+from its journal, its checkpoints and what its tools recorded (below);
+`catchUpProjections` runs at boot and projects every turn a
 migration left unprojected, and every turn whose projection was not taken at
 its ending — one a crash cut off.
+
+### What a turn's tools record
+
+The journal holds the agent's own tool calls. What a turn's summary and its spend
+need of a tool is recorded by the tool itself, in the `tool_outcomes` table,
+under the turn and the attempt it ran in — so it counts the same when the
+agent's subagent called it:
+
+| `type` | Recorded by | Holds |
+| --- | --- | --- |
+| `check` | `write_file`, `edit_file`, `telo_check`; for an architecture file `apply_changes`, `move_file` and `copy_file` too | the path and the exit code of `telo check`; of an architecture file 0 without a problem, else 1 |
+| `run` | `run_manifest` | the path and the manifest's exit code |
+| `discovery` | `find_kinds` | the usage of the model calls behind it |
+
+A row is written once the effect has happened and before the tool answers. A call
+cut off before that has no row, and no result in the journal. A
+continued turn keeps the rows of its earlier attempts; the rows go with their
+turn when it is removed and are copied with it into a branch. For a turn from
+before the table existed they are taken from its journal, once, at boot.
 
 ### Checkpoints
 
@@ -694,7 +1034,7 @@ kind and size come from its parent directory's listing. A directory at a
 over the byte bound is refused from its listed size; the one read of a file's
 content is the bounded capture read whose digest is the entry's "before".
 
-**Only those three tools are checkpointed.** A file a manifest writes when
+**Only those six tools are checkpointed.** A file a manifest writes when
 `run_manifest` runs it, or a writing `telo` subcommand an operator added to
 `teloVerbs`, changes the workspace outside the checkpoint: it is not in a turn's
 changes and a revert never touches it. The prompt tells the agent never to use
@@ -736,7 +1076,7 @@ its message with its code, since the message is all the model receives:
 | `ERR_FILE_NOT_TEXT` | `edit_file` on a file whose bytes are not UTF-8 text; nothing was written |
 | `ERR_WORKSPACE_BUSY` | The workspace lease stayed held through every retry (below); nothing was changed |
 | `ERR_PATH_OUTSIDE_WORKSPACE` | The path is inside the agent's state directory, or `delete_file` names the workspace root or a directory holding the state directory — refused before anything is listed, captured or removed (or the path is outside the workspace, as before) |
-| `ERR_PATH_NOT_A_FILE` | The path is not a regular file: a directory at a `write_file` / `edit_file` path, or a symbolic link, a device or a socket at any of the three tools' paths. A recursive delete of a tree holding such an entry is refused whole, naming the first one, and so is one whose root is a symbolic link — the link is never followed. Nothing was changed |
+| `ERR_PATH_NOT_A_FILE` | The path is not a regular file: a directory at a `write_file` / `edit_file` path, or a symbolic link, a device or a socket at any of the tools' paths. A recursive delete of a tree holding such an entry is refused whole, naming the first one, and so is one whose root is a symbolic link — the link is never followed. Nothing was changed |
 
 A `delete_file` on a directory without `recursive` is refused by the removal
 itself, as before.
@@ -838,8 +1178,8 @@ one hold — between the listing a revert's batch starts from, or a path's
 comparison, and that path's replacement — and is overwritten.
 
 **The summary.** Every ended turn's entry on the records route carries
-`summary`, projected from its checkpoint's confirmed entries and its records
-at every ending — completed, failed, aborted — and at boot for a turn a crash
+`summary`, projected from its checkpoint's confirmed entries, its records and
+what its tools recorded at every ending — completed, failed, aborted — and at boot for a turn a crash
 cut off:
 
 ```
@@ -849,18 +1189,31 @@ summary = { files, check, runs, usage }
 - `files` — one Change per path the turn changed on balance, each with
   `firstLine` (null for a deleted file, a non-comparable one and one the
   turn's diff budget did not reach) and `checkExitCode`: the exit code of the
-  last `write_file`, `edit_file` or `telo_check` result for that path (null
-  for a deleted file).
+  last `write_file`, `edit_file` or `telo_check` of that path, a subagent's
+  included (null for a deleted file, and for a file that is no `.yaml` or `.yml`
+  manifest, which is never checked). An architecture file has the outcome of its
+  own check, also from `apply_changes`, a move or a copy.
   Null for a turn that ran before the agent kept checkpoints.
 - `check` — `"failing"` when any created or modified file's known
   `checkExitCode` is non-zero; `"clean"` when every one is known and 0; null
   when the turn created and modified nothing, or when none failed and at least
   one such file has no check result.
-- `runs` — every `run_manifest` call that returned a result, in order, as
-  `{ path, exitCode }`. A call refused as a tool error is not a run.
-- `usage` — `{ promptTokens, completionTokens, totalTokens }` over every model
-  call of every attempt: the agent's steps, the naming call and the summary
-  call — what the turn's settled amount counts.
+- `runs` — every `run_manifest` call that ran a manifest to its exit, a
+  subagent's included, in order, as `{ path, exitCode }`. A call refused as a
+  tool error is not a run.
+- `usage` — `{ promptTokens, completionTokens, totalTokens }` over the model
+  calls of every attempt: the agent's steps, its subagents', the naming call,
+  the summary call and those behind `find_kinds` — what the attempts' settled
+  amounts count.
+
+**What an attempt is charged.** One that completed is charged every model call
+made for it. One that was aborted, failed or cut off is charged the calls of the
+agent itself, the naming and summary calls and those behind `find_kinds`, and at
+least its reservation. The calls a subagent made are known only once the
+agent finishes, so an attempt that did not complete lacks them, in its
+charge and in `usage` alike: `BUDGET_LIMIT` is not exact for such an attempt.
+Each attempt of a continued turn is settled on its own and charged only what was
+spent in it.
 
 **The history is bounded.** Every tool result feeds the model at most
 `MAX_TOOL_RESULT_BYTES` of text; a longer one keeps its first bytes and ends with
@@ -899,9 +1252,10 @@ failure is the `conversation-title` record's error and never fails the turn; the
 next new turn tries again. Characters are Unicode code points, so an emoji is
 never split by the cut or by a stripped quote or period.
 
-Every model call a turn makes — the agent's, the title's and the summary's, an
-unusable summary included — is in its records, in its settled budget amount and
-in the conversation's `totalTokens`.
+The agent's model calls, the title's and the summary's — an unusable summary
+included — are in the turn's records, in its settled budget amount and
+in the conversation's `totalTokens`; those behind `find_kinds` are in the last
+two.
 
 ### Retention
 
@@ -952,14 +1306,17 @@ client no longer seeds history, because the agent keeps it.
   auth: "none" | "bearer",
   features: ["conversations", "conversation-truncation", "conversation-branching",
              "turn-changes", "turn-revert", "turn-summary", "turn-conclusion",
-             "attachments"],
+             "attachments", "architecture"],
   manifestRuns: true | false,
   attachments: { maxBytes, maxPerMessage, mediaTypes: [...] }
 }
 ```
 
-`prompt.id` is the lowercase hex SHA-256 of the system prompt the agent runs
-with: `telo/docs/authoring-primer.md` and `chat/primer.md` joined by a newline. `features` says which surfaces a client may offer:
+`prompt.id` is the lowercase hex SHA-256 of the system prompts the agent runs
+with, joined by newlines: its own, a general subagent's, and those of `architect`,
+`kind_builder`, `backend_builder`, `frontend_builder` and `reviewer`. All but the
+general one say whether manifests may be run, so it differs with
+`ALLOW_MANIFEST_RUNS`. `features` says which surfaces a client may offer:
 `conversations` (the conversation routes, their refusals on `POST /chat`,
 export), `conversation-truncation` (`DELETE /conversations/{id}/turns`: Retry,
 Edit & resend, Delete from here), `conversation-branching`
@@ -967,9 +1324,10 @@ Edit & resend, Delete from here), `conversation-branching`
 (`GET /chat/{turnId}/changes`, and `changes` / `hunks` in the file tools'
 `output`), `turn-revert` (`POST /chat/{turnId}/revert`), `turn-summary`
 (`summary` and `revert` on the records route), `turn-conclusion` (a spent
-step budget ends in a wrap-up, its `finish` carrying `limit: "max-steps"`) and
+step budget ends in a wrap-up, its `finish` carrying `limit: "max-steps"`),
 `attachments` (the two attachment routes, `attachments` on `POST /chat` and on
-the `user-message` record). A
+the `user-message` record) and `architecture` (the agent keeps architecture files,
+holds a build to the approving line and refreshes them). A
 client ignores an entry it does not know
 and treats a missing one as unsupported. `manifestRuns` is `ALLOW_MANIFEST_RUNS`.
 `attachments` says what an upload may be, so a client can refuse a file before
@@ -994,9 +1352,9 @@ Variables:
 | `AGENT_STATE_DIR` | none | The agent's state directory — `agent.sqlite`, checkpoints, attachments (see above). Unset, it is `<TELO_HOST_STATE_DIR>/needs/agentState`; with neither set the agent refuses to start |
 | `MODEL` | `claude-haiku-5-5` | The Claude model every turn runs on. Changing it drops the recorded thinking on the next turn |
 | `MODEL_ENDPOINT` | `https://api.anthropic.com/v1` | The Anthropic Messages API endpoint, a gateway, or the local stub the tests use |
-| `HUB_MCP_URL` | `https://telo.sh/mcp` | The Telo hub's MCP endpoint, which discovery reads. Unreachable, a turn runs without the library index and logs a warning |
+| `HUB_MCP_URL` | `https://telo.sh/mcp` | The Telo hub's MCP endpoint, which discovery reads |
 | `RETENTION_DAYS` | `30` | Days a conversation may sit idle before it is deleted whole, and how long its removed turns then answer 410 rather than 404 (at least 1) |
-| `BUDGET_LIMIT` | `4000000` | Total tokens across all turns per window — the operator's spend cap. Exhausted, `POST /chat` answers 429 |
+| `BUDGET_LIMIT` | `30000000` | Total tokens across all turns per window — the operator's spend cap. Tokens read from the prompt cache count in full; building a small API with its reviews takes about 7 million. Exhausted, `POST /chat` answers 429 |
 | `MAX_CONTEXT_TOKENS` | `120000` | The context, in tokens, a conversation may reach before its older turns are summarized (see The model's history) (at least 8, so the summary's cap is at least 1 token) |
 | `MAX_TOOL_RESULT_BYTES` | `32768` | The most UTF-8 bytes of text one tool result feeds the model; a longer one is cut and marked `[truncated: …]` |
 | `MAX_CHECKPOINT_BYTES` | `16777216` | The most bytes of "before" copies one `write_file` / `edit_file` / `apply_changes` / `delete_file` / `move_file` / `copy_file` call may capture into its turn's checkpoint; over it the call is refused with `ERR_CHECKPOINT_TOO_LARGE` before anything changes |
@@ -1056,12 +1414,19 @@ The tools are the security boundary, and they are declared:
   editor's own `POST /workspace` is not scanned.
 - **Every tool result is text the model reads**: a write is `wrote <path>`
   then `check: clean` or one `file:line:col CODE message` line per
-  diagnostic; a read is the file as it is; a listing is one path per line; a
+  diagnostic, or `not checked: …` for a file that is no manifest; a read is the file as it is; a listing is one path per line; a
   command is its output. The structured result still rides the recorded
   tool-result record as `output` for clients.
-- **`telo check` runs automatically after every write and edit**, and its verdict
-  comes back in the tool result — so the agent validates its own output rather
-  than being asked to remember to.
+- **A module whose target the user has not approved is closed to every file tool**
+  (`ERR_ARCHITECTURE_NOT_APPROVED`), and a rule of its `architecture.yaml` is neither
+  dropped nor reworded (`ERR_ARCHITECTURE_RULE_LOST`); see The architecture of a
+  module.
+- **`telo check` runs automatically after every write and edit of a manifest**
+  (`.yaml`, `.yml`), and its verdict comes back in the tool result — so the agent
+  validates its own output rather than being asked to remember to. No other file,
+  a kind's `.mjs` controller for one, is given to `telo check`: the result is
+  `not checked: …`, `telo_check` named on one answers the same, and
+  `checkExitCode` is null.
 - **The `telo` tool may only invoke a subcommand in `teloVerbs`**, which defaults
   to the verbs that merely inspect: `check`, `cel`, `module`, `search`,
   `builtins` (the built-in vocabulary's exact field shapes, which the system
@@ -1084,18 +1449,16 @@ The tools are the security boundary, and they are declared:
   which *inspection* commands are available, while this one turns code execution
   on. Folding `run` into the list would hide a security decision inside a list
   read as a convenience.
-- **Every subprocess is execed without a shell and without provider keys** —
-  `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` are unset in the child, so a tool call cannot read them back out.
-- **Hub discovery** reads the live hub's MCP endpoint (`https://telo.sh/mcp`)
-  three ways, so the agent looks modules up live instead of from a frozen
-  list. A `LIBRARY INDEX:` message leads every turn: one line per library of
-  the publisher `hubPublisher` names (`ghcr.io/telorun`), read from the hub's
-  `list_libraries` tool — its concrete kinds and instances, and an `Abstracts:`
-  part naming, under each abstract contract a library declares, the modules
-  that implement it (a backend-only library has no line of its own) — held for an hour and served for a day past that while
-  the hub cannot be reached; a turn started with no index at all runs without
-  one and logs a warning. `get_kinds` returns the definitions of kinds the
-  agent names, with each module's `imports:` line. `find_kinds` takes needs in
+- **Every subprocess is execed without a shell, without provider keys and
+  without `AGENT_TOKEN`** — `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and
+  `AGENT_TOKEN` are unset in the child of `telo check`, the `telo` tool and
+  `run_manifest`, so a manifest the agent runs is not handed a key or the token
+  that opens the agent's own guarded routes. It is not a sandbox: code run as
+  the agent's user can still read what that user can.
+- **Hub discovery** reads the live hub's MCP endpoint (`https://telo.sh/mcp`),
+  so the agent looks modules up live instead of from a frozen list. `get_kinds`
+  returns the definitions of kinds the agent names, with each module's `imports:`
+  line, and `find_implementations` the backends of an abstract. `find_kinds` takes needs in
   plain words: a second agent on the low-effort model (`discoveryMaxSteps`
   model responses, 6 by default) searches the hub and names kinds, and their
   definitions are then fetched from the hub directly — the search results
@@ -1105,7 +1468,8 @@ The tools are the security boundary, and they are declared:
   a real service, and designing a library are hub tools (`guide_build_ui`,
   `guide_write_integration_tests`, `guide_design_library`) the agent calls
   before writing the first file of the work a guide covers; a guide the hub
-  adds is offered once its name joins the agent's list of hub tools.
+  adds is offered once its name joins the agent's list of hub tools, and a tool
+  the hub does not serve is not offered.
 
 A deployment whose callers are trusted can widen `teloVerbs` at the import.
 
@@ -1120,8 +1484,10 @@ asks for the state directory, and a non-interactive run refuses to start.
 
 The image is one self-contained artifact built on the Telo CLI image, with every
 controller pre-fetched by `telo install` so boot does no network I/O. Its build
-context holds the Telo half of the prompt only once `pnpm install` (or
-`node scripts/stage-authoring-primer.mjs`) has staged it:
+context holds what the prompts take from Telo's authoring primer only once
+`pnpm install` (or `node scripts/stage-authoring-primer.mjs`) has staged it under
+`chat/authoring-primer/`. Staging fails, naming the heading, when the primer and
+the map disagree, and naming the topic, when one is longer than a tool result:
 
 ```bash
 docker build -f apps/authoring-agent/Dockerfile -t telorun/authoring-agent .
@@ -1158,7 +1524,30 @@ its text whole, and that the call adds no usage. The provider stub serves the
 same tools at its own `/mcp`, so every other offline case points the hub there
 and no test reaches the network.
 
-`asks-before-building.yaml` is the one case that drives a real model: a vague request writes nothing and comes back with questions, then the answers build a small application whose last `telo check` is clean without asking again.
+`asks-before-building.yaml` is the one case of this suite that drives a real model: a vague request writes nothing and comes back with questions, the answers bring a proposal and no other file, without asking again, and the line that approves it builds a small application that checks clean.
+
+The architecture cases script tool calls turn by turn through
+`chat/tests/__fixtures__/scripted-agent`. `architecture-format.yaml` pins what a write,
+an edit, a change set, a copy and a check answer for the example files of
+`chat/tests/__fixtures__/architecture`; `architecture-modules.yaml` which module each
+path of its `module-paths.json` belongs to; `architecture-approval.yaml` what is
+refused before the approval, what approves, whose approval it is, and the move that
+ends a build with its revert; `architecture-rules.yaml` that a rule outlives every
+change but an approved target.
+
+`agent-token.yaml` starts a kernel that holds `AGENT_TOKEN` in its environment
+and asserts that a command the agent starts from it does not. `prompt-cache.yaml`
+asserts that the system prompt leaves as one part with a cache breakpoint, and
+that two turns send the same bytes up to it.
+
+`specialists.yaml` starts each of the five in one turn, against a hub that serves
+neither a guide nor `get_kinds` (`chat/tests/__fixtures__/bare-hub`), and asserts
+the tools each is offered, what its prompt holds, that the reviewer's blocks write
+nothing, and that `prompt.id` covers every prompt. `specialist-outcomes.yaml` pins
+that what a specialist checked, ran and spent is the turn's, in its summary, in a
+branch's copy and in its charge; `subagent-limit.yaml` the refusal past 20 and the
+prompt that overrules it; `user-messages.yaml` and `primer-topics.yaml` the two
+tools a specialist reads with.
 
 `boundary-auth.yaml`, `workspace-tools.yaml` and `turn-tracing.yaml` need no
 model either. The first pins the guard — 401 on every guarded route without the
@@ -1188,13 +1577,16 @@ conversation; a refused turn is continued inside the same turn with the note the
 model then receives; and every refusal of both routes answers its code.
 `reservation-settlement.yaml` boots it the same way and pins that a reservation is always given back or settled: an admission that fails after reserving answers with its own error, leaves its key removed and refunds; a turn whose projection fails at its ending is still settled; a continue that fails after reserving refunds.
 `projection-rebuild.yaml` imports the chat library and rebuilds the projection
-from the journal; `retention-sweep.yaml` imports it too and deletes an idle
+from the journal, the checkpoint and what the tools recorded; `retention-sweep.yaml` imports it too and deletes an idle
 conversation whole while an active one with old turns is untouched, including
 after a sweep or a deletion a crash cut short, and forgets a tombstone after
 the window. `turn-spend.yaml` and `tool-result-bound.yaml` import it as well:
 the first pins that the naming and summary calls are charged to their turn —
 an empty summary that failed the turn included —, the second that a 100 KB tool result reaches the model bounded while its
-`output` stays whole.
+`output` stays whole. `attempt-spend.yaml` pins that what a `find_kinds` call
+spent is charged once, to the attempt it happened in, and that a turn whose
+recorded outcomes cannot be read is still settled; `journaled-outcomes.yaml` that
+a turn from before `tool_outcomes` keeps its summary, also once it is continued.
 
 The conversation cases boot the application against the stub, which answers a
 naming call (instructions starting `You name conversations`) and a summary call
@@ -1242,7 +1634,7 @@ and then getting in, and, with the lease taken between two holds of a long
 revert and kept, every caller refused: both routes, the tool, and the long
 revert with what it had restored recorded.
 `checkpoint-removal.yaml` pins that deletion, truncation and the
-sweep remove a turn's checkpoint, and that a branch's copy outlives its source.
+sweep remove a turn's checkpoint and what its tools recorded, and that a branch's copy outlives its source.
 `attachments.yaml` uploads an image and a text file, sends them in a turn and
 reads what the model received and what the turn recorded; sends one long text
 file alone and reads the cut the model was given and the title's prompt; pins
@@ -1252,3 +1644,47 @@ and the branch's still readable.
 ```bash
 pnpm run telo apps/authoring-agent/test-suite-e2e.yaml
 ```
+
+### Live build cases
+
+`test-suite-live.yaml` measures what the agent builds. Each case under
+`chat/live/` sends one complete request to a real model in a scratch workspace of
+its own, empty unless the case changes an existing application:
+
+| Case | What is asked |
+| --- | --- |
+| `one-library.yaml` | an application with one feature library |
+| `screens.yaml` | an application with screens |
+| `two-contexts.yaml` | an application with two bounded contexts |
+| `edit-existing.yaml` | a change to an application already in the workspace |
+
+When a target waits after a turn, the case sends the line that approves every target as
+it is on disk, again when one was changed after its approval, at most three times; after a turn that spent its steps `Continue.`, at most
+three times. After the last turn it runs `telo check` on every `telo.yaml` and every
+`tests/telo.yaml` suite of the workspace itself. It fails when the last turn did not
+complete, the check is not clean, a suite fails or there is none, or nothing but architecture files changed. It records one JSON
+line: `case`, `model`, `status`, `error`, `limit`,
+`check`, `suite` (`passed`, `failed` or `none`), `suites` (each one's `path`,
+`passed` and `error`), `modules` (what the workspace's manifests import, each
+`oci://` reference once, without version and pin), `builtWithoutProposal` (whether an
+application was created that never had a target beside it), `targetMoved` (whether each
+approved target became the `architecture.yaml` beside it, null where none was approved),
+`elapsedSeconds`,
+`promptTokens`, `completionTokens`, `totalTokens`, and `cachedPromptTokens` and
+`cacheWritePromptTokens`, null when no call reported them. `tokensCover` and
+`cacheCovers` say whose calls these count: of finished turns every model call,
+except that what `find_kinds` read from the cache is unknown; of one that did not
+finish not the specialists'. The line is printed
+and written to `chat/live/.scratch/results/<case>.json`; a run of several cases
+drops the output of the ones that pass, so read the files:
+
+```bash
+ANTHROPIC_API_KEY=sk-ant-... pnpm run telo apps/authoring-agent/test-suite-live.yaml
+cat apps/authoring-agent/chat/live/.scratch/results/*.json
+```
+
+Run it from the directory that holds `apps/` and `telo/`. Name a case to run it
+alone (`… test-suite-live.yaml screens`). The cases skip themselves when
+`ANTHROPIC_API_KEY` is unset. The agent runs with `ALLOW_MANIFEST_RUNS` on, and
+both it and the case execute what the model wrote, so run them only where that is
+acceptable. They cost real tokens and no CI job runs them.

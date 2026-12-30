@@ -1,0 +1,167 @@
+kind: Telo.Application
+metadata:
+  name: ChatArchitectureRules
+  version: 1.0.0
+  description: |
+    The rules of an `architecture.yaml`, offline against the provider stub. A rule
+    first written in a turn can be corrected and reworded in it. From the next turn
+    on no tool drops it or changes its statement, otherwise or examples, nor deletes
+    the file, moves it away or leaves it unreadable: `ERR_ARCHITECTURE_RULE_LOST`
+    names the rule and nothing is written, also after another change of the same turn.
+    `notMet` comes and goes, and so does everything else of the file. A file whose
+    YAML did not parse when the turn started protects nothing. An approved target
+    may rename a rule and takes the place of the file, whose rules are then the
+    target's.
+imports:
+  Agent:
+    source: ./__fixtures__/scripted-agent
+    variables:
+      scratch: !cel "variables.scratch"
+      stubUrl: !interpolate "http://127.0.0.1:${{ ports.http }}"
+  App: oci://ghcr.io/telorun/app@0.12.1#sha256-wH6E93o9pdEsGmLb0x1S7uMdBUXr7GdtrqveTdKSAdE
+  Assert: oci://ghcr.io/telorun/assert@0.26.2#sha256-FTuCbnqsYdPSL8wys7tsoOPJ_ohQNQCx0OPA1LUct3g
+variables:
+  scratch:
+    env: CHAT_TEST_ARCHITECTURE_RULES_SCRATCH
+    type: string
+    x-telo-type: Telo.HostPath
+    default: apps/authoring-agent/chat/tests/.scratch/architecture-rules
+ports: { http: { env: TELO_TEST_PORT, protocol: http, default: 0 } }
+targets: [ !ref Agent.start, !ref test ]
+---
+kind: Telo.Sequence
+metadata: { name: test }
+with:
+  - kind: App.Instance
+    metadata: { name: stub }
+    source: ./__fixtures__/provider-stub/telo.yaml
+    ports: { http: !cel "ports.http" }
+targets: [ !ref stub ]
+steps:
+  - name: given
+    value:
+      # Two rules with examples, and one without.
+      geo: !include-text ./__fixtures__/architecture/workspace/libs/geo-distance/architecture.desired.yaml
+      vat: !include-text ./__fixtures__/architecture/workspace/libs/vat/architecture.yaml
+      vatTarget: !include-text ./__fixtures__/architecture/workspace/libs/vat/architecture.desired.yaml
+      statement: "statement: The distance is the shortest way over the globe, in whole kilometres or miles."
+      samePlace: "samePlace: Two equal places are 0 km apart."
+      nothing: "otherwise: Nothing is answered."
+  - name: prepare
+    invoke: !ref Agent.prepare
+    inputs:
+      files:
+        - { path: libs/geo/telo.yaml, text: "a: 1\n" }
+        - { path: libs/vat/telo.yaml, text: "a: 1\n" }
+        - { path: libs/vat/architecture.yaml, text: !cel "steps.given.result.vat" }
+        - { path: libs/broken/telo.yaml, text: "a: 1\n" }
+        - { path: libs/broken/architecture.yaml, text: !cel "steps.given.result.vat + 'a: b: c\\n'" }
+  - name: conversation
+    invoke: !ref Agent.conversation
+  - name: first
+    invoke: !ref Agent.turn
+    inputs:
+      conversation: !cel "steps.conversation.result.id"
+      message: describe the library
+      calls:
+        - { name: write_file, arguments: { path: libs/geo/architecture.yaml, content: !cel "replace(steps.given.result.geo, 'statement: The distance', 'statment: A distance')" } }
+        - { name: edit_file, arguments: { path: libs/geo/architecture.yaml, oldString: "statment: A distance", newString: "statement: A distance" } }
+        - { name: edit_file, arguments: { path: libs/geo/architecture.yaml, oldString: "statement: A distance", newString: "statement: The distance" } }
+        # Held when the turn started.
+        - { name: edit_file, arguments: { path: libs/vat/architecture.yaml, oldString: "No price is answered", newString: "Nothing is answered" } }
+        - { name: write_file, arguments: { path: libs/broken/architecture.yaml, content: !cel "replace(steps.given.result.vat, 'knownCountriesOnly', 'known')" } }
+  - name: refresh
+    invoke: !ref Agent.turn
+    inputs:
+      conversation: !cel "steps.conversation.result.id"
+      message: refresh it
+      calls: !cel >-
+        cel.bind(g, steps.given.result, cel.bind(file, 'libs/geo/architecture.yaml', [
+          {'name': 'edit_file', 'arguments': {'path': file, 'oldString': 'Measures the way', 'newString': 'Works out the way'}},
+          {'name': 'edit_file', 'arguments': {'path': file, 'oldString': g.statement, 'newString': 'statement: Any distance.'}},
+          {'name': 'edit_file', 'arguments': {'path': file, 'oldString': g.nothing, 'newString': 'otherwise: Zero is answered.'}},
+          {'name': 'edit_file', 'arguments': {'path': file, 'oldString': g.samePlace, 'newString': 'samePlace: Equal places are together.'}},
+          {'name': 'apply_changes', 'arguments': {'changes': [{'path': 'libs/geo/telo.yaml', 'content': 'a: 2\n'},
+            {'path': file, 'content': replace(g.geo, 'shortestWay:', 'anyWay:')}]}},
+          {'name': 'write_file', 'arguments': {'path': file, 'content': regexReplace(g.geo, '    rules:.*', '    rules: {}\n', 's')}},
+          {'name': 'write_file', 'arguments': {'path': file, 'content': g.geo + 'a: b: c\n'}},
+          {'name': 'delete_file', 'arguments': {'path': file}},
+          {'name': 'move_file', 'arguments': {'path': file, 'destination': 'libs/geo/old.yaml'}},
+          {'name': 'edit_file', 'arguments': {'path': file, 'oldString': g.nothing, 'newString': g.nothing + '\n        notMet: It is a mile short.'}}]))
+  - name: refreshed
+    invoke: !ref Agent.files
+    inputs: { paths: [libs/geo/architecture.yaml, libs/geo/telo.yaml, libs/geo/old.yaml] }
+  - name: repaired
+    invoke: !ref Agent.turn
+    inputs:
+      conversation: !cel "steps.conversation.result.id"
+      message: it holds again
+      calls:
+        - { name: edit_file, arguments: { path: libs/geo/architecture.yaml, oldString: "\n        notMet: It is a mile short.", newString: "" } }
+  # ── an approved target renames a rule ────────────────────────────────────
+  - name: propose
+    invoke: !ref Agent.turn
+    inputs:
+      conversation: !cel "steps.conversation.result.id"
+      message: propose
+      calls:
+        - { name: write_file, arguments: { path: libs/vat/architecture.desired.yaml, content: !cel "steps.given.result.vatTarget" } }
+  - name: approve
+    invoke: !ref Agent.turn
+    inputs: { conversation: !cel "steps.conversation.result.id", message: Approve architecture 9252d71313d9 }
+  - name: end
+    invoke: !ref Agent.turn
+    inputs:
+      conversation: !cel "steps.conversation.result.id"
+      message: end the build
+      calls:
+        - { name: move_file, arguments: { path: libs/vat/architecture.desired.yaml, destination: libs/vat/architecture.yaml } }
+        - { name: edit_file, arguments: { path: libs/vat/architecture.yaml, oldString: "        tests: [tests/prices.yaml]", newString: "        tests: [tests/vat-rate-is-known.yaml]" } }
+        - { name: edit_file, arguments: { path: libs/vat/architecture.yaml, oldString: "rateIsKnown:", newString: "rate:" } }
+  - name: refusals
+    value: !cel >-
+      ['libs/geo/architecture.yaml would lose the rule GeoDistance.shortestWay.',
+       'libs/geo/architecture.yaml would lose the rules GeoDistance.shortestWay, GeoDistance.placesExist.',
+       'libs/geo/architecture.yaml would lose the rules GeoDistance.shortestWay, GeoDistance.placesExist, since the YAML does not parse: Nested mappings are not allowed in compact mappings at line 32, column 4.',
+       'libs/vat/architecture.yaml would lose the rule Vat.knownCountriesOnly.',
+       'libs/vat/architecture.yaml would lose the rule Vat.rateIsKnown.']
+        .map(r, 'ERR_ARCHITECTURE_RULE_LOST: ' + r + ' Nothing was written. Keep the rule as it is and say in its notMet what is wrong; '
+          + 'a rule changes or goes by an approved target.')
+  - name: assert
+    invoke: { kind: Assert.Equals }
+    inputs:
+      actual:
+        first: !cel "steps.first.result.results"
+        refresh: !cel "steps.refresh.result.results"
+        refreshed: !cel "steps.refreshed.result.texts"
+        repaired: !cel "steps.repaired.result.results"
+        end: !cel "steps.end.result.results"
+      expected:
+        first:
+          - "wrote libs/geo/architecture.yaml\narchitecture: 2 problems\ncontexts.GeoDistance.rules.shortestWay: is missing required property 'statement'\ncontexts.GeoDistance.rules.shortestWay: \"statment\" is not a member of a rule"
+          - "wrote libs/geo/architecture.yaml\narchitecture: clean"
+          - "wrote libs/geo/architecture.yaml\narchitecture: clean"
+          - !cel "steps.refusals.result[3]"
+          - "wrote libs/broken/architecture.yaml\narchitecture: clean"
+        refresh:
+          - "wrote libs/geo/architecture.yaml\narchitecture: clean"
+          - !cel "steps.refusals.result[0]"
+          - !cel "steps.refusals.result[0]"
+          - !cel "steps.refusals.result[0]"
+          - !cel "steps.refusals.result[0]"
+          - !cel "steps.refusals.result[1]"
+          - !cel "steps.refusals.result[2]"
+          - !cel "steps.refusals.result[1]"
+          - !cel "steps.refusals.result[1]"
+          - "wrote libs/geo/architecture.yaml\narchitecture: clean"
+        refreshed:
+          - !cel >-
+            replace(replace(steps.given.result.geo, 'Measures the way', 'Works out the way'),
+              steps.given.result.nothing, steps.given.result.nothing + '\n        notMet: It is a mile short.')
+          - "a: 1\n"
+          - null
+        repaired: ["wrote libs/geo/architecture.yaml\narchitecture: clean"]
+        end:
+          - moved libs/vat/architecture.desired.yaml to libs/vat/architecture.yaml (1 files); references to it were not updated
+          - "wrote libs/vat/architecture.yaml\narchitecture: clean"
+          - !cel "steps.refusals.result[4]"

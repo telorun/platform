@@ -106,14 +106,25 @@ function delta(part: AgentStreamPart): string {
   return typeof value === "string" ? value : "";
 }
 
-/** Fold one record of a turn into the transcript. */
-export function applyRecord(messages: ChatMessage[], turnId: string, record: JournalRecord): ChatMessage[] {
+/** Fold one record of a turn into the transcript. `receivedAt` is when a record
+ *  arrived from the running turn's stream; the records route carries no times. */
+export function applyRecord(
+  messages: ChatMessage[],
+  turnId: string,
+  record: JournalRecord,
+  receivedAt?: number,
+): ChatMessage[] {
   // Every record moves the turn's resume point, the ones with nothing to render
   // included.
-  return withAssistant(fold(messages, turnId, record), turnId, (m) => ({ ...m, lastRecordId: record.id }));
+  return withAssistant(fold(messages, turnId, record, receivedAt), turnId, (m) => ({ ...m, lastRecordId: record.id }));
 }
 
-function fold(messages: ChatMessage[], turnId: string, record: JournalRecord): ChatMessage[] {
+function fold(
+  messages: ChatMessage[],
+  turnId: string,
+  record: JournalRecord,
+  receivedAt: number | undefined,
+): ChatMessage[] {
   const part = record.data;
   switch (part.type) {
     case "user-message": {
@@ -161,6 +172,7 @@ function fold(messages: ChatMessage[], turnId: string, record: JournalRecord): C
           name: call.name ?? "tool",
           args: call.arguments,
           state: "running",
+          ...(receivedAt === undefined ? {} : { startedAt: receivedAt }),
         }),
       }));
     }

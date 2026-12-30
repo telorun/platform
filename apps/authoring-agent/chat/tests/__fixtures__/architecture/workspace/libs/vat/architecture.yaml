@@ -1,0 +1,23 @@
+formatVersion: 1
+type: library
+name: Vat
+description: Adds the tax to a price, for every application of the company.
+contexts:
+  Vat:
+    description: Knows the tax rates and works out prices with tax.
+    manifest: telo.yaml
+    valueObjects:
+      Price:
+        description: An amount before and after tax.
+        fields:
+          net: The amount before tax.
+          gross: The amount with tax.
+    queries:
+      addTax:
+        description: The price with tax, for an amount and a country.
+    rules:
+      knownCountriesOnly:
+        statement: Tax is only added for a country whose rate is known.
+        appliesTo: [addTax]
+        otherwise: No price is answered, and the caller is told which country is missing.
+        tests: [tests/prices.yaml]

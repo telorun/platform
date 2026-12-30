@@ -39,7 +39,9 @@ metadata:
         request that carries its result gets a text reply;
       - a message containing `STUB_CALLS:<base64 of a JSON list of
         {name, arguments}>` asks for exactly those tool calls, and the request
-        that carries their results gets a text reply;
+        that carries their results gets a text reply; `STUB_TURN_CALLS:<the same>`
+        does so for every message carrying it, whatever the conversation called
+        before, so each turn of one conversation can be scripted;
       - a message containing `STUB_REPLY:<base64 of a UTF-8 text>` makes the
         FIRST model call of a turn (a request holding no assistant message)
         write exactly that text — fences included — before any tool calls
@@ -50,7 +52,8 @@ metadata:
       - anything else gets a text reply.
     Every agent reply carries a signed thinking block, so the agent records and
     replays provider state. Every request body is kept in order; GET /requests
-    returns it with `input` and `instructions` aliases for test assertions.
+    returns it with its `system` blocks as sent and `input` and `instructions`
+    aliases for test assertions.
     It also serves the hub tools of `../hub-tools` at /mcp, so a test's agent
     discovers offline against the same port.
 imports:
@@ -184,11 +187,21 @@ steps:
             inputs:
               sql: "SELECT COUNT(*) AS n FROM releases WHERE through_id >= ?"
               bindings: [ !cel "steps.record.result.rows[0].id" ]
+  # The calls of the last message that scripts its own turn, until a result follows it.
+  - name: turnCalls
+    value: !cel >-
+      steps.kind.result != 'agent' || !steps.request.result.contains('STUB_TURN_CALLS:') ? []
+        : cel.bind(texts, inputs.body.messages.map(m, json(m)),
+            cel.bind(last, enumerate(texts).filter(e, e.value.contains('STUB_TURN_CALLS:')).map(e, e.index),
+              size(last) == 0 || slice(texts, last[size(last) - 1] + 1, size(texts)).exists(t, t.contains('"type":"tool_result"')) ? []
+                : cel.bind(directives, regexExtractAll(texts[last[size(last) - 1]], 'STUB_TURN_CALLS:[A-Za-z0-9+/=]+'),
+                    parseJson(base64Decode(directives[size(directives) - 1].substring(16))))))
   - name: scripted
     value: !cel >-
       cel.bind(directive, regexExtract(steps.request.result, 'STUB_CALLS:[A-Za-z0-9+/=]+'),
         steps.kind.result != 'agent' || directive == '' || steps.request.result.contains('"type":"tool_result"') ? []
           : parseJson(base64Decode(directive.substring(11))))
+      + steps.turnCalls.result
   - name: titleReply
     value: !cel >-
       cel.bind(directive, regexExtract(steps.request.result, 'STUB_TITLE_REPLY:[A-Za-z0-9+/=]+'),
@@ -352,6 +365,7 @@ routes:
                     'messages': has(body.messages) ? body.messages : [],
                     'tools': has(body.tools) ? body.tools : [],
                     'tool_choice': has(body.tool_choice) ? body.tool_choice : null,
+                    'system': has(body.system) ? body.system : null,
                     'instructions': has(body.system) ? join(body.system.map(s, s.text), '\n') : '',
                     'input': has(body.messages) ? body.messages : []
                   }))

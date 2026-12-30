@@ -63,6 +63,22 @@ describe("the empty workspace's view of the latest turn", () => {
     ]);
   });
 
+  it("lists an ended turn's files from its summary, a specialist's included", () => {
+    const summary = {
+      files: [
+        { ...change("app/telo.yaml", "created"), firstLine: 1, checkExitCode: 0 },
+        { ...change("app/old.yaml", "deleted"), firstLine: null, checkExitCode: null },
+      ],
+      check: "clean" as const,
+      runs: [],
+      usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+    };
+    const parts = [{ kind: "tool" as const, tool: tool({ name: "run_subagent" }) }];
+    expect(buildProgress([ask("x"), reply({ completed: true, parts, summary })], "idle", null)?.files).toEqual([
+      "app/telo.yaml",
+    ]);
+  });
+
   it("says how an ended turn ended", () => {
     const outcome = (m: AssistantMessage, status: "idle" | "error" = "idle", error: string | null = null) => {
       const phase = buildProgress([ask("x"), m], status, error)?.phase;

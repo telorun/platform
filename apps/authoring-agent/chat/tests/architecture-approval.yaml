@@ -1,0 +1,283 @@
+kind: Telo.Application
+metadata:
+  name: ChatArchitectureApproval
+  version: 1.0.0
+  description: |
+    A module whose target the user has not approved is closed to every tool, offline
+    against the provider stub. While the target of `apps/shop` waits, each writing
+    tool is refused inside the module, for main as for a specialist, a file of its
+    `tests/` and one coming from `.probes/` included, and a change set is refused
+    whole; another module, `.probes/`, a copy out of the module and a whole module
+    directory stay open. "Looks good", and the approving line among other words,
+    approve nothing. The exact line opens it, one line with several hashes each
+    module it names, in this conversation, in a branch of it and for those bytes: an
+    edit of the target closes it again until the edit is undone, another conversation
+    and a branch without the approving turn stay closed. The move that ends a build
+    takes the approved bytes, and is refused for a target that is not approved; a
+    revert of the build brings both files back, and the build runs again without
+    another approval.
+imports:
+  Agent:
+    source: ./__fixtures__/scripted-agent
+    variables:
+      scratch: !cel "variables.scratch"
+      stubUrl: !interpolate "http://127.0.0.1:${{ ports.http }}"
+  App: oci://ghcr.io/telorun/app@0.12.1#sha256-wH6E93o9pdEsGmLb0x1S7uMdBUXr7GdtrqveTdKSAdE
+  HttpClient: oci://ghcr.io/telorun/http-client@0.30.0#sha256-xtS3fDpBsmyIZo7WgMoNlYLMldA3GcG225wKWN_rBwI
+  Assert: oci://ghcr.io/telorun/assert@0.26.2#sha256-FTuCbnqsYdPSL8wys7tsoOPJ_ohQNQCx0OPA1LUct3g
+variables:
+  scratch:
+    env: CHAT_TEST_ARCHITECTURE_APPROVAL_SCRATCH
+    type: string
+    x-telo-type: Telo.HostPath
+    default: apps/authoring-agent/chat/tests/.scratch/architecture-approval
+ports: { http: { env: TELO_TEST_PORT, protocol: http, default: 0 } }
+targets: [ !ref Agent.start, !ref test ]
+---
+# The line that approves targets, from their texts.
+kind: Telo.Function
+metadata: { name: line }
+params:
+  - { name: targets, schema: { type: array, items: { type: string } } }
+returns: { schema: { type: string } }
+body: !cel "'Approve architecture ' + join(targets.map(t, slice(sha256(t), 0, 12)), ' ')"
+---
+kind: Telo.Function
+metadata: { name: refusal }
+params:
+  - { name: path, schema: { type: string } }
+  - { name: target, schema: { type: string } }
+returns: { schema: { type: string } }
+body: !cel >-
+  'ERR_ARCHITECTURE_NOT_APPROVED: ' + path + ' is not approved in this conversation as it stands. Nothing was written. '
+    + 'End the turn and ask the user to press Approve, or to send: ' + Self.line([target])
+---
+kind: Telo.Sequence
+metadata: { name: test }
+with:
+  - kind: App.Instance
+    metadata: { name: stub }
+    source: ./__fixtures__/provider-stub/telo.yaml
+    ports: { http: !cel "ports.http" }
+targets: [ !ref stub ]
+steps:
+  - name: given
+    value:
+      shop: !include-text ./__fixtures__/architecture/workspace/apps/desk-booking/architecture.desired.yaml
+      money: !include-text ./__fixtures__/architecture/workspace/libs/money/architecture.desired.yaml
+      write: [ { name: write_file, arguments: { path: apps/shop/orders.yaml, content: "a: 1\n" } } ]
+      end: { name: move_file, arguments: { path: apps/shop/architecture.desired.yaml, destination: apps/shop/architecture.yaml } }
+  - name: prepare
+    invoke: !ref Agent.prepare
+    inputs:
+      files:
+        - { path: apps/shop/telo.yaml, text: "shop: 1\n" }
+        - { path: apps/shop/pages/home.yaml, text: "home: 1\n" }
+        - { path: apps/shop/architecture.yaml, text: "built: 1\n" }
+        - { path: apps/other/telo.yaml, text: "other: 1\n" }
+        - { path: libs/money/telo.yaml, text: "money: 1\n" }
+  - name: conversation
+    invoke: !ref Agent.conversation
+  # ── the target waits ─────────────────────────────────────────────────────
+  - name: proposal
+    invoke: !ref Agent.turn
+    inputs:
+      conversation: !cel "steps.conversation.result.id"
+      message: propose
+      calls:
+        - { name: write_file, arguments: { path: apps/shop/architecture.desired.yaml, content: !cel "steps.given.result.shop" } }
+        - { name: write_file, arguments: { path: libs/money/architecture.desired.yaml, content: !cel "steps.given.result.money" } }
+        - { name: write_file, arguments: { path: .probes/sheet.yaml, content: "probe: 1\n" } }
+  - name: closed
+    invoke: !ref Agent.turn
+    inputs:
+      conversation: !cel "steps.conversation.result.id"
+      message: Looks good. Build it.
+      calls:
+        - { name: write_file, arguments: { path: ./apps//shop/telo.yaml, content: "a: 1\n" } }
+        - { name: edit_file, arguments: { path: apps/shop/telo.yaml, oldString: "shop: 1", newString: "shop: 2" } }
+        - name: apply_changes
+          arguments:
+            changes:
+              - { path: apps/other/extra.yaml, content: "a: 1\n" }
+              - { path: apps/shop/orders.yaml, content: "a: 1\n" }
+        - { name: delete_file, arguments: { path: apps/shop/telo.yaml } }
+        - { name: delete_file, arguments: { path: apps/shop/pages, recursive: true } }
+        - { name: move_file, arguments: { path: apps/shop/pages, destination: apps/other/pages } }
+        - { name: move_file, arguments: { path: .probes/sheet.yaml, destination: apps/shop/sheet.yaml } }
+        - { name: copy_file, arguments: { path: apps/other/telo.yaml, destination: apps/shop/copied.yaml } }
+        - { name: write_file, arguments: { path: apps/shop/tests/telo.yaml, content: "a: 1\n" } }
+        - !cel "steps.given.result.end"
+  - name: specialist
+    invoke: !ref Agent.turn
+    inputs:
+      conversation: !cel "steps.conversation.result.id"
+      message: have it built
+      calls:
+        - name: run_subagent
+          arguments:
+            subagent_type: backend_builder
+            prompt: !cel "'TASK-BUILD STUB_CALLS:' + base64Encode(json(steps.given.result.write))"
+  - name: sent
+    invoke: { kind: HttpClient.Request, client: { kind: HttpClient.Client } }
+    inputs: { url: !interpolate "http://127.0.0.1:${{ ports.http }}/requests" }
+  - name: open
+    invoke: !ref Agent.turn
+    inputs:
+      conversation: !cel "steps.conversation.result.id"
+      message: elsewhere
+      calls:
+        - { name: write_file, arguments: { path: apps/other/telo.yaml, content: "other: 2\n" } }
+        - { name: write_file, arguments: { path: .probes/more.yaml, content: "probe: 2\n" } }
+        - { name: copy_file, arguments: { path: apps/shop/telo.yaml, destination: apps/other/from-shop.yaml } }
+        - { name: copy_file, arguments: { path: apps/shop, destination: apps/shop-copy } }
+        - { name: delete_file, arguments: { path: apps/shop-copy, recursive: true } }
+  - name: unchanged
+    invoke: !ref Agent.files
+    inputs: { paths: [apps/shop/telo.yaml, apps/shop/pages/home.yaml, apps/shop/orders.yaml, apps/shop/sheet.yaml, apps/shop/copied.yaml, apps/shop/tests/telo.yaml, apps/shop/architecture.yaml, apps/other/extra.yaml, apps/other/pages/home.yaml] }
+  # ── what approves ────────────────────────────────────────────────────────
+  - name: almost
+    invoke: !ref Agent.turn
+    inputs:
+      conversation: !cel "steps.conversation.result.id"
+      message: !cel "'Yes. ' + Self.line([steps.given.result.shop])"
+  - name: stillClosed
+    invoke: !ref Agent.turn
+    inputs: { conversation: !cel "steps.conversation.result.id", message: build, calls: !cel "steps.given.result.write" }
+  - name: approval
+    invoke: !ref Agent.turn
+    inputs:
+      conversation: !cel "steps.conversation.result.id"
+      message: !cel "Self.line([steps.given.result.money, steps.given.result.shop])"
+  - name: opened
+    invoke: !ref Agent.turn
+    inputs:
+      conversation: !cel "steps.conversation.result.id"
+      message: build both
+      calls:
+        - !cel "steps.given.result.write[0]"
+        - { name: write_file, arguments: { path: libs/money/amount.yaml, content: "a: 1\n" } }
+  # ── whose approval it is ─────────────────────────────────────────────────
+  - name: elsewhere
+    invoke: !ref Agent.conversation
+  - name: otherConversation
+    invoke: !ref Agent.turn
+    inputs: { conversation: !cel "steps.elsewhere.result.id", message: build, calls: !cel "steps.given.result.write" }
+  - name: branch
+    invoke: !ref Agent.branch
+    inputs: { conversation: !cel "steps.conversation.result.id", through: !cel "steps.approval.result.id" }
+  - name: inBranch
+    invoke: !ref Agent.turn
+    inputs: { conversation: !cel "steps.branch.result.id", message: build, calls: !cel "steps.given.result.write" }
+  - name: withoutApproval
+    invoke: !ref Agent.branch
+    inputs: { conversation: !cel "steps.conversation.result.id", through: !cel "steps.stillClosed.result.id" }
+  - name: inWithoutApproval
+    invoke: !ref Agent.turn
+    inputs: { conversation: !cel "steps.withoutApproval.result.id", message: build, calls: !cel "steps.given.result.write" }
+  # ── a target edited after its approval ───────────────────────────────────
+  - name: edited
+    invoke: !ref Agent.turn
+    inputs:
+      conversation: !cel "steps.conversation.result.id"
+      message: change the target
+      calls:
+        - { name: edit_file, arguments: { path: apps/shop/architecture.desired.yaml, oldString: "Lets employees take a desk", newString: "Lets people take a desk" } }
+        - !cel "steps.given.result.write[0]"
+        - !cel "steps.given.result.end"
+  - name: undoEdit
+    invoke: !ref Agent.revert
+    inputs: { turn: !cel "steps.edited.result.id" }
+  # ── the end of a build ───────────────────────────────────────────────────
+  - name: build
+    invoke: !ref Agent.turn
+    inputs:
+      conversation: !cel "steps.conversation.result.id"
+      message: finish
+      calls:
+        - { name: write_file, arguments: { path: apps/shop/telo.yaml, content: "shop: 3\n" } }
+        - !cel "steps.given.result.end"
+        - { name: write_file, arguments: { path: apps/shop/later.yaml, content: "a: 1\n" } }
+  - name: built
+    invoke: !ref Agent.files
+    inputs: { paths: [apps/shop/architecture.yaml, apps/shop/architecture.desired.yaml, apps/shop/telo.yaml] }
+  - name: revertBuild
+    invoke: !ref Agent.revert
+    inputs: { turn: !cel "steps.build.result.id" }
+  - name: reverted
+    invoke: !ref Agent.files
+    inputs: { paths: [apps/shop/architecture.yaml, apps/shop/architecture.desired.yaml, apps/shop/telo.yaml] }
+  - name: again
+    invoke: !ref Agent.turn
+    inputs:
+      conversation: !cel "steps.conversation.result.id"
+      message: build again
+      calls:
+        - !cel "steps.given.result.write[0]"
+        - !cel "steps.given.result.end"
+  # ── the approving turn removed ───────────────────────────────────────────
+  - name: truncate
+    invoke: !ref Agent.truncate
+    inputs: { conversation: !cel "steps.conversation.result.id", from: !cel "steps.approval.result.id" }
+  - name: afterRemoval
+    invoke: !ref Agent.turn
+    inputs:
+      conversation: !cel "steps.conversation.result.id"
+      message: build money
+      calls:
+        - { name: write_file, arguments: { path: libs/money/amount.yaml, content: "a: 2\n" } }
+  - name: refused
+    value: !cel "Self.refusal('apps/shop/architecture.desired.yaml', steps.given.result.shop)"
+  - name: assert
+    invoke: { kind: Assert.Equals }
+    inputs:
+      actual:
+        closed: !cel "steps.closed.result.results.map(r, r == steps.refused.result)"
+        specialist: !cel >-
+          steps.sent.result.body.requests.filter(r, json(r.messages[0]).contains('TASK-BUILD'))
+            .map(r, json(r).contains(steps.refused.result))
+        unchanged: !cel "steps.unchanged.result.texts"
+        open: !cel "steps.open.result.results"
+        approving: !cel >-
+          [steps.stillClosed, steps.opened, steps.otherConversation, steps.inBranch, steps.inWithoutApproval, steps.edited]
+            .map(t, t.result.results.map(r, r.split(' ')[0]))
+        edited: !cel >-
+          slice(steps.edited.result.results, 1, 3).map(r,
+            r == Self.refusal('apps/shop/architecture.desired.yaml',
+              replace(steps.given.result.shop, 'Lets employees take a desk', 'Lets people take a desk')))
+        build: !cel "steps.build.result.results"
+        buildCheck: !cel "steps.build.result.check"
+        built: !cel "steps.built.result.texts"
+        reverted: !cel "steps.reverted.result.texts"
+        again: !cel "steps.again.result.results.map(r, r.split(' ')[0])"
+        afterRemoval: !cel >-
+          steps.afterRemoval.result.results.map(r, r == Self.refusal('libs/money/architecture.desired.yaml', steps.given.result.money))
+      expected:
+        closed: [true, true, true, true, true, true, true, true, true, true]
+        # Its second request carries the refusal its call was answered with.
+        specialist: [false, true]
+        unchanged: ["shop: 1\n", "home: 1\n", null, null, null, null, "built: 1\n", null, null]
+        open:
+          - "wrote apps/other/telo.yaml\ncheck: clean"
+          - "wrote .probes/more.yaml\ncheck: clean"
+          - copied apps/shop/telo.yaml to apps/other/from-shop.yaml (1 files); references in the copy were not updated
+          - copied apps/shop to apps/shop-copy (4 files); references in the copy were not updated
+          - deleted apps/shop-copy
+        approving:
+          - ["ERR_ARCHITECTURE_NOT_APPROVED:"]
+          - [wrote, wrote]
+          - ["ERR_ARCHITECTURE_NOT_APPROVED:"]
+          - [wrote]
+          - ["ERR_ARCHITECTURE_NOT_APPROVED:"]
+          - [wrote, "ERR_ARCHITECTURE_NOT_APPROVED:", "ERR_ARCHITECTURE_NOT_APPROVED:"]
+        edited: [true, true]
+        build:
+          - "wrote apps/shop/telo.yaml\ncheck: clean"
+          - moved apps/shop/architecture.desired.yaml to apps/shop/architecture.yaml (1 files); references to it were not updated
+          - "wrote apps/shop/later.yaml\ncheck: clean"
+        buildCheck: clean
+        # The bytes that were approved, so the same SHA-256.
+        built: [ !cel "steps.given.result.shop", null, "shop: 3\n" ]
+        reverted: ["built: 1\n", !cel "steps.given.result.shop", "shop: 1\n"]
+        again: [wrote, moved]
+        afterRemoval: [true]

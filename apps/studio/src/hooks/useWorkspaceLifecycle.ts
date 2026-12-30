@@ -70,7 +70,7 @@ function affectsModuleStructure(workspace: Workspace, p: string): boolean {
  *  tab / module pointers. Used after a structural file op reloads the
  *  workspace. */
 function reconcileWorkspaceTabs(s: EditorState, reloaded: Workspace): EditorState {
-  const openTabs = s.openTabs.filter((t) => t.type === "file" || reloaded.modules.has(t.path));
+  const openTabs = s.openTabs.filter((t) => t.type !== "module" || reloaded.modules.has(t.path));
   let activeTabId = s.activeTabId;
   if (activeTabId && !openTabs.some((t) => t.path === activeTabId)) {
     activeTabId = openTabs[0]?.path ?? null;

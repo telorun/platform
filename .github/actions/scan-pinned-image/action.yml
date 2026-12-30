@@ -17,7 +17,7 @@ inputs:
     description: The image repository (`library/caddy`), the code-scanning category's second part.
     required: true
   record:
-    description: '"true" uploads the findings; the release PR''s scan records nothing.'
+    description: '"true" uploads the findings; only a scan on `main` records.'
     default: "false"
 
 runs:

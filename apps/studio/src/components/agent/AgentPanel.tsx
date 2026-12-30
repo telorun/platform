@@ -9,6 +9,7 @@ import {
   composerHold,
   formatBytes,
   hasMessage,
+  proposalTurns,
   selectionLabel,
   turnAttachments,
   turnIds,
@@ -21,6 +22,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { ConversationProposal, ReplacedProposal } from "../architecture/ProposalCard";
 import { MessageBlock, SummaryDivider } from "./MessageBlock";
 import type { MessageActionHandlers } from "./MessageActions";
 import { AgentEmptyState } from "./AgentEmptyState";
@@ -163,6 +165,7 @@ export function AgentPanel({ className }: { className?: string }) {
     return { anchors, after };
   }, [agent.messages]);
 
+  const proposals = useMemo(() => proposalTurns(agent.messages), [agent.messages]);
   const archived = agent.conversation?.archived === true;
   const { canCompose, attachmentLimits } = agent;
   const { text, queued } = agent.composer;
@@ -387,6 +390,8 @@ export function AgentPanel({ className }: { className?: string }) {
               {turnFeatures.summary && m.role === "assistant" && m.summary && (
                 <TurnSummaryCard turn={m} summary={m.summary} />
               )}
+              {proposals.includes(m.id) &&
+                (m.id === proposals[proposals.length - 1] ? <ConversationProposal /> : <ReplacedProposal />)}
               {summaries.after.get(m.id)?.map((summary, j) => <SummaryDivider key={j} summary={summary} />)}
             </Fragment>
           ))}

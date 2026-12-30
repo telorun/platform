@@ -1,0 +1,20 @@
+formatVersion: 1
+type: application
+name: VisitorGuide
+description: Tells a visitor how to reach the office and what to do on arrival.
+actors:
+  visitor: Anyone who opens the address, without signing in.
+contexts:
+  Guide:
+    description: Shows what a visitor needs to know. It keeps nothing.
+    manifest: telo.yaml
+    imports:
+      Ui: oci://ghcr.io/telorun/ui
+    screens:
+      directionsPage:
+        description: The way to the office on foot, by bus and by car.
+        actors: [visitor]
+      arrivalPage:
+        description: Where to ring, and what to bring.
+        actors: [visitor]
+    rules: {}

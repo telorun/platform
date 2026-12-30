@@ -2,7 +2,8 @@ name: Images
 
 # Every image the platform builds, built from the repository root as a release builds it and scanned
 # (`.github/actions/build-scan-push-image`): a Critical or High Trivy finding that has a fix fails the
-# job. Nothing here pushes an image, uploads a finding or uses a secret.
+# job. On `main` the findings of the Caddy and lego images are recorded as code scanning alerts. Nothing
+# here pushes an image or uses a secret.
 # The studio server has no image: it ships as executables.
 
 on:
@@ -63,11 +64,14 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           repository: telorun/${{ matrix.image == 'agent' && 'telo-agent' || matrix.image }}
 
-  # The Caddy and lego images the agent runs unmodified, scanned on both platforms.
+  # The Caddy and lego images the agent runs unmodified, scanned on both platforms, and recorded on `main`.
   upstream-images:
     name: "Scan ${{ matrix.image.repository }} (${{ matrix.platform }})"
     needs: context
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write # uploads the Trivy findings
     strategy:
       fail-fast: false
       matrix:
@@ -83,6 +87,7 @@ jobs:
           reference: ${{ matrix.image.reference }}
           platform: ${{ matrix.platform }}
           repository: ${{ matrix.image.repository }}
+          record: ${{ github.ref == 'refs/heads/main' }}
 
   studio-web:
     name: Scan telorun/studio-web

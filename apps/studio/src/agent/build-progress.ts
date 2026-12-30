@@ -26,8 +26,9 @@ export interface BuildProgress {
   /** What the user asked, without the editor selections it carried. */
   request: string | null;
   phase: BuildPhase;
-  /** Files the turn created or modified and did not delete afterwards, in the
-   *  order they were first written. */
+  /** Files the turn created or modified and did not delete afterwards. While it
+   *  runs, those of its own calls in the order first written, a specialist's not
+   *  among them; once it ended, those of its summary. */
   files: string[];
 }
 
@@ -95,6 +96,9 @@ function outcomeOf(reply: AssistantMessage, error: string | null): BuildOutcome 
 }
 
 function writtenFiles(reply: AssistantMessage): string[] {
+  // The summary counts the files a specialist wrote, which no call of the turn's own names.
+  const summarized = reply.summary?.files;
+  if (summarized) return summarized.filter((file) => file.status !== "deleted").map((file) => file.path);
   const files: string[] = [];
   for (const part of reply.parts) {
     if (part.kind !== "tool" || part.tool.state !== "done") continue;

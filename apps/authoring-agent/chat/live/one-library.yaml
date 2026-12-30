@@ -1,0 +1,43 @@
+kind: Telo.Application
+metadata:
+  name: LiveOneLibrary
+  version: 1.0.0
+  description: |
+    Live build case: an application with one feature library. Needs
+    ANTHROPIC_API_KEY and skips without it; see `__fixtures__/build-case` for what
+    it records.
+imports:
+  BuildCase: { source: ./__fixtures__/build-case, secrets: { anthropicApiKey: !cel "secrets.anthropicApiKey" }, variables: { name: one-library, scratch: !cel "variables.scratch", teloCli: !cel "variables.teloCli" } }
+secrets: { anthropicApiKey: { env: ANTHROPIC_API_KEY, type: string, default: "" } }
+variables:
+  scratch:
+    env: LIVE_SCRATCH_DIR
+    type: string
+    x-telo-type: Telo.HostPath
+    default: apps/authoring-agent/chat/live/.scratch
+  teloCli:
+    env: LIVE_TELO_CLI
+    type: string
+    x-telo-type: Telo.HostPath
+    default: telo/cli/nodejs/bin/telo.mjs
+targets:
+  - name: build
+    invoke: !ref BuildCase.build
+    inputs:
+      files: []
+      message: |
+        Build a new application `apps/bookmarks`: an HTTP API for saving bookmarks.
+        Everything is decided below, so do not ask any question; build it now.
+
+        - Exactly one feature library, `apps/bookmarks/catalog`, holding the logic;
+          `apps/bookmarks/telo.yaml` only wires it.
+        - A bookmark has an id, a url, a title and a createdAt time.
+        - `POST /bookmarks` with `{url, title}` saves one and answers 201 with it. A
+          missing or empty url or title is 400. A url already saved is 409.
+        - `GET /bookmarks` lists them, newest first.
+        - `DELETE /bookmarks/{id}` removes one: 204, or 404 when there is none.
+        - Stored in SQLite, the database file named by the env var DB_FILE, default
+          `./bookmarks.db`. The port is the env var PORT, default 8080.
+        - No UI and no authentication.
+        - With tests: a suite at `apps/bookmarks/tests/telo.yaml` covering each rule
+          above, running against an in-memory database.

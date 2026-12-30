@@ -39,6 +39,37 @@ Nothing is asked when a workspace opens. The desktop build runs it on **This com
 
 A session is the workspace on the server. Every Application in it has a place ready to run, and nothing runs until you press **Run**; **Stop** ends it. Closing the workspace suspends the session, and opening it again resumes it with its files, its module cache and the agent's conversations. Signed in to a server that accepts your Telo account, a Telo Cloud project resumes the same session on any of your devices. A session left suspended past the server's retention period (30 days by default) is removed, and the next open starts a new one from your files. A session no browser is connected to is suspended too, after 5 minutes: its output then says **Session suspended**, and **Run again** resumes it.
 
+## Architecture and proposals
+
+The agent describes each application and shared library (a **module** here) in an `architecture.yaml` beside its `telo.yaml`: what it is for, who uses it, what it stores and which rules hold. Before it builds something new or changes a rule, it writes what the module is to become into `architecture.desired.yaml`, and builds only once you approve it. The format is described in the [authoring agent](../apps/authoring-agent/README.md#the-architecture-of-a-module)'s guide.
+
+### Looking into a proposal
+
+The agent's proposal appears as a card in the chat, under the reply that made it. The card holds every proposal of the conversation that is waiting for your approval: for each, its parts and their rules, which new rules have no examples, and any new kind written in code, with the reason. A later proposal takes the card over, and the earlier one reads **Replaced**.
+
+Open a proposal from the card, from the sidebar's **Architecture** section or from the file explorer. All three reach the same tab, with two views:
+
+- **Architecture**: the parts and how they use each other. Open a part to see its rules with their examples, what it deals with, what can be done and asked, what it stores and its screens. What the proposal adds, changes, renames and removes is marked.
+- **Source**: the YAML. You can edit it; both views show the same text.
+
+The tab says where the proposal stands: **Waiting for approval** when the open conversation proposed it, **Not built yet** when it did not, and neither once you have approved it.
+
+### Approving, changing, discarding
+
+- **Approve** sends one message, `Approve architecture <hash>`, naming the exact text of the file. On the card it approves every waiting proposal at once; on a tab, that file alone. An edit you have just typed is saved first, and a draft in the message box stays as it was. If the file changes afterwards, approve it again. "Looks good" approves nothing. Where the message cannot be sent, for example while a turn is running, **Approve** and **Refresh** say so instead.
+- **Request changes**, on a whole proposal or on one item of it, puts the start of a request into the message box for you to finish and send.
+- **Discard** deletes the proposal file after a confirmation. It needs no agent, and no other file changes.
+
+Once the proposal is built and reviewed, it becomes the module's `architecture.yaml`.
+
+### Refreshing and the workspace map
+
+The **Architecture** section of the sidebar has a row for every application and shared library. A row opens the proposal where there is one, else `architecture.yaml`, else the module itself, marked **Not described**. Its **Refresh** button asks the agent to describe the module as it is now, which is worth doing after changes made without a proposal. It is disabled while the module has a proposal: build or discard that first.
+
+With more than one module, **Workspace map** shows every application, shared library and outside system, and what uses or reacts to what. It is drawn from the modules' files, and a module without one from its imports.
+
+**Approve**, **Request changes** and **Refresh** are offered only with an agent that keeps architecture files. Reading, the map and **Discard** need none.
+
 ## Telo Cloud projects
 
 Signing in is optional: everything above works without an account. Where Studio

@@ -1,0 +1,44 @@
+kind: Telo.Application
+metadata:
+  name: LiveScreens
+  version: 1.0.0
+  description: |
+    Live build case: an application with screens. Needs ANTHROPIC_API_KEY and skips
+    without it; see `__fixtures__/build-case` for what it records.
+imports:
+  BuildCase: { source: ./__fixtures__/build-case, secrets: { anthropicApiKey: !cel "secrets.anthropicApiKey" }, variables: { name: screens, scratch: !cel "variables.scratch", teloCli: !cel "variables.teloCli" } }
+secrets: { anthropicApiKey: { env: ANTHROPIC_API_KEY, type: string, default: "" } }
+variables:
+  scratch:
+    env: LIVE_SCRATCH_DIR
+    type: string
+    x-telo-type: Telo.HostPath
+    default: apps/authoring-agent/chat/live/.scratch
+  teloCli:
+    env: LIVE_TELO_CLI
+    type: string
+    x-telo-type: Telo.HostPath
+    default: telo/cli/nodejs/bin/telo.mjs
+targets:
+  - name: build
+    invoke: !ref BuildCase.build
+    inputs:
+      files: []
+      message: |
+        Build a new application `apps/inventory`: a small stock list with a web UI.
+        Everything is decided below, so do not ask any question; build it now.
+
+        - A product has an id, a name, a sku and a quantity.
+        - One page listing the products in a table (name, sku, quantity), with a form
+          to add a product, an action on each row to delete it, and an action on each
+          row to set its quantity.
+        - The API behind it: `GET /api/products`, `POST /api/products` (name and sku
+          required, quantity 0 or more, a repeated sku is 409),
+          `PATCH /api/products/{id}` for the quantity (negative is 400, unknown is
+          404) and `DELETE /api/products/{id}` (unknown is 404).
+        - The application serves the page itself, on the port in the env var PORT,
+          default 8080.
+        - Stored in SQLite, the database file named by the env var DB_FILE, default
+          `./inventory.db`. No authentication.
+        - With tests: a suite at `apps/inventory/tests/telo.yaml` covering the API's
+          rules against an in-memory database.

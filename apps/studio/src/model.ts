@@ -259,7 +259,9 @@ export type ViewId = "topology" | "outline" | "source" | "run" | "cloud" | "depl
  *  an unambiguous key across both kinds. */
 export type EditorTab =
   | { type: "module"; path: string }
-  | { type: "file"; path: string };
+  | { type: "file"; path: string }
+  /** The Workspace map, under a path no file has. */
+  | { type: "map"; path: string };
 
 /** Per-file record projected from `workspace.documents` for the active module.
  *  Owner file first, then partials in deterministic (alphabetical) order.

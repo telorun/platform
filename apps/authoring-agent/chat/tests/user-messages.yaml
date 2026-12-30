@@ -1,0 +1,247 @@
+kind: Telo.Application
+metadata:
+  name: ChatUserMessages
+  version: 1.0.0
+  description: |
+    `read_user_messages`, offline against the provider stub. A builder started by
+    the third turn of a conversation reads what the user wrote, word for word and
+    the newest first, the message being answered included, with an image beside
+    the line that names it and a PDF as a document named after the file. In a
+    conversation that ends in one message of 20 KB and one of 30 KB it reads the
+    newest whole and no older text, is told which are cut, and still gets the
+    file the first one names.
+imports:
+  Mcp: oci://ghcr.io/telorun/mcp-client@0.21.2#sha256-RaXa77BiQYjBf-5eCr3zNQHLYlrexWAsroQqcpTG74Y
+  Chat:
+    source: ../
+    resources:
+      hub: !ref hub
+    secrets: { anthropicApiKey: stub-key }
+    needs:
+      agentState: { path: !cel "variables.scratch.joinPath('state')" }
+    variables:
+      workspaceDir: !cel "variables.scratch.joinPath('workspace')"
+      modelEndpoint: !interpolate "http://127.0.0.1:${{ ports.http }}/v1"
+  App: oci://ghcr.io/telorun/app@0.12.1#sha256-wH6E93o9pdEsGmLb0x1S7uMdBUXr7GdtrqveTdKSAdE
+  Stream: oci://ghcr.io/telorun/stream@0.16.1#sha256-cu9FmcehPfL9yfZDpgh4eweuN9mW1OpbZyJRTNAj1kY
+  HttpClient: oci://ghcr.io/telorun/http-client@0.30.0#sha256-xtS3fDpBsmyIZo7WgMoNlYLMldA3GcG225wKWN_rBwI
+  Multipart: oci://ghcr.io/telorun/multipart@0.6.1#sha256-ci0CMuyRpWtyxoPIxqRrBKHXxrTBieGRnkaBe8V1ZhM
+  Assert: oci://ghcr.io/telorun/assert@0.26.2#sha256-FTuCbnqsYdPSL8wys7tsoOPJ_ohQNQCx0OPA1LUct3g
+variables:
+  scratch:
+    env: CHAT_TEST_USER_MESSAGES_SCRATCH
+    type: string
+    x-telo-type: Telo.HostPath
+    default: apps/authoring-agent/chat/tests/.scratch/user-messages
+ports: { http: { env: TELO_TEST_PORT, protocol: http, default: 0 } }
+targets:
+  - !ref Chat.ensureWorkspace
+  - !ref Chat.initSchema
+  - !ref test
+---
+kind: Mcp.HttpClient
+metadata: { name: hub }
+url: !interpolate "http://127.0.0.1:${{ ports.http }}/mcp"
+clientInfo: { name: authoring-agent-test, version: 0.0.0 }
+---
+# One upload, as a client sends it: a multipart body holding one `file` part.
+kind: Telo.Sequence
+metadata: { name: upload }
+inputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [conversationId, filename, contentType, content]
+    properties:
+      conversationId: { type: string }
+      filename: { type: string }
+      contentType: { type: string }
+      content: {}
+steps:
+  - name: body
+    invoke: { kind: Multipart.Encoder }
+    inputs:
+      parts:
+        - name: file
+          filename: !cel "inputs.filename"
+          contentType: !cel "inputs.contentType"
+          content: !cel "inputs.content"
+  - name: stored
+    invoke: !ref Chat.storeAttachment
+    inputs:
+      conversationId: !cel "inputs.conversationId"
+      input: !cel "steps.body.result.output"
+      contentType: !cel "steps.body.result.contentType"
+outputs:
+  id: !cel "string(steps.stored.result.attachment.id)"
+---
+# One turn to its end.
+kind: Telo.Sequence
+metadata: { name: turn }
+inputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [conversationId, message, attachments]
+    properties:
+      conversationId: { type: string }
+      message: { type: string }
+      attachments: { type: array, items: { type: string } }
+steps:
+  - name: start
+    invoke: !ref Chat.chatStart
+    inputs:
+      conversationId: !cel "inputs.conversationId"
+      idempotencyKey: ""
+      clientIp: test-runner
+      message: !cel "inputs.message"
+      attachments: !cel "inputs.attachments"
+  - name: read
+    invoke: !ref Chat.journalSource
+    inputs: { key: !cel "steps.start.result.turnId", fromId: 0 }
+  - name: drain
+    timeout: 30000
+    invoke: { kind: Stream.Collect }
+    inputs:
+      input: !cel "steps.read.result.output"
+outputs:
+  records: !cel "size(steps.drain.result.items)"
+---
+# What the last builder started so far read: the blocks of its one tool result,
+# and the documents that follow it in the same message.
+kind: Telo.Sequence
+metadata: { name: lastRead }
+steps:
+  - name: sent
+    invoke: { kind: HttpClient.Request, client: { kind: HttpClient.Client } }
+    inputs: { url: !interpolate "http://127.0.0.1:${{ ports.http }}/requests" }
+  - name: message
+    value: !cel >-
+      cel.bind(reads, steps.sent.result.body.requests.filter(r, size(r.tools) > 0
+          && json(r.messages[0]).contains('TASK-BACKEND')
+          && json(r.messages[size(r.messages) - 1]).contains('"type":"tool_result"')),
+        cel.bind(last, reads[size(reads) - 1], last.messages[size(last.messages) - 1]))
+  - name: blocks
+    value: !cel "steps.message.result.content.filter(b, b.type == 'tool_result')[0].content"
+outputs:
+  text: !cel "join(steps.blocks.result.filter(b, b.type == 'text').map(b, string(b.text)), '')"
+  # Each block that is no text, with the text just before it.
+  images: !cel >-
+    enumerate(steps.blocks.result).filter(e, e.value.type == 'image')
+      .map(e, [string(e.value.source.data), string(steps.blocks.result[e.index - 1].text)])
+  documents: !cel >-
+    steps.message.result.content.filter(b, b.type == 'document')
+      .map(b, [string(b.title), string(b.source.data)])
+---
+kind: Telo.Sequence
+metadata: { name: test }
+with:
+  - kind: App.Instance
+    metadata: { name: stub }
+    source: ./__fixtures__/provider-stub/telo.yaml
+    ports: { http: !cel "ports.http" }
+targets: [ !ref stub ]
+steps:
+  # A 1×1 PNG.
+  - name: png
+    value: iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==
+  - name: pdf
+    value: !cel "base64Encode('%PDF-1.4\\n%%EOF\\n')"
+  # Starts a builder that reads the user's messages.
+  - name: reads
+    value: !cel >-
+      'STUB_CALLS:' + base64Encode(json([{'name': 'run_subagent', 'arguments': {'subagent_type': 'backend_builder',
+        'prompt': 'TASK-BACKEND STUB_CALLS:' + base64Encode(json([{'name': 'read_user_messages', 'arguments': {}}]))}}]))
+  - name: conversation
+    invoke: !ref Chat.createConversation
+  - name: plan
+    invoke: !ref upload
+    inputs:
+      conversationId: !cel "steps.conversation.result.conversation.id"
+      filename: floor.png
+      contentType: image/png
+      content: !cel "bytesFromBase64(steps.png.result)"
+  - name: list
+    invoke: !ref upload
+    inputs:
+      conversationId: !cel "steps.conversation.result.conversation.id"
+      filename: rooms.pdf
+      contentType: application/pdf
+      content: !cel "bytesFromBase64(steps.pdf.result)"
+  - name: t1
+    invoke: !ref turn
+    inputs:
+      conversationId: !cel "steps.conversation.result.conversation.id"
+      message: An app to book our "meeting rooms".
+      attachments: !cel "[steps.plan.result.id]"
+  # A message of a file alone.
+  - name: t2
+    invoke: !ref turn
+    inputs:
+      conversationId: !cel "steps.conversation.result.conversation.id"
+      message: ""
+      attachments: !cel "[steps.list.result.id]"
+  - name: t3
+    invoke: !ref turn
+    inputs:
+      conversationId: !cel "steps.conversation.result.conversation.id"
+      message: !cel "steps.reads.result"
+      attachments: []
+  - name: short
+    invoke: !ref lastRead
+  # A second conversation, since the stub scripts a conversation's first calls only.
+  - name: other
+    invoke: !ref Chat.createConversation
+  - name: otherPlan
+    invoke: !ref upload
+    inputs:
+      conversationId: !cel "steps.other.result.conversation.id"
+      filename: floor.png
+      contentType: image/png
+      content: !cel "bytesFromBase64(steps.png.result)"
+  - name: b1
+    invoke: !ref turn
+    inputs:
+      conversationId: !cel "steps.other.result.conversation.id"
+      message: An app to book our "meeting rooms".
+      attachments: !cel "[steps.otherPlan.result.id]"
+  - name: b2
+    invoke: !ref turn
+    inputs:
+      conversationId: !cel "steps.other.result.conversation.id"
+      message: !cel "join(range(2000).map(i, 'older text'), '')"
+      attachments: []
+  - name: newest
+    value: !cel "join(range(2000).map(i, 'żółw żółw'), '') + ' ' + steps.reads.result"
+  - name: b3
+    invoke: !ref turn
+    inputs:
+      conversationId: !cel "steps.other.result.conversation.id"
+      message: !cel "steps.newest.result"
+      attachments: []
+  - name: long
+    invoke: !ref lastRead
+  - name: verify
+    invoke: { kind: Assert.Equals }
+    inputs:
+      actual:
+        short: !cel "steps.short.result"
+        long: !cel "steps.long.result"
+      expected:
+        short:
+          text: !cel >-
+            'message 3 of 3\n' + steps.reads.result
+              + '\n\nmessage 2 of 3\nattachment: rooms.pdf'
+              + '\n\nmessage 1 of 3\nAn app to book our "meeting rooms".\nattachment: floor.png'
+          images: !cel >-
+            [[steps.png.result, '\n\nmessage 1 of 3\nAn app to book our "meeting rooms".\nattachment: floor.png']]
+          documents: !cel "[['rooms.pdf', steps.pdf.result]]"
+        long:
+          text: !cel >-
+            'message 3 of 3\n' + steps.newest.result
+              + '\n\nmessage 1 of 3\n[text cut]\nattachment: floor.png'
+              + '\n\n[the text of messages 1 to 2 is cut: a tool result passes at most 32768 bytes to the model]'
+          images: !cel "[[steps.png.result, '\\n\\nmessage 1 of 3\\n[text cut]\\nattachment: floor.png']]"
+          documents: []

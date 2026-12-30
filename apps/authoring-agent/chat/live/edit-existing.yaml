@@ -1,0 +1,53 @@
+kind: Telo.Application
+metadata:
+  name: LiveEditExisting
+  version: 1.0.0
+  description: |
+    Live build case: a change to an application already in the workspace, the notes
+    application under `__fixtures__/notes-app`. Needs ANTHROPIC_API_KEY and skips
+    without it; see `__fixtures__/build-case` for what it records.
+imports:
+  BuildCase: { source: ./__fixtures__/build-case, secrets: { anthropicApiKey: !cel "secrets.anthropicApiKey" }, variables: { name: edit-existing, scratch: !cel "variables.scratch", teloCli: !cel "variables.teloCli" } }
+secrets: { anthropicApiKey: { env: ANTHROPIC_API_KEY, type: string, default: "" } }
+variables:
+  scratch:
+    env: LIVE_SCRATCH_DIR
+    type: string
+    x-telo-type: Telo.HostPath
+    default: apps/authoring-agent/chat/live/.scratch
+  teloCli:
+    env: LIVE_TELO_CLI
+    type: string
+    x-telo-type: Telo.HostPath
+    default: telo/cli/nodejs/bin/telo.mjs
+targets:
+  - !ref edit
+---
+# A resource of its own, since a file is embedded only when a resource is created.
+kind: Telo.Sequence
+metadata: { name: edit }
+steps:
+  - name: build
+    invoke: !ref BuildCase.build
+    inputs:
+      files:
+          - path: apps/notes/telo.yaml
+            content: !include-text ./__fixtures__/notes-app/apps/notes/telo.yaml
+          - path: apps/notes/store/telo.yaml
+            content: !include-text ./__fixtures__/notes-app/apps/notes/store/telo.yaml
+          - path: apps/notes/tests/telo.yaml
+            content: !include-text ./__fixtures__/notes-app/apps/notes/tests/telo.yaml
+          - path: apps/notes/tests/add-and-list.yaml
+            content: !include-text ./__fixtures__/notes-app/apps/notes/tests/add-and-list.yaml
+      message: |
+        The application `apps/notes` in the workspace keeps notes. Add archiving to it.
+        Everything is decided below, so do not ask any question; make the change now.
+
+        - A note is not archived when it is added.
+        - `POST /notes/{id}/archive` archives a note: 200 with the note, 404 when there
+          is none. Archiving an archived note is 200 and changes nothing.
+        - `GET /notes` leaves archived notes out; `GET /notes?includeArchived=true`
+          lists them too. Every listed note says whether it is archived.
+        - A database that already holds notes keeps them: they are not archived.
+        - Keep the application's layout, and extend its test suite to cover the new
+          behaviour.

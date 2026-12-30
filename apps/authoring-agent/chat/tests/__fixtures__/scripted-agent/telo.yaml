@@ -1,0 +1,226 @@
+kind: Telo.Library
+metadata:
+  name: ScriptedAgent
+  description: >-
+    Test fixture: the chat library over the provider stub, in an emptied scratch
+    workspace, with one operation that runs a whole turn. A turn's message is sent
+    as it is written, or followed by the tool calls the main agent is to make, and
+    answers with the text of each call's result in order
+    and what the turn's summary says of its checks.
+imports:
+  Mcp: oci://ghcr.io/telorun/mcp-client@0.21.2#sha256-RaXa77BiQYjBf-5eCr3zNQHLYlrexWAsroQqcpTG74Y
+  Chat:
+    source: ../../../
+    resources:
+      hub: !ref hub
+    secrets: { anthropicApiKey: stub-key }
+    needs:
+      agentState: { path: !cel "variables.scratch.joinPath('state')" }
+    variables:
+      workspaceDir: !cel "variables.scratch.joinPath('workspace')"
+      modelEndpoint: !cel "variables.stubUrl + '/v1'"
+      # Stands in for the CLI, whose verdicts are not under test: every check is clean.
+      teloProgram: [sh, -c, "echo '{\"ok\":true,\"errorCount\":0,\"warnCount\":0,\"diagnostics\":[]}'"]
+  Fs: oci://ghcr.io/telorun/fs@0.17.1#sha256-yTpLX4hliPcCTwkwKi3U_KakbMIsogUa_P33JiT13PM
+  Run: oci://ghcr.io/telorun/run@0.39.0#sha256-Oy86lK7tmF9ZoW6ur-Map5fsxTbaMCbeNLN6ht4ziF0
+  Stream: oci://ghcr.io/telorun/stream@0.16.1#sha256-cu9FmcehPfL9yfZDpgh4eweuN9mW1OpbZyJRTNAj1kY
+variables:
+  # Holds the workspace and the agent's state.
+  scratch: { type: string, x-telo-type: Telo.HostPath }
+  # The provider stub, which serves the hub too.
+  stubUrl: { type: string }
+exports:
+  resources: [start, prepare, conversation, turn, files, revert, branch, truncate]
+---
+kind: Mcp.HttpClient
+metadata: { name: hub }
+url: !cel "variables.stubUrl + '/mcp'"
+clientInfo: { name: authoring-agent-test, version: 0.0.0 }
+---
+# Once per run, before the first conversation.
+kind: Telo.Sequence
+metadata: { name: start }
+steps:
+  - { name: schema, invoke: !ref Chat.initSchema }
+---
+# An empty workspace, then the files given.
+kind: Telo.Sequence
+metadata: { name: prepare }
+inputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [files]
+    properties:
+      files:
+        type: array
+        items:
+          type: object
+          additionalProperties: false
+          required: [path, text]
+          properties: { path: { type: string }, text: { type: string } }
+steps:
+  - name: directory
+    invoke: { kind: Fs.DirectoryCreation }
+    inputs:
+      path: !cel "string(variables.scratch.joinPath('workspace'))"
+      createParents: true
+  - name: empty
+    invoke: { kind: Fs.FileRemoval }
+    inputs:
+      path: !cel "string(variables.scratch.joinPath('workspace'))"
+      recursive: true
+  - { name: workspace, invoke: !ref Chat.ensureWorkspace }
+  - name: seed
+    invoke:
+      kind: Run.Iteration
+      collection: !cel "inputs.files"
+      steps:
+        - name: write
+          invoke: { kind: Fs.FileWrite }
+          inputs:
+            path: !cel "string(variables.scratch.joinPath('workspace').joinPath(item.path))"
+            content: !cel "item.text"
+            createParents: true
+    inputs:
+      files: !cel "inputs.files"
+---
+kind: Telo.Sequence
+metadata: { name: conversation }
+steps:
+  - { name: create, invoke: !ref Chat.createConversation }
+outputs:
+  id: !cel "string(steps.create.result.conversation.id)"
+---
+kind: Telo.Sequence
+metadata: { name: turn }
+inputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [conversation, message]
+    properties:
+      conversation: { type: string }
+      message: { type: string }
+      calls: { type: array, items: { type: object, additionalProperties: true } }
+steps:
+  - name: start
+    invoke: !ref Chat.chatStart
+    inputs:
+      conversationId: !cel "inputs.conversation"
+      idempotencyKey: ""
+      # An address of its own, since the turns one address may start are bounded.
+      clientIp: !cel "uuidv4()"
+      message: !cel "inputs.message + (has(inputs.calls) ? ' STUB_TURN_CALLS:' + base64Encode(json(inputs.calls)) : '')"
+  - name: read
+    invoke: !ref Chat.journalSource
+    inputs: { key: !cel "steps.start.result.turnId", fromId: 0 }
+  - name: drain
+    timeout: 60000
+    invoke: { kind: Stream.Collect }
+    inputs:
+      input: !cel "steps.read.result.output"
+  - name: records
+    invoke: !ref Chat.conversationRecords
+    inputs:
+      conversationId: !cel "inputs.conversation"
+      fromTurn: !cel "string(steps.start.result.turnId)"
+      fromId: 0
+      limit: 1000
+outputs:
+  id: !cel "string(steps.start.result.turnId)"
+  # The turn's checks, as its summary has them: `clean`, `failing` or null.
+  check: !cel "steps.records.result.turns[0].summary.check"
+  # A refusal without the word the `ai` module puts ahead of it.
+  results: !cel >-
+    steps.drain.result.items.filter(r, r.data.type == 'tool-result')
+      .map(r, trimPrefix(string(r.data.toolResult.content), 'Error: '))
+---
+# The text at each path of the workspace, null where there is no file.
+kind: Telo.Sequence
+metadata: { name: files }
+inputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [paths]
+    properties: { paths: { type: array, items: { type: string } } }
+steps:
+  - name: tree
+    invoke: { kind: Fs.DirectoryListing, cwd: !cel "variables.scratch.joinPath('workspace')" }
+    inputs: { recursive: true }
+  - name: read
+    invoke:
+      kind: Run.Projection
+      collection: !cel "inputs.paths"
+      steps:
+        - name: there
+          if: !cel "item.exists"
+          then:
+            - name: file
+              invoke: { kind: Fs.File, cwd: !cel "variables.scratch.joinPath('workspace')" }
+              inputs: { path: !cel "item.path" }
+      outputs:
+        text: !cel "has(steps.file) ? dyn(steps.file.result.content) : null"
+    inputs:
+      paths: !cel >-
+        inputs.paths.map(p, {'path': p, 'exists': steps.tree.result.entries.exists(e, e.path == p)})
+outputs:
+  texts: !cel "steps.read.result.map(r, r.text)"
+---
+kind: Telo.Sequence
+metadata: { name: revert }
+inputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [turn]
+    properties: { turn: { type: string } }
+steps:
+  - name: revert
+    invoke: !ref Chat.revertTurn
+    inputs: { turnId: !cel "inputs.turn" }
+---
+# A copy of a conversation through one of its turns, answering with the copy's id.
+kind: Telo.Sequence
+metadata: { name: branch }
+inputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [conversation, through]
+    properties: { conversation: { type: string }, through: { type: string } }
+steps:
+  - name: branch
+    invoke: !ref Chat.branchConversation
+    inputs:
+      conversationId: !cel "inputs.conversation"
+      throughTurnId: !cel "inputs.through"
+outputs:
+  id: !cel "string(steps.branch.result.conversation.id)"
+---
+# Removes a turn and every later one.
+kind: Telo.Sequence
+metadata: { name: truncate }
+inputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [conversation, from]
+    properties: { conversation: { type: string }, from: { type: string } }
+steps:
+  - name: read
+    invoke: !ref Chat.getConversation
+    inputs: { conversationId: !cel "inputs.conversation" }
+  - name: truncate
+    invoke: !ref Chat.truncateConversation
+    inputs:
+      conversationId: !cel "inputs.conversation"
+      fromTurnId: !cel "inputs.from"
+      revision: !cel "int(steps.read.result.conversation.revision)"

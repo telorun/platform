@@ -11,6 +11,7 @@ import { Message, MessageContent, MessageResponse } from "@/components/ai-elemen
 import { Loader } from "@/components/ai-elements/loader";
 import { QuestionCard } from "./QuestionCard";
 import { SelectionChip } from "./SelectionChip";
+import { SPECIALIST_TOOL, SpecialistCard } from "./SpecialistCard";
 import { MessageActions, type MessageActionHandlers } from "./MessageActions";
 import { MessageAttachments } from "./MessageAttachments";
 import { ToolCard, toolFailed } from "./ToolCard";
@@ -196,6 +197,9 @@ function AssistantMessageBlock({
         <ReasoningCard key={`thinking-${i}`} text={part.text} streaming={!!message.pending && i === parts.length - 1} />
       );
     }
+    if (part.kind === "tool" && part.tool.name === SPECIALIST_TOOL) {
+      return <SpecialistCard key={`tool-${i}`} tool={part.tool} turnRunning={!!message.pending} />;
+    }
     if (part.kind === "tool") {
       return <ToolCard key={`tool-${i}`} tool={part.tool} diffs={diffs} />;
     }
@@ -332,7 +336,9 @@ function ReasoningCard({ text, streaming }: { text: string; streaming: boolean }
  *  is one run, and every other part a run of its own. */
 function stepRuns(parts: AssistantPart[]): Array<{ from: number; to: number }> {
   const runs: Array<{ from: number; to: number }> = [];
-  const isStep = (part: AssistantPart) => part.kind === "tool" || part.kind === "thinking";
+  // A specialist's work is read on its own, never folded among the steps.
+  const isStep = (part: AssistantPart) =>
+    (part.kind === "tool" && part.tool.name !== SPECIALIST_TOOL) || part.kind === "thinking";
   for (let i = 0; i < parts.length; ) {
     let to = i + 1;
     if (isStep(parts[i])) while (to < parts.length && isStep(parts[to])) to++;

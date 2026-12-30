@@ -1,0 +1,8 @@
+units:
+  apps/studio: Added
+body: |-
+  Studio draws a module's architecture and lets you act on the agent's proposals:
+  - Architecture and Source views, with what changes, is missing or untested
+  - Approve, request changes to, or discard a proposal
+  - An Architecture sidebar section and a Workspace map
+  - A card for each specialist the agent starts

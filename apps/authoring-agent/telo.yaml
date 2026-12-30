@@ -119,7 +119,7 @@ variables:
     type: integer
     minimum: 1
     default: 30
-  budgetLimit: { env: BUDGET_LIMIT, type: integer, default: 4000000 }
+  budgetLimit: { env: BUDGET_LIMIT, type: integer, default: 30000000 }
   # The context, in tokens, a conversation may reach before its older turns are
   # summarized for the model. Below the model's own window, so a turn that
   # grows it still fits. At least 8, so the summary call's cap
@@ -162,7 +162,7 @@ variables:
   # Off by default because it is arbitrary code execution driven by whoever is
   # prompting: a manifest the agent wrote can spawn a shell, read any file this
   # container can and reach the network, and a child inherits the operator
-  # environment apart from provider keys, which are scrubbed. Safe to turn on
+  # environment apart from provider keys and `AGENT_TOKEN`, which are cleared. Safe to turn on
   # where the prompter owns the container — a per-session or co-resident agent
   # in the user's own workspace, which already runs their manifests under
   # `telo run --watch`. Do not turn it on for an agent open to anonymous
@@ -1353,8 +1353,8 @@ routes:
           application/json:
             body:
               error: !cel "error.message"
-  # Who this agent is: the application's name and version, the prompt it runs
-  # with (the SHA-256 of its primer), whether it requires a token, the
+  # Who this agent is: the application's name and version, the prompts it runs
+  # with (one SHA-256 of them all), whether it requires a token, the
   # conversation features it serves and whether it may run manifests. Guarded
   # like every `api` route.
   - request: { path: /capabilities, method: GET }
@@ -1376,7 +1376,7 @@ routes:
               # `summary` on the records route, and a spent step budget ending
               # in a wrap-up reply, and files attached to a message. A client
               # ignores an entry it does not know.
-              features: [conversations, conversation-truncation, conversation-branching, turn-changes, turn-revert, turn-summary, turn-conclusion, attachments]
+              features: [conversations, conversation-truncation, conversation-branching, turn-changes, turn-revert, turn-summary, turn-conclusion, attachments, architecture]
               manifestRuns: !cel "variables.allowManifestRuns"
               # What an upload may be, so a client refuses a file before sending
               # it: the largest size, how many one message may carry, and the

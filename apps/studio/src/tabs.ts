@@ -1,5 +1,8 @@
 import type { EditorTab } from "./model";
 
+/** The key of the Workspace map's tab, which shows no file. */
+export const WORKSPACE_MAP_TAB = "workspace-map:";
+
 /** Adds `tab` to the strip if no tab with the same path is open. Open tabs are
  *  keyed by path, so re-opening an already-open file is a no-op (caller just
  *  re-activates it). */

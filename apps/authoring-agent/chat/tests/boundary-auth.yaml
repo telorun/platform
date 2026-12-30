@@ -9,8 +9,7 @@ metadata:
     ERR_ORIGIN_NOT_ALLOWED even with the right token, a request with the token
     and no Origin passes, and CORS preflight passes without a token.
     `/health` answers without any header, `/capabilities` reports the auth
-    mode, a prompt id equal to the SHA-256 of `telo/docs/authoring-primer.md` and
-    `chat/primer.md` joined by a newline, the
+    mode, a prompt id that is a SHA-256 — of which text `specialists.yaml` pins —, the
     conversation features and whether manifest runs are allowed, and `/ready`
     names an empty model key and an unwritable workspace in fixed messages. With no token, one `warn` record at boot names
     the exposure — read from an in-test OTLP collector — and a token-guarded
@@ -27,16 +26,6 @@ variables:
     type: string
     x-telo-type: Telo.HostPath
     default: apps/authoring-agent/chat/tests/.scratch/boundary-auth
-  teloPrimer:
-    env: CHAT_TEST_BOUNDARY_AUTH_TELO_PRIMER
-    type: string
-    x-telo-type: Telo.HostPath
-    default: telo/docs/authoring-primer.md
-  agentPrimer:
-    env: CHAT_TEST_BOUNDARY_AUTH_AGENT_PRIMER
-    type: string
-    x-telo-type: Telo.HostPath
-    default: apps/authoring-agent/chat/primer.md
 ports:
   http: { env: TELO_TEST_PORT, protocol: http, default: 0 }
   http2: { env: TELO_TEST_PORT_2, protocol: http, default: 0 }
@@ -215,12 +204,6 @@ steps:
         - name: openReady
           invoke: !ref call
           inputs: { url: !interpolate "http://127.0.0.1:${{ ports.http3 }}/ready"}
-        - name: teloPrimer
-          invoke: { kind: Fs.File }
-          inputs: { path: !cel "string(variables.teloPrimer)" }
-        - name: agentPrimer
-          invoke: { kind: Fs.File }
-          inputs: { path: !cel "string(variables.agentPrimer)" }
         # Both agents have started listening — which each logs after its boot
         # targets — so a warning either of them emitted at boot was exported.
         - name: logs
@@ -257,12 +240,12 @@ steps:
                 cel.bind(b, steps.guardedCapabilities.result.body,
                   {'auth': b.auth, 'features': b.features, 'manifestRuns': b.manifestRuns})
               guardedReady: !cel "[steps.guardedReady.result.status, steps.guardedReady.result.body]"
-              # The whole body; the version moves with every release, so its
-              # shape is asserted.
+              # The whole body; the version moves with every release and the prompt
+              # id with every prompt, so their shapes are asserted.
               openCapabilities: !cel >-
                 cel.bind(b, steps.openCapabilities.result.body,
                   {'agent': {'name': b.agent.name, 'versioned': b.agent.version.matches('^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.]+)?$')},
-                   'prompt': b.prompt, 'auth': b.auth, 'features': b.features, 'manifestRuns': b.manifestRuns,
+                   'promptIdIsDigest': b.prompt.id.matches('^[0-9a-f]{64}$'), 'auth': b.auth, 'features': b.features, 'manifestRuns': b.manifestRuns,
                    'keys': sort(b.map(k, k))})
               openReady: !cel >-
                 [steps.openReady.result.status, steps.openReady.result.body]
@@ -325,14 +308,14 @@ steps:
               health: [ 200, { status: up } ]
               guardedCapabilities:
                 auth: bearer
-                features: [conversations, conversation-truncation, conversation-branching, turn-changes, turn-revert, turn-summary, turn-conclusion, attachments]
+                features: [conversations, conversation-truncation, conversation-branching, turn-changes, turn-revert, turn-summary, turn-conclusion, attachments, architecture]
                 manifestRuns: true
               guardedReady: [ 200, { ready: true, reasons: [] } ]
               openCapabilities:
                 agent: { name: AuthoringAgent, versioned: true }
-                prompt: { id: !cel "sha256(steps.teloPrimer.result.content + '\\n' + steps.agentPrimer.result.content)" }
+                promptIdIsDigest: true
                 auth: none
-                features: [conversations, conversation-truncation, conversation-branching, turn-changes, turn-revert, turn-summary, turn-conclusion, attachments]
+                features: [conversations, conversation-truncation, conversation-branching, turn-changes, turn-revert, turn-summary, turn-conclusion, attachments, architecture]
                 manifestRuns: false
                 keys: [agent, attachments, auth, features, manifestRuns, prompt]
               # Fixed messages: the probe's own error, which names a path on the

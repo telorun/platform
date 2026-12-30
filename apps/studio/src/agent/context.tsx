@@ -129,7 +129,9 @@ interface AgentContextValue {
   locked: boolean;
   error: string | null;
 
-  send: (message: string, attachments?: Attachment[]) => void;
+  /** False where nothing was sent: an empty message, a running turn, no open
+   *  workspace or an archived conversation. */
+  send: (message: string, attachments?: Attachment[]) => boolean;
   /** Send `text` to the workspace open or being opened, once its conversation
    *  is settled; opens the panel. Queued when that conversation's turn is running. */
   sendOnOpen: (text: string) => void;
@@ -213,6 +215,8 @@ interface AgentContextValue {
     /** A spent step budget ends in a wrap-up the user may continue from. */
     conclusion: boolean;
   };
+  /** The agent keeps architecture files and reads the approving line. */
+  architecture: boolean;
   /** The editor's file for a path the agent named, or null when it names none
    *  — a path the sync does not share, one outside the workspace, or any path
    *  with no workspace registered. */
@@ -770,7 +774,8 @@ export function AgentProvider({ children }: { children: ReactNode }) {
   // The same reducer the records route is folded with, so a live turn renders
   // exactly as it will after a reload.
   const applyStreamRecord = useCallback((turn: string, record: JournalRecord) => {
-    setMessages((prev) => applyRecord(prev, turn, record));
+    const receivedAt = Date.now();
+    setMessages((prev) => applyRecord(prev, turn, record, receivedAt));
     if (record.data.type === "finish") finishedTurnRef.current = turn;
     // The generated title names the conversation as soon as it is journaled —
     // unless it already has one, which the agent does not overwrite either.
@@ -2218,6 +2223,7 @@ export function AgentProvider({ children }: { children: ReactNode }) {
       summary: hasFeature(identity, AGENT_FEATURES.turnSummary),
       conclusion: hasFeature(identity, AGENT_FEATURES.turnConclusion),
     },
+    architecture: hasFeature(identity, AGENT_FEATURES.architecture),
     editorFile,
     turnChanges,
     revertTurn,

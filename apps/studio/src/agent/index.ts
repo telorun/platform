@@ -11,7 +11,16 @@ export { composerHold, hasMessage } from "./composer";
 export type { ComposerAttachment, ComposerState } from "./composer";
 export { formatBytes, isImageType } from "./attachment-rules";
 export { FOCUS_COMPOSER_LABEL, MOD_KEY_LABEL, isFocusComposerShortcut } from "./composer-shortcuts";
-export { askAboutResourcePrompt, explainRunFailurePrompt, fixDiagnosticPrompt } from "./prepared-prompts";
+export {
+  askAboutResourcePrompt,
+  changeItemPrompt,
+  changeProposalPrompt,
+  changeRulePrompt,
+  explainRunFailurePrompt,
+  fixDiagnosticPrompt,
+  refreshArchitecturePrompt,
+} from "./prepared-prompts";
+export { approvalHash, approvalLine, approvedHashes, changedTargets, proposalTurns } from "./architecture-approval";
 export { sameSelection, selectionLabel, splitUserText, withSelections } from "./editor-selection";
 export type { EditorSelection } from "./editor-selection";
 export { buildProgress } from "./build-progress";

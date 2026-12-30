@@ -1,0 +1,187 @@
+kind: Telo.Application
+metadata:
+  name: ChatJournaledOutcomes
+  version: 1.0.0
+  description: |
+    A turn admitted before the tools recorded their outcomes keeps its summary,
+    offline against the provider stub. A turn that wrote and checked a file, ran
+    a manifest and searched the hub, then failed, is put back to how the
+    previous agent left it: nothing in `tool_outcomes`, its results in the
+    journal alone, its projection cleared. What boot runs takes them from the
+    journal, so its files, check, runs and usage read as before — also when boot
+    runs again — and continuing it adds the new attempt's call to them, counting
+    none of the earlier ones twice.
+imports:
+  Mcp: oci://ghcr.io/telorun/mcp-client@0.21.2#sha256-RaXa77BiQYjBf-5eCr3zNQHLYlrexWAsroQqcpTG74Y
+  Chat:
+    source: ../
+    resources:
+      hub: !ref hub
+    secrets: { anthropicApiKey: stub-key }
+    needs:
+      agentState: { path: !cel "variables.scratch.joinPath('state')" }
+    variables:
+      workspaceDir: !cel "variables.scratch.joinPath('workspace')"
+      modelEndpoint: !interpolate "http://127.0.0.1:${{ ports.http }}/v1"
+      # Stands in for the CLI, whose verdicts are not under test: a check exits
+      # 0 and a run 3.
+      teloProgram: [sh, -c, 'test "$0" = check || exit 3']
+      allowManifestRuns: true
+  App: oci://ghcr.io/telorun/app@0.12.1#sha256-wH6E93o9pdEsGmLb0x1S7uMdBUXr7GdtrqveTdKSAdE
+  Fs: oci://ghcr.io/telorun/fs@0.17.1#sha256-yTpLX4hliPcCTwkwKi3U_KakbMIsogUa_P33JiT13PM
+  SQLite: oci://ghcr.io/telorun/sqlite@0.20.3#sha256-HwovXkuIEphaPS6elUTH2IVBunlAiN6jarM4-WmQxvo
+  Stream: oci://ghcr.io/telorun/stream@0.16.1#sha256-cu9FmcehPfL9yfZDpgh4eweuN9mW1OpbZyJRTNAj1kY
+  Assert: oci://ghcr.io/telorun/assert@0.26.2#sha256-FTuCbnqsYdPSL8wys7tsoOPJ_ohQNQCx0OPA1LUct3g
+variables:
+  scratch:
+    env: CHAT_TEST_JOURNALED_OUTCOMES_SCRATCH
+    type: string
+    x-telo-type: Telo.HostPath
+    default: apps/authoring-agent/chat/tests/.scratch/journaled-outcomes
+ports: { http: { env: TELO_TEST_PORT, protocol: http, default: 0 } }
+targets:
+  - !ref reset
+  - !ref Chat.ensureWorkspace
+  - !ref Chat.initSchema
+  - !ref test
+---
+# The workspace is emptied, so the turn's write is a change on every run; the
+# state directory is not — the conversation database is already open by the time
+# a target runs.
+kind: Telo.Sequence
+metadata: { name: reset }
+steps:
+  - name: prepare
+    invoke: { kind: Fs.DirectoryCreation }
+    inputs:
+      path: !cel "string(variables.scratch.joinPath('workspace'))"
+      createParents: true
+  - name: remove
+    invoke: { kind: Fs.FileRemoval }
+    inputs:
+      path: !cel "string(variables.scratch.joinPath('workspace'))"
+      recursive: true
+---
+# The hub the chat library discovers modules through.
+kind: Mcp.HttpClient
+metadata: { name: hub }
+url: !interpolate "http://127.0.0.1:${{ ports.http }}/mcp"
+clientInfo: { name: authoring-agent-test, version: 0.0.0 }
+---
+# The chat library's database, reached from outside it.
+kind: SQLite.Connection
+metadata: { name: libraryDb }
+file: !cel "variables.scratch.joinPath('state').joinPath('agent.sqlite')"
+---
+# Waits for the turn's attempt to end, however it ends, and reads its summary
+# from the records route.
+kind: Telo.Sequence
+metadata: { name: ended }
+inputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [conversationId, turnId]
+    properties: { conversationId: { type: string }, turnId: { type: string } }
+steps:
+  - name: read
+    invoke: !ref Chat.journalSource
+    inputs: { key: !cel "inputs.turnId", fromId: 0 }
+  - name: drain
+    try:
+      - name: collect
+        timeout: 30000
+        invoke: { kind: Stream.Collect }
+        inputs:
+          input: !cel "steps.read.result.output"
+    catch:
+      - name: ending
+        value: !cel "error.code"
+  - name: records
+    invoke: !ref Chat.conversationRecords
+    inputs: { conversationId: !cel "inputs.conversationId", fromTurn: "", fromId: 0, limit: 2000 }
+outputs:
+  status: !cel "steps.records.result.turns[0].status"
+  checks: !cel "steps.records.result.turns[0].summary.files.map(f, [f.path, f.checkExitCode])"
+  check: !cel "steps.records.result.turns[0].summary.check"
+  runs: !cel "steps.records.result.turns[0].summary.runs"
+  totalTokens: !cel "steps.records.result.turns[0].summary.usage.totalTokens"
+---
+kind: Telo.Sequence
+metadata: { name: test }
+with:
+  - kind: App.Instance
+    metadata: { name: stub }
+    source: ./__fixtures__/provider-stub/telo.yaml
+    ports: { http: !cel "ports.http" }
+targets: [ !ref stub ]
+steps:
+  - name: conversation
+    invoke: !ref Chat.createConversation
+  - name: start
+    invoke: !ref Chat.chatStart
+    inputs:
+      conversationId: !cel "steps.conversation.result.conversation.id"
+      idempotencyKey: ""
+      clientIp: test-runner
+      message: !cel >-
+        'STUB_BREAK build it STUB_CALLS:' + base64Encode(json([
+          {'name': 'write_file', 'arguments': {'path': './made.yaml', 'content': 'a: 1\n'}},
+          {'name': 'run_manifest', 'arguments': {'path': 'made.yaml'}},
+          {'name': 'find_kinds', 'arguments': {'needs': ['greet someone']}}]))
+  - name: recorded
+    invoke: !ref ended
+    inputs: { conversationId: !cel "steps.conversation.result.conversation.id", turnId: !cel "steps.start.result.turnId" }
+  - name: forgetOutcomes
+    invoke: { kind: SQLite.Command, connection: !ref libraryDb }
+    inputs: { sql: DELETE FROM tool_outcomes }
+  - name: forgetMark
+    invoke: { kind: SQLite.Command, connection: !ref libraryDb }
+    inputs: { sql: UPDATE turns SET outcomes_recorded = 0 }
+  - name: forgetProjection
+    invoke: { kind: SQLite.Command, connection: !ref libraryDb }
+    inputs: { sql: DELETE FROM turn_projections }
+  - name: boot
+    invoke: !ref Chat.catchUpProjections
+  - name: adopted
+    invoke: !ref ended
+    inputs: { conversationId: !cel "steps.conversation.result.conversation.id", turnId: !cel "steps.start.result.turnId" }
+  - name: forgetProjectionAgain
+    invoke: { kind: SQLite.Command, connection: !ref libraryDb }
+    inputs: { sql: DELETE FROM turn_projections }
+  - name: bootAgain
+    invoke: !ref Chat.catchUpProjections
+  - name: resume
+    invoke: !ref Chat.continueTurn
+    inputs: { turnId: !cel "steps.start.result.turnId", clientIp: test-runner }
+  - name: continued
+    invoke: !ref ended
+    inputs: { conversationId: !cel "steps.conversation.result.conversation.id", turnId: !cel "steps.start.result.turnId" }
+  - name: verify
+    invoke: { kind: Assert.Equals }
+    inputs:
+      actual:
+        recorded: !cel "steps.recorded.result"
+        adopted: !cel "steps.adopted.result"
+        continued: !cel "steps.continued.result"
+      expected:
+        # The naming call, the agent's one and discovery's two, at 15 each.
+        recorded:
+          status: failed
+          checks: [ [ made.yaml, 0 ] ]
+          check: clean
+          runs: [ { path: made.yaml, exitCode: 3 } ]
+          totalTokens: 60
+        adopted:
+          status: failed
+          checks: [ [ made.yaml, 0 ] ]
+          check: clean
+          runs: [ { path: made.yaml, exitCode: 3 } ]
+          totalTokens: 60
+        continued:
+          status: finished
+          checks: [ [ made.yaml, 0 ] ]
+          check: clean
+          runs: [ { path: made.yaml, exitCode: 3 } ]
+          totalTokens: 75

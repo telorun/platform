@@ -1,0 +1,173 @@
+kind: Telo.Application
+metadata:
+  name: ChatSpecialistOutcomes
+  version: 1.0.0
+  description: |
+    What a specialist's tools come to is the turn's, offline against the provider
+    stub. The agent starts the backend builder, which writes a file, checks it,
+    runs a manifest and searches the hub: the turn's summary holds the file and
+    the builder's last check of it and its run, its usage sums the builder's
+    model calls and the search's once each, a branch's copy reads the same, and
+    the budget is charged that sum — with room for 110 tokens and 10 reserved,
+    the next start is refused at 105 spent and would fit without the builder's
+    calls.
+imports:
+  Mcp: oci://ghcr.io/telorun/mcp-client@0.21.2#sha256-RaXa77BiQYjBf-5eCr3zNQHLYlrexWAsroQqcpTG74Y
+  Chat:
+    source: ../
+    resources:
+      hub: !ref hub
+    secrets: { anthropicApiKey: stub-key }
+    needs:
+      agentState: { path: !cel "variables.scratch.joinPath('state')" }
+    variables:
+      workspaceDir: !cel "variables.scratch.joinPath('workspace')"
+      modelEndpoint: !interpolate "http://127.0.0.1:${{ ports.http }}/v1"
+      # Stands in for the CLI: a run exits 3, a workspace's first check 0 and
+      # every later one 4.
+      teloProgram: [sh, -c, 'test "$0" = check || exit 3; test -e checked && exit 4; touch checked']
+      budgetLimit: 110
+      reservePerTurn: 10
+      allowManifestRuns: true
+  App: oci://ghcr.io/telorun/app@0.12.1#sha256-wH6E93o9pdEsGmLb0x1S7uMdBUXr7GdtrqveTdKSAdE
+  Fs: oci://ghcr.io/telorun/fs@0.17.1#sha256-yTpLX4hliPcCTwkwKi3U_KakbMIsogUa_P33JiT13PM
+  Stream: oci://ghcr.io/telorun/stream@0.16.1#sha256-cu9FmcehPfL9yfZDpgh4eweuN9mW1OpbZyJRTNAj1kY
+  Assert: oci://ghcr.io/telorun/assert@0.26.2#sha256-FTuCbnqsYdPSL8wys7tsoOPJ_ohQNQCx0OPA1LUct3g
+variables:
+  scratch:
+    env: CHAT_TEST_SPECIALIST_OUTCOMES_SCRATCH
+    type: string
+    x-telo-type: Telo.HostPath
+    default: apps/authoring-agent/chat/tests/.scratch/specialist-outcomes
+ports: { http: { env: TELO_TEST_PORT, protocol: http, default: 0 } }
+targets:
+  - !ref reset
+  - !ref Chat.ensureWorkspace
+  - !ref Chat.initSchema
+  - !ref test
+---
+# The workspace is emptied, so the turn's write is a change and its check the
+# first on every run.
+kind: Telo.Sequence
+metadata: { name: reset }
+steps:
+  - name: prepare
+    invoke: { kind: Fs.DirectoryCreation }
+    inputs:
+      path: !cel "string(variables.scratch.joinPath('workspace'))"
+      createParents: true
+  - name: remove
+    invoke: { kind: Fs.FileRemoval }
+    inputs:
+      path: !cel "string(variables.scratch.joinPath('workspace'))"
+      recursive: true
+---
+# The hub the chat library discovers modules through.
+kind: Mcp.HttpClient
+metadata: { name: hub }
+url: !interpolate "http://127.0.0.1:${{ ports.http }}/mcp"
+clientInfo: { name: authoring-agent-test, version: 0.0.0 }
+---
+# Waits for the turn's attempt to end, however it ends, and reads its summary
+# from the records route.
+kind: Telo.Sequence
+metadata: { name: ended }
+inputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [conversationId, turnId]
+    properties: { conversationId: { type: string }, turnId: { type: string } }
+steps:
+  - name: read
+    invoke: !ref Chat.journalSource
+    inputs: { key: !cel "inputs.turnId", fromId: 0 }
+  - name: drain
+    try:
+      - name: collect
+        timeout: 30000
+        invoke: { kind: Stream.Collect }
+        inputs:
+          input: !cel "steps.read.result.output"
+    catch:
+      - name: ending
+        value: !cel "error.code"
+  - name: records
+    invoke: !ref Chat.conversationRecords
+    inputs: { conversationId: !cel "inputs.conversationId", fromTurn: "", fromId: 0, limit: 2000 }
+outputs:
+  status: !cel "steps.records.result.turns[0].status"
+  checks: !cel "steps.records.result.turns[0].summary.files.map(f, [f.path, f.checkExitCode])"
+  check: !cel "steps.records.result.turns[0].summary.check"
+  runs: !cel "steps.records.result.turns[0].summary.runs"
+  totalTokens: !cel "steps.records.result.turns[0].summary.usage.totalTokens"
+---
+kind: Telo.Sequence
+metadata: { name: test }
+with:
+  - kind: App.Instance
+    metadata: { name: stub }
+    source: ./__fixtures__/provider-stub/telo.yaml
+    ports: { http: !cel "ports.http" }
+targets: [ !ref stub ]
+steps:
+  - name: conversation
+    invoke: !ref Chat.createConversation
+  - name: start
+    invoke: !ref Chat.chatStart
+    inputs:
+      conversationId: !cel "steps.conversation.result.conversation.id"
+      idempotencyKey: ""
+      clientIp: test-runner
+      message: !cel >-
+        'build it STUB_CALLS:' + base64Encode(json([
+          {'name': 'run_subagent', 'arguments': {'subagent_type': 'backend_builder', 'prompt': 'STUB_CALLS:' + base64Encode(json([
+            {'name': 'write_file', 'arguments': {'path': 'made.yaml', 'content': 'a: 1\n'}},
+            {'name': 'telo_check', 'arguments': {'path': 'made.yaml'}},
+            {'name': 'run_manifest', 'arguments': {'path': 'made.yaml'}},
+            {'name': 'find_kinds', 'arguments': {'needs': ['greet someone']}}]))}}]))
+  - name: built
+    invoke: !ref ended
+    inputs: { conversationId: !cel "steps.conversation.result.conversation.id", turnId: !cel "steps.start.result.turnId" }
+  - name: branch
+    invoke: !ref Chat.branchConversation
+    inputs:
+      conversationId: !cel "steps.conversation.result.conversation.id"
+      throughTurnId: !cel "steps.start.result.turnId"
+  - name: copied
+    invoke: !ref Chat.conversationRecords
+    inputs: { conversationId: !cel "steps.branch.result.conversation.id", fromTurn: "", fromId: 0, limit: 2000 }
+  - name: copy
+    invoke: !ref ended
+    inputs: { conversationId: !cel "steps.branch.result.conversation.id", turnId: !cel "string(steps.copied.result.turns[0].turnId)" }
+  - name: next
+    try:
+      - name: nextStart
+        invoke: !ref Chat.chatStart
+        inputs:
+          conversationId: !cel "steps.conversation.result.conversation.id"
+          idempotencyKey: ""
+          clientIp: test-runner
+          message: once more
+    catch:
+      - name: refused
+        value: !cel "error.code"
+  - name: verify
+    invoke: { kind: Assert.Equals }
+    inputs:
+      actual:
+        built: !cel "steps.built.result"
+        sameCopy: !cel "steps.copy.result == steps.built.result"
+        next: !cel "has(steps.refused) ? steps.refused.result : 'admitted'"
+      expected:
+        # Naming, the agent's two calls, the builder's two and the search's two,
+        # at 15 each.
+        built:
+          status: finished
+          checks: [ [ made.yaml, 4 ] ]
+          check: failing
+          runs: [ { path: made.yaml, exitCode: 3 } ]
+          totalTokens: 105
+        sameCopy: true
+        next: ERR_AT_CAPACITY

@@ -1,0 +1,28 @@
+kind: Telo.Application
+metadata: { name: NotesAddAndList, version: 1.0.0 }
+imports:
+  SQLite: oci://ghcr.io/telorun/sqlite@0.20.3#sha256-HwovXkuIEphaPS6elUTH2IVBunlAiN6jarM4-WmQxvo
+  Assert: oci://ghcr.io/telorun/assert@0.26.2#sha256-FTuCbnqsYdPSL8wys7tsoOPJ_ohQNQCx0OPA1LUct3g
+  NoteStore:
+    source: ../store
+    resources:
+      db: !ref db
+targets:
+  - !ref NoteStore.schema
+  - !ref test
+---
+kind: SQLite.Connection
+metadata: { name: db }
+file: ":memory:"
+---
+kind: Telo.Sequence
+metadata: { name: test }
+steps:
+  - { name: first, invoke: !ref NoteStore.addNote, inputs: { text: buy milk } }
+  - { name: second, invoke: !ref NoteStore.addNote, inputs: { text: call home } }
+  - { name: list, invoke: !ref NoteStore.listNotes }
+  - name: assert
+    invoke: { kind: Assert.Equals }
+    inputs:
+      actual: !cel "steps.list.result.notes.map(n, n.text)"
+      expected: [call home, buy milk]

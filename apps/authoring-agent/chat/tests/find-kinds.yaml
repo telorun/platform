@@ -8,8 +8,7 @@ metadata:
     the hub and names a kind, and the definitions of what it named are fetched
     from the hub itself. What the agent is shown is the choice and those
     definitions — the hub's search answer reaches only the second agent's
-    requests, never the agent's own. The library index leads the agent's
-    messages. The turn is charged for every model call made on its behalf,
+    requests, never the agent's own. The turn is charged for every model call made on its behalf,
     the second agent's two included: with 15 tokens a call, naming (15), the
     agent's two calls (30) and the search's two (30) are 75.
 imports:
@@ -24,7 +23,6 @@ imports:
     variables:
       workspaceDir: !cel "variables.scratch.joinPath('workspace')"
       modelEndpoint: !interpolate "http://127.0.0.1:${{ ports.http }}/v1"
-      hubPublisher: example.test
   App: oci://ghcr.io/telorun/app@0.12.1#sha256-wH6E93o9pdEsGmLb0x1S7uMdBUXr7GdtrqveTdKSAdE
   Stream: oci://ghcr.io/telorun/stream@0.16.1#sha256-cu9FmcehPfL9yfZDpgh4eweuN9mW1OpbZyJRTNAj1kY
   HttpClient: oci://ghcr.io/telorun/http-client@0.30.0#sha256-xtS3fDpBsmyIZo7WgMoNlYLMldA3GcG225wKWN_rBwI
@@ -118,7 +116,7 @@ steps:
         agentHubTools: !cel >-
           sort(steps.requests.result.filter(r, r.who == 'agent')[0].tools
             .filter(t, t in ['find_kinds', 'get_kinds', 'search_resources', 'get_module_manifest',
-                             'find_implementations', 'find_instances', 'list_libraries', 'guide_build_ui']))
+                             'find_implementations', 'find_instances', 'guide_build_ui']))
         searchTools: !cel "sort(steps.requests.result.filter(r, r.who == 'search')[0].tools)"
         shown: !cel >-
           [steps.shown.result.contains('FOUND\n- greet someone: Hello in oci://example.test/greeter — the only greeter'),
@@ -128,12 +126,6 @@ steps:
         searchAnswerReached: !cel >-
           [steps.requests.result.filter(r, r.who == 'search').exists(r, r.text.contains('HUB_SEARCH_HIT')),
            steps.requests.result.filter(r, r.who == 'agent').exists(r, r.text.contains('HUB_SEARCH_HIT'))]
-        indexLeads: !cel >-
-          steps.requests.result.filter(r, r.who == 'agent').all(r,
-            json(parseJson(r.text)[0]).contains('LIBRARY INDEX:')
-              && json(parseJson(r.text)[0]).contains('- Greeter (oci://example.test/greeter): Greets people for example.test. Kinds: Hello.')
-              && json(parseJson(r.text)[0]).contains('- KeyValueStore (oci://example.test/kv-store): Durable key/value storage. Abstracts: Store (implemented by KeyValueStoreLegacy, KeyValueStoreRedis).')
-              && json(parseJson(r.text)[0]).contains('- Telo (oci://ghcr.io/telorun/telo): The built-in vocabulary. Kinds: Application. builtin: true — write its kinds as Telo.<Kind> and import nothing.'))
         totalTokens: !cel "steps.after.result.conversation.totalTokens"
       expected:
         callers: [agent, search, search, agent]
@@ -142,11 +134,9 @@ steps:
         searchTools: [find_implementations, search_resources]
         shown: [true, true, true, true]
         searchAnswerReached: [true, false]
-        indexLeads: true
         totalTokens: 75
 ---
-# A backend the index names under its contract: the agent asks for the
-# contract's definition and its implementations in one response, and searches
+# A contract the agent can name: it asks for the contract's definition and its implementations in one response, and searches
 # nothing. The deprecated rows reach it marked, with their replacement: a kind, and a module named by `ref` alone. Which row the model then chooses is not pinned: the provider stub scripts calls on a turn's first request only.
 kind: Telo.Sequence
 metadata: { name: backends }

@@ -121,7 +121,6 @@ jobs:
     permissions:
       contents: write # zizmor: ignore[excessive-permissions] the called publishing jobs, skipped here, declare it
       packages: write # zizmor: ignore[excessive-permissions] the called publishing jobs, skipped here, declare it
-      security-events: write # zizmor: ignore[excessive-permissions] the called publishing jobs, skipped here, declare it
     uses: $/.github/workflows/control-plane-release.yml
     with:
       commit: ${{ needs.scope.outputs.commit }}

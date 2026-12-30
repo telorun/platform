@@ -1,0 +1,31 @@
+formatVersion: 1
+type: library
+name: GeoDistance
+description: Tells every application of the company how far two places are apart.
+contexts:
+  GeoDistance:
+    description: Measures the way between two places on the globe.
+    manifest: telo.yaml
+    kinds:
+      MeasureDistance:
+        description: Takes two places by latitude and longitude and answers with the distance between them.
+        extends: Telo.Operation
+        fields:
+          unit: Whether it answers in kilometres or in miles, kilometres when nothing is said.
+        codeReason: It needs sines and cosines, which Telo's expressions do not have, and no published module measures places.
+    rules:
+      shortestWay:
+        statement: The distance is the shortest way over the globe, in whole kilometres or miles.
+        appliesTo: [MeasureDistance]
+        otherwise: Nothing is answered.
+        examples:
+          samePlace: Two equal places are 0 km apart.
+          dateLine: From 179 degrees east to 179 degrees west on the equator is 222 km.
+          inMiles: The same way is 138 miles.
+      placesExist:
+        statement: A latitude beyond 90 degrees or a longitude beyond 180 is refused.
+        appliesTo: [MeasureDistance]
+        otherwise: The caller is told which number is wrong.
+        examples:
+          northPole: Latitude 90 is accepted.
+          beyondPole: Latitude 91 is refused.

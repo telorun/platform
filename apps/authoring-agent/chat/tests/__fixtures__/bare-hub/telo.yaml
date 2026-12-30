@@ -1,0 +1,37 @@
+kind: Telo.Application
+metadata:
+  name: BareHub
+  version: 1.0.0
+  description: |
+    Test fixture: a Telo hub older than the agent, at /mcp. It serves
+    `search_resources` alone: no `get_kinds`, no `find_implementations` and no
+    guide.
+imports:
+  Http: oci://ghcr.io/telorun/http-server@0.53.0#sha256-X-fi8H1PDLCIhoQomoRrCSQ79DkSvgCkcwXPCG0XrrE
+  Mcp: oci://ghcr.io/telorun/mcp-server@0.31.0#sha256-y4c-kh95D0wSHT656bCfl8cESj0x0uvAN2FfVOoq5YM
+ports: { http: { env: PORT, default: 0, protocol: http } }
+targets:
+  - !ref server
+---
+kind: Mcp.HttpEndpoint
+metadata: { name: endpoint }
+serverInfo: { name: bare-hub, version: 1.0.0 }
+tools:
+  - kind: Mcp.Tools
+    entries:
+      - name: search_resources
+        description: Search what registered Telo modules can do.
+        argumentsSchema:
+          type: object
+          properties: { queries: { type: array, items: { type: string } } }
+        handler: { kind: Telo.Value, value: true }
+        inputs: {}
+        result: { content: [ { type: text, text: '{"results":[]}' } ] }
+---
+kind: Http.Server
+metadata: { name: server }
+listen:
+  port: !cel "ports.http"
+mounts:
+  - path: /mcp
+    mount: !ref endpoint

@@ -29,7 +29,7 @@ function restoreTabs(
   activeModulePath: string | null,
 ): { openTabs: EditorTab[]; activeTabId: string | null } {
   let openTabs = persisted.openTabs.filter(
-    (t) => t.type === "file" || workspace.modules.has(t.path),
+    (t) => t.type !== "module" || workspace.modules.has(t.path),
   );
   if (activeModulePath && !openTabs.some((t) => t.type === "module" && t.path === activeModulePath)) {
     openTabs = [...openTabs, { type: "module", path: activeModulePath }];

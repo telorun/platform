@@ -17,6 +17,7 @@ metadata:
 # grammar does not hold.
 # 0.128.0: `Telo.Sequence`, which an older analyzer reads as UNDEFINED_KIND.
 requires: { telo: ">=0.128.0" }
+include: [./architecture-files.yaml]
 imports:
   Anthropic: oci://ghcr.io/telorun/anthropic@0.20.0#sha256-t-RAZGv7ZZ04NAxnJUFgmQCcbcbd3iIEhJ2ZFGngUtk
   HttpClient: oci://ghcr.io/telorun/http-client@0.30.0#sha256-xtS3fDpBsmyIZo7WgMoNlYLMldA3GcG225wKWN_rBwI
@@ -32,7 +33,6 @@ imports:
   Run: oci://ghcr.io/telorun/run@0.39.0#sha256-Oy86lK7tmF9ZoW6ur-Map5fsxTbaMCbeNLN6ht4ziF0
   Lease: oci://ghcr.io/telorun/lease@0.18.1#sha256-l93rP3blI9vGvLLPXuQFZLMua4xzcardpidKSzElM_o
   KvStoreMemory: oci://ghcr.io/telorun/kv-store-memory@0.10.1#sha256-K50oSKPpWAsr151JyYu4EpjT-2a71hPn_RmmcJ3sLAc
-  Cache: oci://ghcr.io/telorun/cache@0.16.1#sha256-ZjrlGDkyK3rzzbWdjVP-ZR3Spsx36vPonWCURk33Z08
   CacheMemory: oci://ghcr.io/telorun/cache-memory@0.14.1#sha256-2nr5RJExSJIVQFCaiXzkdkumnjk2UjQA2f_IBN4DMj4
   RateLimit: oci://ghcr.io/telorun/rate-limit@0.16.1#sha256-DYqEm1PHVpEd3KlZKfZAd6jqjc4D_q3wnGs1JTgqwBg
   Idempotency: oci://ghcr.io/telorun/idempotency@0.16.1#sha256-tyX_kOcu1t1O7owAgsrudJrDC7PHw-s3AwGmlyjReOM
@@ -44,6 +44,7 @@ imports:
   MediaType: oci://ghcr.io/telorun/media-type@0.4.1#sha256-SPax5x-R_Lsdxo_M5UA3foWpEIBWw65QQnqNeMXBqig
   Multipart: oci://ghcr.io/telorun/multipart@0.6.1#sha256-ci0CMuyRpWtyxoPIxqRrBKHXxrTBieGRnkaBe8V1ZhM
   Octet: oci://ghcr.io/telorun/octet-codec@0.16.0#sha256-T8KeNYDg8ZO90-mV4hjLfTEnjaaEyg5aVR2MwLd3YKw
+  Yaml: oci://ghcr.io/telorun/yaml@0.12.1#sha256-mqxAlEuA8qzKS_IY93SND7OPCGC8nAmXvfmlr0XYsu0
 resources:
   # The Telo hub the agent discovers modules through. An input rather than a
   # client declared here, so the application names the hub it uses and a test
@@ -76,8 +77,9 @@ variables:
     default: claude-haiku-5-5
   budgetLimit:
     type: integer
-    # Max total tokens spent across all turns per window (operator spend cap).
-    default: 6000000
+    # Max total tokens spent across all turns per window (operator spend cap). Cached
+    # tokens count in full, and the build of a small API with its reviews takes 7 million.
+    default: 30000000
   budgetWindow: { x-telo-type: Telo.Duration, default: "1h" }
   reservePerTurn:
     type: integer
@@ -131,8 +133,9 @@ variables:
     # preference. A manifest the agent wrote is arbitrary code: it can declare a
     # Shell.Command, read any file this container can, and reach the network.
     # `Shell.LocalHost.env` is an OVERLAY, so a child inherits every operator
-    # variable; provider keys are cleared, while other variables remain because
-    # a module cannot enumerate them. So this must not be on for anonymous prompts.
+    # variable; provider keys and `AGENT_TOKEN` are cleared, while other variables
+    # remain because a module cannot enumerate them. So this must not be on for
+    # anonymous prompts.
     #
     # Turn it on where the caller is the person whose container this is: a
     # per-session or co-resident agent in the user's own workspace, which is
@@ -224,12 +227,6 @@ variables:
     # The most files one conversation may hold, sent or not: an upload lives
     # until its conversation is removed. No env binding: a test lowers it.
     default: 100
-  hubPublisher:
-    type: string
-    # Whose libraries the agent is told about at the head of every turn — the
-    # hub's own derivation of a publisher, a host and organisation. Every other
-    # tracked module is still reachable through `find_kinds`.
-    default: ghcr.io/telorun
   discoveryMaxSteps:
     type: integer
     minimum: 1
@@ -238,7 +235,7 @@ variables:
     # spends the budget concludes with what it has found.
     default: 6
 exports:
-  resources: [ensureWorkspace, initSchema, chatStart, createConversation, listConversations, getConversation, updateConversation, deleteConversation, truncateConversation, branchConversation, catchUpProjections, abortTurn, continueTurn, releaseAttempt, journalSource, turnEvents, conversationRecords, rebuildProjection, retentionSweep, turnChanges, revertTurn, findKinds, libraryIndex, readWorkspaceFile, runTelo, runManifest, treeSnapshot, syncWorkspace, readiness, promptIdentity, storeAttachment, readAttachment, attachmentTypes, messageAttachmentLimit, CheckReport]
+  resources: [ensureWorkspace, initSchema, chatStart, createConversation, listConversations, getConversation, updateConversation, deleteConversation, truncateConversation, branchConversation, catchUpProjections, abortTurn, continueTurn, releaseAttempt, journalSource, turnEvents, conversationRecords, rebuildProjection, retentionSweep, turnChanges, revertTurn, findKinds, readWorkspaceFile, runTelo, runManifest, treeSnapshot, syncWorkspace, readiness, promptIdentity, storeAttachment, readAttachment, attachmentTypes, messageAttachmentLimit, CheckReport]
 ---
 kind: SQLite.Connection
 metadata: { name: chatDb }
@@ -428,6 +425,30 @@ migrations:
   # makes every live turn's unprojected, so `catchUpProjections` folds each one
   # again from the journal at boot, and its `messages` rows are rewritten.
   projection_8_attachment_references: { statement: DELETE FROM turn_projections }
+  # What the tools of a turn came to, each row written by the tool itself: a
+  # subagent's calls are not in the turn's journal. A `check` holds the path and
+  # the exit code of a `telo check`, a `run` those of a `run_manifest`, a
+  # `discovery` the usage of the model calls behind one `find_kinds`.
+  # `attempt_id` is the writer of the attempt it happened in, null for a row
+  # taken from the journal. `outcomes_recorded` says the turn's outcomes are all
+  # here: 1 for a turn admitted from here on, 0 for an older one until
+  # `adoptJournaledOutcomes` has taken its own from the journal, at boot.
+  projection_9_tool_outcomes:
+    statements:
+      - |
+        CREATE TABLE tool_outcomes (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          turn_id TEXT NOT NULL,
+          attempt_id TEXT,
+          type TEXT NOT NULL,
+          path TEXT,
+          exit_code INTEGER,
+          prompt_tokens INTEGER,
+          completion_tokens INTEGER,
+          total_tokens INTEGER
+        )
+      - CREATE INDEX tool_outcomes_by_turn ON tool_outcomes (turn_id, id)
+      - ALTER TABLE turns ADD COLUMN outcomes_recorded INTEGER NOT NULL DEFAULT 0
 ---
 # The account credential is sent in Anthropic's required x-api-key header.
 kind: HttpClient.ApiKeyHeader
@@ -486,29 +507,53 @@ kind: AiMcp.ToolProvider
 metadata: { name: hubTools }
 client: !ref hub
 ---
-# A hub tool called by the runtime rather than by a model: the library index,
-# and the definitions of the kinds a discovery call chose.
+# A hub tool called by the runtime rather than by a model: the definitions of
+# the kinds a discovery call chose.
 kind: Mcp.ToolsCall
 metadata: { name: hubCall }
 client: !ref hub
 ---
-# Every model call a turn's journal records, as the usage each reported: the
-# agent's own steps, the naming and summary calls, and the calls a `find_kinds`
-# tool made on the turn's behalf — which reach the journal as that tool
-# result's own output. The one definition of "what a turn spent".
+# What the model calls in a turn's records cost, as a list of usages: the naming
+# and summary calls, and each attempt's agent. An attempt whose agent finished
+# counts its `finish`, which sums every subagent's calls too; one that did not
+# counts the calls of its own agent that ended, since a subagent's are reported
+# nowhere else. What `find_kinds` spent is in no record: it is a `discovery` of
+# `tool_outcomes`.
 kind: Telo.Function
 metadata:
   name: callUsages
-  description: The usage of every model call a turn's journal records.
+  description: The usages a turn's records report, a finished attempt's as its total.
 params:
   - { name: records, schema: { type: array } }
 returns: { schema: { type: array } }
 body: !cel >-
-  records.filter(r, r.type == 'step-finish'
-      || (r.type in ['conversation-title', 'context-summary'] && has(r.usage))).map(r, r.usage)
-  + records.filter(r, r.type == 'tool-result' && r.toolResult.name == 'find_kinds'
-      && has(r.toolResult.output) && type(r.toolResult.output) == type({})
-      && 'usage' in r.toolResult.output).map(r, r.toolResult.output.usage)
+  records.filter(r, r.type in ['conversation-title', 'context-summary'] && has(r.usage)).map(r, r.usage)
+  + cel.bind(starts, [0] + enumerate(records).filter(e, e.value.type in ['user-message', 'turn-continued']).map(e, e.index),
+      flatten(enumerate(starts).map(start,
+        cel.bind(attempt, slice(records, start.value,
+            start.index + 1 < size(starts) ? starts[start.index + 1] : size(records)),
+          cel.bind(finished, attempt.filter(r, r.type == 'finish'),
+            (size(finished) > 0 ? finished : attempt.filter(r, r.type == 'step-finish')).map(r, r.usage))))))
+---
+kind: Telo.Function
+metadata:
+  name: usageTotal
+  description: The sum of a list of usages, by direction and in total.
+params:
+  - { name: usages, schema: { type: array } }
+returns:
+  schema:
+    type: object
+    required: [promptTokens, completionTokens, totalTokens]
+    properties:
+      promptTokens: { type: integer }
+      completionTokens: { type: integer }
+      totalTokens: { type: integer }
+body: !cel >-
+  size(usages) == 0 ? {'promptTokens': 0, 'completionTokens': 0, 'totalTokens': 0}
+    : {'promptTokens': int(sum(usages.map(u, int(u.promptTokens)))),
+       'completionTokens': int(sum(usages.map(u, int(u.completionTokens)))),
+       'totalTokens': int(sum(usages.map(u, int(u.totalTokens))))}
 ---
 kind: Fs.FileWrite
 metadata: { name: writeFile }
@@ -1829,6 +1874,16 @@ steps:
         steps:
           - name: attempt
             try:
+              # Ahead of every arm a tool reaches, so none can change a module whose
+              # target the user has not approved. A pushed change set and a revert are
+              # the user's own.
+              - name: approval
+                if: !cel "!has(inputs.sync) && !has(inputs.revert)"
+                then:
+                  - name: approve
+                    invoke: !ref requireApproval
+                    inputs:
+                      operation: !cel "inputs"
               - name: operation
                 if: !cel "has(inputs.write)"
                 then:
@@ -1868,6 +1923,11 @@ steps:
                                 message: !cel >-
                                   Self.checkpointTooLargeMessage(inputs.path, steps.at.result.states[0].size,
                                     int(variables.maxCheckpointBytes), 'bytes')
+                        - name: rules
+                          invoke: !ref requireRules
+                          inputs:
+                            turnId: !cel "inputs.turnId"
+                            files: !cel "[{'path': inputs.path, 'text': inputs.content}]"
                         - name: existing
                           if: !cel "steps.at.result.states[0].state == 'file'"
                           then:
@@ -2018,6 +2078,11 @@ steps:
                                         data:
                                           path: !cel "inputs.path"
                                           findings: !cel "steps.findings.result"
+                                - name: rules
+                                  invoke: !ref requireRules
+                                  inputs:
+                                    turnId: !cel "inputs.turnId"
+                                    files: !cel "[{'path': inputs.path, 'text': steps.edited.result}]"
                                 - name: storeBefore
                                   invoke: !ref writeBlob
                                   inputs:
@@ -2114,6 +2179,15 @@ steps:
                                 state: !cel "steps.at.result.states[0].state"
                                 size: !cel "steps.at.result.states[0].size"
                                 recursive: !cel "inputs.recursive"
+                            # A file taken away alone; a directory goes with its module.
+                            - name: rules
+                              if: !cel "steps.at.result.states[0].state == 'file'"
+                              then:
+                                - name: keepRules
+                                  invoke: !ref requireRules
+                                  inputs:
+                                    turnId: !cel "inputs.turnId"
+                                    files: !cel "[{'path': inputs.path, 'text': null}]"
                             - name: capture
                               invoke: !ref captureFiles
                               inputs:
@@ -2332,6 +2406,11 @@ steps:
                                     data:
                                       path: !cel "steps.findings.result[0].path"
                                       findings: !cel "steps.findings.result[0].findings"
+                            - name: rules
+                              invoke: !ref requireRules
+                              inputs:
+                                turnId: !cel "inputs.turnId"
+                                files: !cel "steps.states.result.map(s, {'path': s.path, 'text': string(s.text)})"
                             - name: finals
                               value: !cel >-
                                 steps.states.result.map(s, cel.bind(found, steps.read.result.filter(r, r.path == s.path),
@@ -2437,13 +2516,34 @@ steps:
                                   throw:
                                     code: ERR_PATH_NOT_FOUND
                                     message: !cel "Self.treeRefusalMessage('ERR_PATH_NOT_FOUND', 'move', inputs.path, inputs.destination, 'the source does not exist.')"
+                            # A target moved onto the `architecture.yaml` beside it: the one
+                            # move that may replace its destination.
+                            - name: ending
+                              value: !cel "Self.endsBuild(steps.source.result, steps.target.result)"
                             - name: exists
-                              if: !cel "steps.at.result.states[1].state != 'absent'"
+                              if: !cel >-
+                                steps.at.result.states[1].state != 'absent'
+                                  && !(steps.ending.result && steps.at.result.states[1].state == 'file')
                               then:
                                 - name: refuseExists
                                   throw:
                                     code: ERR_PATH_EXISTS
                                     message: !cel "Self.treeRefusalMessage('ERR_PATH_EXISTS', 'move', inputs.path, inputs.destination, 'the destination already exists.')"
+                            - name: rules
+                              if: !cel >-
+                                steps.at.result.states[0].state == 'file' && !steps.ending.result
+                                  && [steps.source.result, steps.target.result].exists(p, Self.isArchitectureFile(p, ['architecture.yaml']))
+                              then:
+                                - name: text
+                                  invoke: !ref readFile
+                                  inputs:
+                                    path: !cel "steps.source.result"
+                                - name: keepRules
+                                  invoke: !ref requireRules
+                                  inputs:
+                                    turnId: !cel "inputs.turnId"
+                                    files: !cel >-
+                                      [{'path': steps.source.result, 'text': null}, {'path': steps.target.result, 'text': steps.text.result.content}]
                             - name: tree
                               invoke: !ref enumerateTree
                               inputs:
@@ -2451,16 +2551,23 @@ steps:
                                 state: !cel "steps.at.result.states[0].state"
                                 size: !cel "steps.at.result.states[0].size"
                                 recursive: true
+                            - name: replacing
+                              value: !cel "steps.at.result.states[1].state != 'absent'"
                             - name: capture
                               invoke: !ref captureFiles
                               inputs:
                                 turnId: !cel "inputs.turnId"
                                 subject: !cel "inputs.path"
-                                files: !cel "steps.tree.result.listed"
+                                files: !cel "steps.tree.result.listed + (steps.replacing.result ? [{'path': steps.target.result}] : [])"
+                            # The replaced file is captured last, behind the moved ones.
+                            - name: taken
+                              value: !cel "slice(steps.capture.result.captured, 0, size(steps.tree.result.listed))"
                             - name: created
                               value: !cel >-
-                                enumerate(steps.capture.result.captured).map(e, Self.fileChange(
-                                  steps.target.result + trimPrefix(e.value.path, steps.source.result), null, e.value.before, '',
+                                enumerate(steps.taken.result).map(e, Self.fileChange(
+                                  steps.target.result + trimPrefix(e.value.path, steps.source.result),
+                                  steps.replacing.result ? steps.capture.result.captured[1].before : null, e.value.before,
+                                  steps.replacing.result ? steps.capture.result.texts[1] : dyn(''),
                                   steps.capture.result.texts[e.index]).change)
                             - name: entries
                               invoke: !ref recordEntries
@@ -2468,15 +2575,36 @@ steps:
                                 turnId: !cel "inputs.turnId"
                                 callId: !cel "steps.call.result"
                                 entries: !cel >-
-                                  steps.capture.result.captured.map(c, {'path': c.path, 'before': c.before, 'after': null})
-                                    + steps.created.result.map(c, {'path': c.path, 'before': null, 'after': c.after})
+                                  steps.taken.result.map(c, {'path': c.path, 'before': c.before, 'after': null})
+                                    + steps.created.result.map(c, {'path': c.path, 'before': c.before, 'after': c.after})
                             - name: apply
                               try:
-                                - name: move
-                                  invoke: { kind: Fs.Move, cwd: !cel "variables.workspaceDir" }
-                                  inputs:
-                                    path: !cel "steps.source.result"
-                                    destination: !cel "steps.target.result"
+                                # Written before the source is removed: stopped in between, both
+                                # files stand and the same move ends it.
+                                - name: replace
+                                  if: !cel "steps.replacing.result"
+                                  then:
+                                    - name: copy
+                                      invoke: !ref readBlob
+                                      inputs:
+                                        path: !cel "inputs.turnId + '/' + string(steps.taken.result[0].before)"
+                                        encoding: base64
+                                    - name: overwrite
+                                      invoke: !ref writeFile
+                                      inputs:
+                                        path: !cel "steps.target.result"
+                                        content: !cel "steps.copy.result.content"
+                                        encoding: base64
+                                    - name: removeSource
+                                      invoke: !ref removeFile
+                                      inputs:
+                                        path: !cel "steps.source.result"
+                                  else:
+                                    - name: move
+                                      invoke: { kind: Fs.Move, cwd: !cel "variables.workspaceDir" }
+                                      inputs:
+                                        path: !cel "steps.source.result"
+                                        destination: !cel "steps.target.result"
                               catch:
                                 - name: settle
                                   invoke: !ref settleEntries
@@ -2495,8 +2623,8 @@ steps:
                                 sql: "UPDATE checkpoint_entries SET confirmed = 1 WHERE call_id = ?"
                                 bindings: [ !cel "steps.call.result" ]
                           outputs:
-                            files: !cel "size(steps.capture.result.captured)"
-                            changes: !cel "steps.capture.result.captured + steps.created.result"
+                            files: !cel "size(steps.taken.result)"
+                            changes: !cel "steps.taken.result + steps.created.result.filter(c, c.before != c.after)"
                         inputs:
                           turnId: !cel "inputs.move.turnId"
                           path: !cel "inputs.move.path"
@@ -2547,6 +2675,19 @@ steps:
                                   throw:
                                     code: ERR_PATH_EXISTS
                                     message: !cel "Self.treeRefusalMessage('ERR_PATH_EXISTS', 'copy', inputs.path, inputs.destination, 'the destination already exists.')"
+                            - name: rules
+                              if: !cel "steps.at.result.states[0].state == 'file' && Self.isArchitectureFile(steps.target.result, ['architecture.yaml'])"
+                              then:
+                                - name: text
+                                  invoke: !ref readFile
+                                  inputs:
+                                    path: !cel "steps.source.result"
+                                - name: keepRules
+                                  invoke: !ref requireRules
+                                  inputs:
+                                    turnId: !cel "inputs.turnId"
+                                    files: !cel >-
+                                      [{'path': steps.target.result, 'text': steps.text.result.content}]
                             - name: tree
                               invoke: !ref enumerateTree
                               inputs:
@@ -2952,26 +3093,132 @@ outputs:
     + (has(steps.workspaceFailure) ? [{'code': 'WORKSPACE_NOT_WRITABLE',
         'message': 'The workspace is not writable.'}] : [])
 ---
-# The system prompt every turn runs with: the Telo half, staged from the
-# published page, then the agent's own.
-kind: Telo.Sequence
-metadata: { name: systemPrompt }
-outputType:
-  kind: Telo.JsonSchema
+# The files the prompts are made of: the roles' own beside this manifest, and what
+# `scripts/stage-authoring-primer.mjs` cut from telo's authoring primer.
+kind: Telo.Function
+metadata:
+  name: promptFiles
+  description: The text of every file a role's system prompt is composed of.
+params: []
+returns:
   schema:
     type: object
     additionalProperties: false
-    required: [text]
-    properties: { text: { type: string } }
-steps:
-  - name: telo
-    value: !include-text ./authoring-primer.md
-  - name: agent
-    value: !include-text ./primer.md
-outputs:
-  text: !cel "steps.telo.result + '\\n' + steps.agent.result"
+    required: [main, workspace, findingModules, changingFiles, checksAndRuns, building, general, architect, kindBuilder, backendBuilder, frontendBuilder, reviewer, primer]
+    properties:
+      main: { type: string }
+      workspace: { type: string }
+      findingModules: { type: string }
+      changingFiles: { type: string }
+      checksAndRuns: { type: string }
+      building: { type: string }
+      general: { type: string }
+      architect: { type: string }
+      kindBuilder: { type: string }
+      backendBuilder: { type: string }
+      frontendBuilder: { type: string }
+      reviewer: { type: string }
+      primer:
+        type: object
+        additionalProperties: false
+        required: [core, architect, kindBuilder, backendBuilder, frontendBuilder, reviewer, topics]
+        properties:
+          core: { type: string }
+          architect: { type: string }
+          kindBuilder: { type: string }
+          backendBuilder: { type: string }
+          frontendBuilder: { type: string }
+          reviewer: { type: string }
+          topics: { type: string }
+body:
+  main: !include-text ./primer.md
+  workspace: !include-text ./workspace.md
+  findingModules: !include-text ./finding-modules.md
+  changingFiles: !include-text ./changing-files.md
+  checksAndRuns: !include-text ./checks-and-runs.md
+  building: !include-text ./building.md
+  general: !include-text ./general.md
+  architect: !include-text ./architect.md
+  kindBuilder: !include-text ./kind_builder.md
+  backendBuilder: !include-text ./backend_builder.md
+  frontendBuilder: !include-text ./frontend_builder.md
+  reviewer: !include-text ./reviewer.md
+  primer:
+    core: !include-text ./authoring-primer/core.md
+    architect: !include-text ./authoring-primer/architect.md
+    kindBuilder: !include-text ./authoring-primer/kind_builder.md
+    backendBuilder: !include-text ./authoring-primer/backend_builder.md
+    frontendBuilder: !include-text ./authoring-primer/frontend_builder.md
+    reviewer: !include-text ./authoring-primer/reviewer.md
+    topics: !include-text ./authoring-primer/topics.json
 ---
-# The agent's prompt identity: the lowercase hex SHA-256 of that system prompt.
+kind: Telo.Function
+metadata:
+  name: primerTopics
+  description: The parts of telo's authoring primer that are in no prompt, by topic.
+params: []
+returns:
+  schema:
+    type: object
+    additionalProperties:
+      type: object
+      required: [about, text]
+      properties: { about: { type: string }, text: { type: string } }
+body: !cel "parseJson(Self.promptFiles().primer.topics)"
+---
+kind: Telo.Function
+metadata:
+  name: topicList
+  description: Every topic with what it covers, one line each.
+params: []
+returns: { schema: { type: string } }
+body: !cel >-
+  cel.bind(topics, Self.primerTopics(), join(sort(topics.map(t, '- `' + string(t) + '`: ' + topics[t].about)), '\n'))
+---
+# The system prompt of every role: what telo's primer says for it, the texts it
+# shares with others, then its own. `manifestRuns` is what the deployment allows,
+# which decides what a role may propose and claim.
+kind: Telo.Function
+metadata:
+  name: systemPrompts
+  description: The system prompt of the main agent, of each specialist and of a general subagent.
+params:
+  - { name: manifestRuns, schema: { type: boolean } }
+returns:
+  schema:
+    type: object
+    additionalProperties: false
+    required: [main, general, architect, kindBuilder, backendBuilder, frontendBuilder, reviewer]
+    properties:
+      main: { type: string }
+      general: { type: string }
+      architect: { type: string }
+      kindBuilder: { type: string }
+      backendBuilder: { type: string }
+      frontendBuilder: { type: string }
+      reviewer: { type: string }
+body: !cel >-
+  cel.bind(f, Self.promptFiles(),
+    cel.bind(runs, manifestRuns
+        ? 'MANIFEST RUNS are allowed here: `run_manifest` runs tests and probes.'
+        : 'MANIFEST RUNS are not allowed here: `run_manifest` is refused, so no test and no probe runs.',
+      cel.bind(planned, manifestRuns
+          ? 'MANIFEST RUNS are allowed here: a builder can run tests, so a kind in code may be proposed.'
+          : 'MANIFEST RUNS are not allowed here: propose no kind in code.',
+      cel.bind(builder, [f.workspace, f.findingModules, f.changingFiles, f.checksAndRuns, f.building,
+          '## Topics\n\n' + Self.topicList() + '\n'], {
+        'main': join([f.workspace, f.main, runs], '\n'),
+        'general': f.general,
+        'architect': join([f.primer.architect, f.workspace, f.findingModules, f.changingFiles, f.architect, planned], '\n'),
+        'kindBuilder': join([f.primer.core, f.primer.kindBuilder] + builder + [f.kindBuilder, runs], '\n'),
+        'backendBuilder': join([f.primer.core, f.primer.backendBuilder] + builder + [f.backendBuilder, runs], '\n'),
+        'frontendBuilder': join([f.primer.core, f.primer.frontendBuilder] + builder + [f.frontendBuilder, runs], '\n'),
+        'reviewer': join([f.primer.reviewer, f.workspace, f.findingModules, f.checksAndRuns, f.reviewer, runs], '\n')
+      }))))
+---
+# The agent's prompt identity: the lowercase hex SHA-256 of every role's system
+# prompt, joined by newlines — main, general, architect, kind builder, backend
+# builder, frontend builder, reviewer.
 kind: Telo.Sequence
 metadata: { name: promptIdentity }
 outputType:
@@ -2982,10 +3229,12 @@ outputType:
     required: [id]
     properties: { id: { type: string } }
 steps:
-  - name: prompt
-    invoke: !ref systemPrompt
+  - name: prompts
+    value: !cel "Self.systemPrompts(variables.allowManifestRuns)"
 outputs:
-  id: !cel "sha256(steps.prompt.result.text)"
+  id: !cel >-
+    cel.bind(p, steps.prompts.result,
+      sha256(join([p.main, p.general, p.architect, p.kindBuilder, p.backendBuilder, p.frontendBuilder, p.reviewer], '\n')))
 ---
 # The turn journal: every record of every turn, under the turn's id, in the
 # agent's own database. It is the one source of truth — the event stream, the
@@ -3003,7 +3252,9 @@ store:
 # `int(...)`: an integer variable forwarded through an import arrives here as a
 # double at runtime, though it is typed int statically.
 markerRetention: !cel "duration(string(int(variables.retentionDays) * 24) + 'h')"
-writerTimeout: 30s
+# Long enough for a host so busy that the process stalls: a turn may be a build of many
+# minutes, and one declared dead is stopped.
+writerTimeout: 2m
 ---
 # Exported so a test reads a turn exactly as the events route does.
 kind: RecordStream.JournalSource
@@ -3965,8 +4216,10 @@ body: !cel >-
 # last provider state it recorded and the model that produced it, and what its
 # summary reports: its usage and the manifests it ran) and its `turn_changes`
 # rows (its net file changes, diffed over its checkpoint) — in one transaction.
+# Its checks, its runs and what its `find_kinds` calls spent are read from
+# `tool_outcomes`, never from the journal, which does not hold a subagent's.
 # The projection is never written by anything else, so it can be dropped and
-# rebuilt from the journal and the checkpoint at any time. `ending` says the
+# rebuilt from the journal, the checkpoint and the outcomes at any time. `ending` says the
 # projection is the turn's last: its end handler passes it, since the key is
 # still open while that handler runs.
 kind: Telo.Sequence
@@ -3992,16 +4245,25 @@ steps:
     invoke: !ref netChanges
     inputs:
       turnId: !cel "inputs.turnId"
+  - name: outcomes
+    invoke: !ref historyRows
+    inputs:
+      sql: |
+        SELECT type, path, exit_code, prompt_tokens AS promptTokens, completion_tokens AS completionTokens,
+               total_tokens AS totalTokens
+        FROM tool_outcomes WHERE turn_id = ? ORDER BY id
+      bindings: [ !cel "inputs.turnId" ]
+  # Every model call the turn made, across its attempts.
+  - name: usage
+    value: !cel >-
+      Self.usageTotal(Self.callUsages(steps.records.result)
+        + steps.outcomes.result.rows.filter(o, o.type == 'discovery'))
   # Each changed file's last check: the last write_file, edit_file or
-  # telo_check result naming it. A deleted file has none.
+  # telo_check of it. A deleted file has none.
   - name: changes
     value: !cel >-
-      cel.bind(checks, steps.records.result.filter(r, r.type == 'tool-result'
-            && r.toolResult.name in ['write_file', 'edit_file', 'telo_check'] && has(r.toolResult.output)
-            && type(r.toolResult.output) == type({})
-            && 'path' in r.toolResult.output && 'checkExitCode' in r.toolResult.output)
-          .map(r, {'path': Self.normalPath(string(r.toolResult.output.path)),
-                   'code': int(r.toolResult.output.checkExitCode)}),
+      cel.bind(checks, steps.outcomes.result.rows.filter(o, o.type == 'check')
+          .map(o, {'path': Self.normalPath(string(o.path)), 'code': int(o.exit_code)}),
         steps.net.result.files.map(f, cel.bind(mine, checks.filter(c, c.path == f.change.path),
           merge(f.change, {
             'firstLine': f.firstLine,
@@ -4150,11 +4412,7 @@ steps:
             : cel.bind(leads, enumerate(steps.records.result).filter(e,
                   e.index < states[size(states) - 1] && e.value.type in ['user-message', 'turn-continued']),
                 size(leads) > 0 ? dyn(leads[size(leads) - 1].value.model) : null))
-      # Every model call the turn made, across its attempts: each call's
-      # `step-finish`, plus the title and summary calls.
-      tokens: !cel >-
-        cel.bind(spent, Self.callUsages(steps.records.result).map(u, int(u.totalTokens)),
-          size(spent) == 0 ? 0 : int(sum(spent)))
+      tokens: !cel "steps.usage.result.totalTokens"
       # The model the latest attempt ran on.
       model: !cel >-
         cel.bind(leads, steps.records.result.filter(r, r.type in ['user-message', 'turn-continued']),
@@ -4173,23 +4431,13 @@ steps:
           size(summaries) > 0 ? dyn(summaries[size(summaries) - 1].throughTurnId) : null)
       changes: !cel "json(steps.changes.result)"
       # The same calls `tokens` sums, by direction.
-      promptTokens: !cel >-
-        cel.bind(spent, Self.callUsages(steps.records.result).map(u, int(u.promptTokens)),
-          size(spent) == 0 ? 0 : int(sum(spent)))
-      completionTokens: !cel >-
-        cel.bind(spent, Self.callUsages(steps.records.result).map(u, int(u.completionTokens)),
-          size(spent) == 0 ? 0 : int(sum(spent)))
-      # Every `run_manifest` call that returned a result, in order, with the
-      # path its call named. A call refused as a tool error ran nothing.
+      promptTokens: !cel "steps.usage.result.promptTokens"
+      completionTokens: !cel "steps.usage.result.completionTokens"
+      # Every `run_manifest` call that ran its manifest to an exit, in order. A
+      # call refused as a tool error ran nothing.
       runs: !cel >-
-        cel.bind(calls, steps.records.result.filter(r, r.type == 'tool-call' && r.toolCall.name == 'run_manifest'),
-          json(steps.records.result.filter(r, r.type == 'tool-result' && r.toolResult.name == 'run_manifest'
-                && has(r.toolResult.output) && type(r.toolResult.output) == type({})
-                && 'exitCode' in r.toolResult.output)
-            .map(r, cel.bind(call, calls.filter(c, c.toolCall.id == r.toolResult.toolCallId),
-              {'path': size(call) > 0 && type(call[0].toolCall.arguments) == type({}) && 'path' in call[0].toolCall.arguments
-                  ? string(call[0].toolCall.arguments.path) : '',
-               'exitCode': int(r.toolResult.output.exitCode)}))))
+        json(steps.outcomes.result.rows.filter(o, o.type == 'run')
+          .map(o, {'path': string(o.path), 'exitCode': int(o.exit_code)}))
       ended: !cel "inputs.ending || steps.read.result.state != 'open'"
 ---
 # Bring the projection up to date for every turn of a conversation whose journal
@@ -4274,8 +4522,92 @@ steps:
       turns: !cel "steps.turns.result.rows"
       conversationId: !cel "inputs.conversationId"
 ---
+# The outcomes of the turns admitted before the tools recorded them, taken once
+# from the journal, where their results are: no agent had a subagent then. Each
+# turn's rows and its mark are one transaction, so a turn is taken whole or
+# taken again at the next boot, and one continued later has its earlier attempts'
+# outcomes beside the ones its tools record.
+kind: Telo.Sequence
+metadata: { name: adoptJournaledOutcomes }
+steps:
+  - name: unrecorded
+    invoke: !ref historyRows
+    inputs:
+      sql: "SELECT turn_id FROM turns WHERE outcomes_recorded = 0 AND removed_at IS NULL ORDER BY turn_id"
+      bindings: []
+  - name: each
+    invoke:
+      kind: Run.Iteration
+      collection: !cel "inputs.turns"
+      steps:
+        - name: read
+          invoke: !ref journalRead
+          inputs:
+            key: !cel "item.turn_id"
+        - name: results
+          value: !cel >-
+            steps.read.result.entries.map(e, e.data).filter(r, r.type == 'tool-result'
+              && has(r.toolResult.output) && type(r.toolResult.output) == type({})).map(r, r.toolResult)
+        # A run's path is what its call named: its result holds none.
+        - name: outcomes
+          value: !cel >-
+            cel.bind(calls, steps.read.result.entries.map(e, e.data)
+                .filter(r, r.type == 'tool-call' && r.toolCall.name == 'run_manifest').map(r, r.toolCall),
+              steps.results.result.filter(r,
+                  (r.name in ['write_file', 'edit_file', 'telo_check'] && 'path' in r.output && 'checkExitCode' in r.output)
+                  || (r.name == 'run_manifest' && 'exitCode' in r.output)
+                  || (r.name == 'find_kinds' && 'usage' in r.output))
+                .map(r, r.name == 'find_kinds' ? dyn({'type': 'discovery', 'usage': r.output.usage})
+                  : r.name == 'run_manifest'
+                    ? dyn(cel.bind(call, calls.filter(c, c.id == r.toolCallId),
+                        {'type': 'run', 'exitCode': r.output.exitCode,
+                         'path': size(call) > 0 && type(call[0].arguments) == type({}) && 'path' in call[0].arguments
+                           ? string(call[0].arguments.path) : ''}))
+                    : dyn({'type': 'check', 'path': r.output.path, 'exitCode': r.output.checkExitCode})))
+        - name: adopt
+          invoke:
+            kind: SQLite.Transaction
+            connection: !ref chatDb
+            steps:
+              kind: Telo.Sequence
+              inputType:
+                kind: Telo.JsonSchema
+                schema:
+                  type: object
+                  additionalProperties: false
+                  required: [turnId, outcomes]
+                  properties: { turnId: { type: string }, outcomes: { type: string } }
+              steps:
+                - name: insert
+                  invoke: { kind: SQLite.Command, connection: !ref chatDb }
+                  inputs:
+                    sql: |
+                      INSERT INTO tool_outcomes (turn_id, type, path, exit_code,
+                                                 prompt_tokens, completion_tokens, total_tokens)
+                      SELECT ?, o.value ->> '$.type', o.value ->> '$.path', o.value ->> '$.exitCode',
+                             o.value ->> '$.usage.promptTokens', o.value ->> '$.usage.completionTokens',
+                             o.value ->> '$.usage.totalTokens'
+                      FROM json_each(?) AS o ORDER BY CAST(o.key AS INTEGER)
+                    bindings:
+                      - !cel "inputs.turnId"
+                      - !cel "inputs.outcomes"
+                - name: mark
+                  invoke: { kind: SQLite.Command, connection: !ref chatDb }
+                  inputs:
+                    sql: "UPDATE turns SET outcomes_recorded = 1 WHERE turn_id = ?"
+                    bindings: [ !cel "inputs.turnId" ]
+            inputs:
+              turnId: !cel "inputs.turnId"
+              outcomes: !cel "inputs.outcomes"
+          inputs:
+            turnId: !cel "string(item.turn_id)"
+            outcomes: !cel "json(steps.outcomes.result)"
+    inputs:
+      turns: !cel "steps.unrecorded.result.rows"
+---
 # Boot, before any route is served. First every entry a crash left unconfirmed
-# is settled from the file it names. Then every conversation holding a live
+# is settled from the file it names, and the outcomes of older turns are taken
+# from their journal. Then every conversation holding a live
 # turn with no projection row — after a migration that clears
 # `turn_projections`, every conversation — or one whose projection was not
 # taken at its ending is caught up: a turn a crash cut off, whose summary is
@@ -4286,6 +4618,8 @@ steps:
   - name: settle
     invoke: !ref settleEntries
     inputs: { callId: null, turnId: null }
+  - name: adopt
+    invoke: !ref adoptJournaledOutcomes
   - name: behind
     invoke: !ref historyRows
     inputs:
@@ -4624,6 +4958,11 @@ steps:
                   invoke: { kind: SQLite.Command, connection: !ref chatDb }
                   inputs:
                     sql: "DELETE FROM checkpoint_entries WHERE turn_id = ?"
+                    bindings: [ !cel "inputs.turnId" ]
+                - name: toolOutcomes
+                  invoke: { kind: SQLite.Command, connection: !ref chatDb }
+                  inputs:
+                    sql: "DELETE FROM tool_outcomes WHERE turn_id = ?"
                     bindings: [ !cel "inputs.turnId" ]
                 - name: reverts
                   invoke: { kind: SQLite.Command, connection: !ref chatDb }
@@ -5105,8 +5444,9 @@ steps:
     invoke: { kind: SQLite.Command, connection: !ref chatDb }
     inputs:
       sql: |
-        INSERT INTO turns (turn_id, conversation_id, started_at, aborted_at, checkpointed, reverted_at)
-        SELECT ?, c.id, ?, ?, COALESCE(s.checkpointed, 0), s.reverted_at
+        INSERT INTO turns (turn_id, conversation_id, started_at, aborted_at, checkpointed, reverted_at,
+                           outcomes_recorded)
+        SELECT ?, c.id, ?, ?, COALESCE(s.checkpointed, 0), s.reverted_at, COALESCE(s.outcomes_recorded, 0)
         FROM conversations c LEFT JOIN turns s ON s.turn_id = ?
         WHERE c.id = ? AND c.removed_at IS NULL AND c.assembling = 1
       bindings:
@@ -5178,6 +5518,18 @@ steps:
             if: !cel "steps.source.result.error == null || error.code != steps.source.result.error.code"
             then:
               - { name: reraise, rethrow: {} }
+  # What the source's tools recorded, under the copy's id.
+  - name: toolOutcomes
+    invoke: { kind: SQLite.Command, connection: !ref chatDb }
+    inputs:
+      sql: |
+        INSERT INTO tool_outcomes (turn_id, attempt_id, type, path, exit_code,
+                                   prompt_tokens, completion_tokens, total_tokens)
+        SELECT ?, attempt_id, type, path, exit_code, prompt_tokens, completion_tokens, total_tokens
+        FROM tool_outcomes WHERE turn_id = ? ORDER BY id
+      bindings:
+        - !cel "inputs.turnId"
+        - !cel "inputs.sourceTurnId"
   # The copy's checkpoint: the source's entries and revert outcomes under the
   # copy's id, and its blobs as files of the copy's own directory.
   - name: entries
@@ -5910,20 +6262,85 @@ steps:
 kind: Shell.LocalHost
 metadata: { name: localHost }
 cwd: !cel "variables.workspaceDir"
-# Scrub provider keys from every subprocess spawned on this host
-# (the auto-`telo check`). They are read only in-process by the model controller;
-# no exposed tool executes agent content in-process, so unsetting them here means no
-# anonymous prompt can reach it through the one keyless subprocess we spawn.
-env: { OPENAI_API_KEY: null, ANTHROPIC_API_KEY: null }
+# Every subprocess spawned on this host — `telo check`, `telo` and `run_manifest`
+# — starts without the provider keys, which only the model controller reads, and
+# without `AGENT_TOKEN`, which would hand a manifest the agent runs the agent's
+# own guarded routes.
+env: { OPENAI_API_KEY: null, ANTHROPIC_API_KEY: null, AGENT_TOKEN: null }
 ---
 kind: Shell.Command
 metadata: { name: runCommand }
 host: !ref localHost
 ---
-# The check's result shape, shared by the write, edit and check sequences:
+# Records what one tool call came to, under the turn and the attempt it served —
+# both from the agent's caller, so a subagent's tool records under the turn that
+# started it. Written once the effect has happened and before the tool answers:
+# a call cut off in between leaves no row, and its turn's note tells the model
+# that the call has no recorded result. Only a turn that exists and is not
+# removed takes a row.
+kind: Telo.Sequence
+metadata: { name: recordOutcome }
+inputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [turnId, attemptId, outcome]
+    properties:
+      turnId: { type: string }
+      attemptId: { type: string }
+      outcome:
+        oneOf:
+          - type: object
+            additionalProperties: false
+            required: [type, path, exitCode]
+            properties:
+              type: { type: string, enum: [check, run] }
+              path: { type: string }
+              exitCode: { type: integer }
+          - type: object
+            additionalProperties: false
+            required: [type, usage]
+            properties:
+              type: { type: string, enum: [discovery] }
+              usage:
+                type: object
+                required: [promptTokens, completionTokens, totalTokens]
+                properties:
+                  promptTokens: { type: integer }
+                  completionTokens: { type: integer }
+                  totalTokens: { type: integer }
+steps:
+  - name: insert
+    invoke: { kind: SQLite.Command, connection: !ref chatDb }
+    inputs:
+      sql: |
+        INSERT INTO tool_outcomes (turn_id, attempt_id, type, path, exit_code,
+                                   prompt_tokens, completion_tokens, total_tokens)
+        SELECT t.turn_id, ?, o.value ->> '$.type', o.value ->> '$.path', o.value ->> '$.exitCode',
+               o.value ->> '$.usage.promptTokens', o.value ->> '$.usage.completionTokens',
+               o.value ->> '$.usage.totalTokens'
+        FROM json_each(?) AS o JOIN turns t ON t.turn_id = ? AND t.removed_at IS NULL
+      bindings:
+        - !cel "inputs.attemptId"
+        - !cel "json([inputs.outcome])"
+        - !cel "inputs.turnId"
+  - name: turnGone
+    if: !cel "steps.insert.result.rowCount == 0"
+    then:
+      - name: refuseTurnGone
+        throw:
+          code: ERR_JOURNAL_KEY_REMOVED
+          displayMessage: "Turn {$turnId} was removed while a tool of it ran."
+          data:
+            turnId: !cel "inputs.turnId"
+---
+# The check's result shape, shared by the write, edit and check sequences, as
+# `checkFiles` answers it, for an architecture file too:
 # `checkReport` is the JSON document `telo check -o json` prints (null when it
 # printed nothing), `checkMessages` its stderr prose. `checkExitCode` is the
-# span attribute a trace reads a failing check from.
+# span attribute a trace reads a failing check from, null when nothing was
+# checked.
 #
 # Standalone `telo check` exposed as a tool. Same fixed argv as the write/edit
 # loops — the agent supplies only the path, appended to the fixed check argv
@@ -5935,8 +6352,8 @@ inputType:
   schema:
     type: object
     additionalProperties: false
-    required: [path]
-    properties: { path: { type: string } }
+    required: [turnId, attemptId, path]
+    properties: { turnId: { type: string }, attemptId: { type: string }, path: { type: string } }
 outputType:
   kind: Telo.JsonSchema
   schema:
@@ -5945,7 +6362,7 @@ outputType:
     required: [path, checkExitCode, checkReport, checkMessages]
     properties:
       path: { type: string }
-      checkExitCode: { type: integer, x-telo-span-attribute: telo.check.exit_code }
+      checkExitCode: { type: [integer, "null"], x-telo-span-attribute: telo.check.exit_code }
       checkReport:
         anyOf:
           - { $ref: "telo://Self/CheckReport" }
@@ -5960,14 +6377,17 @@ steps:
           code: ERR_PATH_OUTSIDE_WORKSPACE
           message: !cel "Self.outsideWorkspaceMessage(inputs.path)"
   - name: check
-    invoke: !ref runCommand
+    invoke: !ref checkFiles
     inputs:
-      args: !cel "variables.teloProgram + ['check', '-o', 'json', inputs.path]"
+      turnId: !cel "inputs.turnId"
+      attemptId: !cel "inputs.attemptId"
+      paths: !cel "[inputs.path]"
+      single: true
 outputs:
   path: !cel "inputs.path"
-  checkExitCode: !cel "steps.check.result.exitCode"
-  checkReport: !cel "steps.check.result.stdout.trim() == '' ? null : parseJson(steps.check.result.stdout)"
-  checkMessages: !cel "steps.check.result.stderr"
+  checkExitCode: !cel "steps.check.result.checkExitCode"
+  checkReport: !cel "steps.check.result.checkReport"
+  checkMessages: !cel "steps.check.result.checkMessages"
 ---
 # The general `telo` CLI, exposed as one tool. The agent supplies the argv after
 # the program name; `variables.teloVerbs` decides which subcommands it may name.
@@ -6117,8 +6537,12 @@ inputType:
   schema:
     type: object
     additionalProperties: false
-    required: [turnId, path, content]
-    properties: { turnId: { type: string }, path: { type: string }, content: { type: string } }
+    required: [turnId, attemptId, path, content]
+    properties:
+      turnId: { type: string }
+      attemptId: { type: string }
+      path: { type: string }
+      content: { type: string }
 outputType:
   kind: Telo.JsonSchema
   schema:
@@ -6128,7 +6552,7 @@ outputType:
     properties:
       path: { type: string }
       bytesWritten: { type: integer }
-      checkExitCode: { type: integer, x-telo-span-attribute: telo.check.exit_code }
+      checkExitCode: { type: [integer, "null"], x-telo-span-attribute: telo.check.exit_code }
       checkReport:
         anyOf:
           - { $ref: "telo://Self/CheckReport" }
@@ -6165,15 +6589,18 @@ steps:
           path: !cel "inputs.path"
           content: !cel "inputs.content"
   - name: check
-    invoke: !ref runCommand
+    invoke: !ref checkFiles
     inputs:
-      args: !cel "variables.teloProgram + ['check', '-o', 'json', inputs.path]"
+      turnId: !cel "inputs.turnId"
+      attemptId: !cel "inputs.attemptId"
+      paths: !cel "[inputs.path]"
+      single: true
 outputs:
   path: !cel "inputs.path"
   bytesWritten: !cel "steps.write.result.result.bytesWritten"
-  checkExitCode: !cel "steps.check.result.exitCode"
-  checkReport: !cel "steps.check.result.stdout.trim() == '' ? null : parseJson(steps.check.result.stdout)"
-  checkMessages: !cel "steps.check.result.stderr"
+  checkExitCode: !cel "steps.check.result.checkExitCode"
+  checkReport: !cel "steps.check.result.checkReport"
+  checkMessages: !cel "steps.check.result.checkMessages"
   changes: !cel "steps.write.result.result.changes"
   hunks: !cel "steps.write.result.result.hunks"
 ---
@@ -6187,9 +6614,10 @@ inputType:
   schema:
     type: object
     additionalProperties: false
-    required: [turnId, path, oldString, newString]
+    required: [turnId, attemptId, path, oldString, newString]
     properties:
       turnId: { type: string }
+      attemptId: { type: string }
       path: { type: string }
       oldString: { type: string }
       newString: { type: string }
@@ -6202,7 +6630,7 @@ outputType:
     properties:
       path: { type: string }
       replacements: { type: integer }
-      checkExitCode: { type: integer, x-telo-span-attribute: telo.check.exit_code }
+      checkExitCode: { type: [integer, "null"], x-telo-span-attribute: telo.check.exit_code }
       checkReport:
         anyOf:
           - { $ref: "telo://Self/CheckReport" }
@@ -6228,43 +6656,56 @@ steps:
           oldString: !cel "inputs.oldString"
           newString: !cel "inputs.newString"
   - name: check
-    invoke: !ref runCommand
+    invoke: !ref checkFiles
     inputs:
-      args: !cel "variables.teloProgram + ['check', '-o', 'json', inputs.path]"
+      turnId: !cel "inputs.turnId"
+      attemptId: !cel "inputs.attemptId"
+      paths: !cel "[inputs.path]"
+      single: true
 outputs:
   path: !cel "inputs.path"
   replacements: !cel "steps.edit.result.result.replacements"
-  checkExitCode: !cel "steps.check.result.exitCode"
-  checkReport: !cel "steps.check.result.stdout.trim() == '' ? null : parseJson(steps.check.result.stdout)"
-  checkMessages: !cel "steps.check.result.stderr"
+  checkExitCode: !cel "steps.check.result.checkExitCode"
+  checkReport: !cel "steps.check.result.checkReport"
+  checkMessages: !cel "steps.check.result.checkMessages"
   changes: !cel "steps.edit.result.result.changes"
   hunks: !cel "steps.edit.result.result.hunks"
 ---
 # Every result is TEXT the model reads — a `result:` rendering per tool, never
 # the output serialized as JSON. The structured output still rides the tool
-# result record (`output`) for clients. The tools that change files read the
-# turn they serve from the agent's caller — never from the model — and
-# checkpoint under it.
+# result record (`output`) for clients. The tools that change files, check
+# them or run them read the turn and the attempt they serve from the agent's
+# caller — never from the model — and checkpoint and record under them.
 kind: Anthropic.Tools
 metadata: { name: workspaceTools }
 contextType:
   kind: Telo.JsonSchema
-  schema: { type: object, required: [turnId], properties: { turnId: { type: string } } }
+  schema:
+    type: object
+    required: [turnId, attemptId]
+    properties: { turnId: { type: string }, attemptId: { type: string } }
 tools:
   - tool: !ref writeFileChecked
     name: write_file
     description: >-
       Write a file whole, relative to the workspace root (creates parent dirs),
-      then automatically run `telo check` on it. The result is text: `wrote
-      <path>`, then `check: clean` or one `file:line:col CODE message` line per
-      diagnostic, then any notes the checker wrote. Read the CODE to decide
-      what to fix; keep fixing until the check is clean. A path outside the
+      then automatically run `telo check` on it where it is a manifest (`.yaml`
+      or `.yml`). The result is text: `wrote <path>`, then `check: clean` or one
+      `file:line:col CODE message` line per diagnostic, then any notes the
+      checker wrote; for any other file a line saying it was not checked. Read
+      the CODE to decide what to fix; keep fixing until the check is clean. A path outside the
       workspace fails with ERR_PATH_OUTSIDE_WORKSPACE, and content holding a
       credential is refused with ERR_SECRET_IN_MANIFEST before anything is
       written. ERR_CHECKPOINT_TOO_LARGE means the file it would replace is too
       large to checkpoint, ERR_PATH_NOT_A_FILE that the path is a directory, a
       symbolic link or a device — ask the user to make the change;
-      ERR_WORKSPACE_BUSY means another change was in progress — call again.
+      ERR_WORKSPACE_BUSY means another change was in progress — call again. An
+      `architecture.yaml` or `architecture.desired.yaml` is checked for its own
+      format: `architecture: clean` or one line per problem, and for a target
+      without one the line that approves it. ERR_ARCHITECTURE_NOT_APPROVED means
+      that the module's target is not approved: stop and ask for the line it
+      gives. ERR_ARCHITECTURE_RULE_LOST means that the change would drop or reword
+      a rule the file held when the turn started.
     parameters:
       type: object
       additionalProperties: false
@@ -6272,23 +6713,27 @@ tools:
       properties: { path: { type: string }, content: { type: string } }
     inputs:
       turnId: !cel "context.turnId"
+      attemptId: !cel "context.attemptId"
       path: !cel "arguments.path"
       content: !cel "arguments.content"
-    result: !cel "'wrote ' + result.path + '\\n' + Self.renderCheck(result.checkExitCode, result.checkReport, result.checkMessages)"
+    result: !cel "'wrote ' + result.path + '\\n' + Self.renderFiles([result.path], result.checkExitCode, result.checkReport, result.checkMessages)"
   - tool: !ref editFileChecked
     name: edit_file
     description: >-
       Replace an exact substring in an existing file (fails if absent or not
-      unique), then automatically run `telo check` on it. The result is text:
-      `wrote <path>`, then `check: clean` or one `file:line:col CODE message`
-      line per diagnostic, then any notes the checker wrote. Keep fixing until
-      the check is clean. An edit whose result would hold a credential is
+      unique), then automatically run `telo check` on it where it is a manifest
+      (`.yaml` or `.yml`). The result is text: `wrote <path>`, then `check:
+      clean` or one `file:line:col CODE message` line per diagnostic, then any
+      notes the checker wrote; for any other file a line saying it was not
+      checked. Keep fixing until the check is clean. An edit whose result would hold a credential is
       refused with ERR_SECRET_IN_MANIFEST before anything is written. A file
       that is not UTF-8 text is refused with ERR_FILE_NOT_TEXT, one too large to
       checkpoint with ERR_CHECKPOINT_TOO_LARGE, a path that is a directory, a
       symbolic link or a device with ERR_PATH_NOT_A_FILE — ask the user to make
       the change; ERR_WORKSPACE_BUSY means another change was in progress —
-      call again.
+      call again. An architecture file is checked, and refused with
+      ERR_ARCHITECTURE_NOT_APPROVED or ERR_ARCHITECTURE_RULE_LOST, as write_file
+      says.
     parameters:
       type: object
       additionalProperties: false
@@ -6299,10 +6744,11 @@ tools:
         newString: { type: string }
     inputs:
       turnId: !cel "context.turnId"
+      attemptId: !cel "context.attemptId"
       path: !cel "arguments.path"
       oldString: !cel "arguments.oldString"
       newString: !cel "arguments.newString"
-    result: !cel "'wrote ' + result.path + '\\n' + Self.renderCheck(result.checkExitCode, result.checkReport, result.checkMessages)"
+    result: !cel "'wrote ' + result.path + '\\n' + Self.renderFiles([result.path], result.checkExitCode, result.checkReport, result.checkMessages)"
   - tool:
       kind: Telo.Sequence
       inputType:
@@ -6310,9 +6756,10 @@ tools:
         schema:
           type: object
           additionalProperties: false
-          required: [turnId, changes]
+          required: [turnId, attemptId, changes]
           properties:
             turnId: { type: string }
+            attemptId: { type: string }
             changes:
               type: array
               minItems: 1
@@ -6329,7 +6776,7 @@ tools:
           required: [paths, checkExitCode, checkReport, checkMessages, changes, files]
           properties:
             paths: { type: array, items: { type: string } }
-            checkExitCode: { type: integer, x-telo-span-attribute: telo.check.exit_code }
+            checkExitCode: { type: [integer, "null"], x-telo-span-attribute: telo.check.exit_code }
             checkReport:
               anyOf:
                 - { $ref: "telo://Self/CheckReport" }
@@ -6378,20 +6825,23 @@ tools:
                 turnId: !cel "inputs.turnId"
                 changes: !cel "inputs.changes"
         - name: check
-          invoke: !ref runCommand
+          invoke: !ref checkFiles
           inputs:
-            args: !cel "variables.teloProgram + ['check', '-o', 'json'] + steps.apply.result.result.paths"
+            turnId: !cel "inputs.turnId"
+            attemptId: !cel "inputs.attemptId"
+            paths: !cel "steps.apply.result.result.paths"
+            single: false
       outputs:
         paths: !cel "steps.apply.result.result.paths"
-        checkExitCode: !cel "steps.check.result.exitCode"
-        checkReport: !cel "steps.check.result.stdout.trim() == '' ? null : parseJson(steps.check.result.stdout)"
-        checkMessages: !cel "steps.check.result.stderr"
+        checkExitCode: !cel "steps.check.result.checkExitCode"
+        checkReport: !cel "steps.check.result.checkReport"
+        checkMessages: !cel "steps.check.result.checkMessages"
         changes: !cel "steps.apply.result.result.changes"
         files: !cel "steps.apply.result.result.files"
     name: apply_changes
     description: >-
       Change one or more files together, then run `telo check` once over every
-      file touched. Write your changes as fenced blocks in your reply text — a
+      manifest (`.yaml` or `.yml`) touched. Write your changes as fenced blocks in your reply text — a
       `telo-edit` block for SEARCH/REPLACE sections of an existing file, a
       `telo-file` block for a whole file — and the blocks of one reply reach this
       tool as one call; this JSON form takes the same `changes`. A change is
@@ -6399,14 +6849,17 @@ tools:
       whole file), never both; changes naming one path apply in order. All of
       them are decided before any file is written: if one fails nothing is
       written. The result is text: `wrote <paths>`, then `check: clean` or one
-      `file:line:col CODE message` line per diagnostic. ERR_EDIT_SECTION_ABSENT,
+      `file:line:col CODE message` line per diagnostic, or a line saying nothing
+      was checked where no file is a manifest. ERR_EDIT_SECTION_ABSENT,
       ERR_EDIT_SECTION_AMBIGUOUS and ERR_EDIT_BLOCK_MALFORMED name the change and
       the section of a patch that did not apply; ERR_CHANGE_FORM_INVALID a change
       with both or neither of patch and content; ERR_SECRET_IN_MANIFEST content
       holding a credential; ERR_CHECKPOINT_TOO_LARGE files too large to
       checkpoint together; ERR_PATH_NOT_A_FILE a path that is a directory, a
       symbolic link or a device. ERR_WORKSPACE_BUSY means another change was in
-      progress — call again.
+      progress — call again. An architecture file is checked, and a set refused
+      whole with ERR_ARCHITECTURE_NOT_APPROVED or ERR_ARCHITECTURE_RULE_LOST, as
+      write_file says.
     parameters:
       type: object
       additionalProperties: false
@@ -6422,8 +6875,9 @@ tools:
             properties: { path: { type: string }, patch: { type: string }, content: { type: string } }
     inputs:
       turnId: !cel "context.turnId"
+      attemptId: !cel "context.attemptId"
       changes: !cel "arguments.changes"
-    result: !cel "'wrote ' + join(result.paths, ', ') + '\\n' + Self.renderCheck(result.checkExitCode, result.checkReport, result.checkMessages)"
+    result: !cel "'wrote ' + join(result.paths, ', ') + '\\n' + Self.renderFiles(result.paths, result.checkExitCode, result.checkReport, result.checkMessages)"
   - tool:
       kind: Telo.Sequence
       inputType:
@@ -6431,19 +6885,21 @@ tools:
         schema:
           type: object
           additionalProperties: false
-          required: [turnId, path, destination]
-          properties: { turnId: { type: string }, path: { type: string }, destination: { type: string } }
+          required: [turnId, attemptId, path, destination]
+          properties: { turnId: { type: string }, attemptId: { type: string }, path: { type: string }, destination: { type: string } }
       outputType:
         kind: Telo.JsonSchema
         schema:
           type: object
           additionalProperties: false
-          required: [path, destination, files, changes]
+          required: [path, destination, files, changes, checkMessages]
           properties:
             path: { type: string }
             destination: { type: string }
             files: { type: integer }
             changes: { type: array, items: { $ref: "telo://Self/Change" } }
+            # What is said of the destination where it is an architecture file.
+            checkMessages: { type: string }
       steps:
         - name: outside
           value: !cel >-
@@ -6482,11 +6938,28 @@ tools:
                 turnId: !cel "inputs.turnId"
                 path: !cel "inputs.path"
                 destination: !cel "inputs.destination"
+        - name: described
+          if: !cel >-
+            steps.move.result.result.changes.exists(c, c.path == Self.normalPath(inputs.destination)
+              && Self.isArchitectureFile(c.path, ['architecture.yaml', 'architecture.desired.yaml']))
+          then:
+            - name: check
+              invoke: !ref checkFiles
+              inputs:
+                turnId: !cel "inputs.turnId"
+                attemptId: !cel "inputs.attemptId"
+                paths: !cel "[inputs.destination]"
+                single: true
       outputs:
         path: !cel "inputs.path"
         destination: !cel "inputs.destination"
         files: !cel "steps.move.result.result.files"
         changes: !cel "steps.move.result.result.changes"
+        # An `architecture.yaml` without a problem needs no word.
+        checkMessages: !cel >-
+          !has(steps.check) || steps.check.result.checkExitCode == 0
+              && Self.isArchitectureFile(Self.normalPath(inputs.destination), ['architecture.yaml'])
+            ? '' : steps.check.result.checkMessages
     name: move_file
     description: >-
       Move or rename a file, or a directory with everything beneath it,
@@ -6502,6 +6975,10 @@ tools:
       ERR_PATH_NOT_A_FILE; more files or bytes than one call may capture with
       ERR_CHECKPOINT_TOO_LARGE — ask the user to make the change.
       ERR_WORKSPACE_BUSY means another change was in progress — call again.
+      One move may replace its destination, and ends a build: an approved
+      `architecture.desired.yaml` onto the `architecture.yaml` beside it.
+      ERR_ARCHITECTURE_NOT_APPROVED refuses it, and any move into or out of a
+      module, while the module's target is not approved.
     parameters:
       type: object
       additionalProperties: false
@@ -6509,10 +6986,12 @@ tools:
       properties: { path: { type: string }, destination: { type: string } }
     inputs:
       turnId: !cel "context.turnId"
+      attemptId: !cel "context.attemptId"
       path: !cel "arguments.path"
       destination: !cel "arguments.destination"
     result: !cel >-
       'moved ' + result.path + ' to ' + result.destination + ' (' + string(result.files) + ' files); references to it were not updated'
+        + (result.checkMessages == '' ? '' : '\n' + result.checkMessages)
   - tool:
       kind: Telo.Sequence
       inputType:
@@ -6520,19 +6999,21 @@ tools:
         schema:
           type: object
           additionalProperties: false
-          required: [turnId, path, destination]
-          properties: { turnId: { type: string }, path: { type: string }, destination: { type: string } }
+          required: [turnId, attemptId, path, destination]
+          properties: { turnId: { type: string }, attemptId: { type: string }, path: { type: string }, destination: { type: string } }
       outputType:
         kind: Telo.JsonSchema
         schema:
           type: object
           additionalProperties: false
-          required: [path, destination, files, changes]
+          required: [path, destination, files, changes, checkMessages]
           properties:
             path: { type: string }
             destination: { type: string }
             files: { type: integer }
             changes: { type: array, items: { $ref: "telo://Self/Change" } }
+            # What is said of the destination where it is an architecture file.
+            checkMessages: { type: string }
       steps:
         - name: outside
           value: !cel >-
@@ -6572,11 +7053,28 @@ tools:
                 turnId: !cel "inputs.turnId"
                 path: !cel "inputs.path"
                 destination: !cel "inputs.destination"
+        - name: described
+          if: !cel >-
+            steps.copy.result.result.changes.exists(c, c.path == Self.normalPath(inputs.destination)
+              && Self.isArchitectureFile(c.path, ['architecture.yaml', 'architecture.desired.yaml']))
+          then:
+            - name: check
+              invoke: !ref checkFiles
+              inputs:
+                turnId: !cel "inputs.turnId"
+                attemptId: !cel "inputs.attemptId"
+                paths: !cel "[inputs.destination]"
+                single: true
       outputs:
         path: !cel "inputs.path"
         destination: !cel "inputs.destination"
         files: !cel "steps.copy.result.result.files"
         changes: !cel "steps.copy.result.result.changes"
+        # An `architecture.yaml` without a problem needs no word.
+        checkMessages: !cel >-
+          !has(steps.check) || steps.check.result.checkExitCode == 0
+              && Self.isArchitectureFile(Self.normalPath(inputs.destination), ['architecture.yaml'])
+            ? '' : steps.check.result.checkMessages
     name: copy_file
     description: >-
       Copy a file, or a directory with everything beneath it, relative to the
@@ -6593,7 +7091,8 @@ tools:
       symbolic link or a tree holding one with ERR_PATH_NOT_A_FILE; more files
       or bytes than one call may capture with ERR_CHECKPOINT_TOO_LARGE — ask the
       user to make the change. ERR_WORKSPACE_BUSY means another change was in
-      progress — call again.
+      progress — call again. ERR_ARCHITECTURE_NOT_APPROVED refuses a copy into a
+      module whose target is not approved.
     parameters:
       type: object
       additionalProperties: false
@@ -6601,10 +7100,12 @@ tools:
       properties: { path: { type: string }, destination: { type: string } }
     inputs:
       turnId: !cel "context.turnId"
+      attemptId: !cel "context.attemptId"
       path: !cel "arguments.path"
       destination: !cel "arguments.destination"
     result: !cel >-
       'copied ' + result.path + ' to ' + result.destination + ' (' + string(result.files) + ' files); references in the copy were not updated'
+        + (result.checkMessages == '' ? '' : '\n' + result.checkMessages)
   - tool: !ref readWorkspaceLines
     name: read_file
     description: >-
@@ -6677,7 +7178,9 @@ tools:
       refused with ERR_CHECKPOINT_TOO_LARGE, and a symbolic link or a tree
       holding one (or a device) with ERR_PATH_NOT_A_FILE, before anything is
       deleted — ask the user to make the change; ERR_WORKSPACE_BUSY means
-      another change was in progress — call again.
+      another change was in progress — call again. ERR_ARCHITECTURE_NOT_APPROVED
+      refuses a deletion in a module whose target is not approved, and
+      ERR_ARCHITECTURE_RULE_LOST that of an `architecture.yaml` holding rules.
     parameters:
       type: object
       additionalProperties: false
@@ -6713,15 +7216,51 @@ tools:
       required: [args]
       properties: { args: { type: array, items: { type: string } } }
     result: !cel "Self.renderRun(result.exitCode, result.output, result.messages)"
-  - tool: !ref runManifest
+  - tool:
+      kind: Telo.Sequence
+      inputType:
+        kind: Telo.JsonSchema
+        schema:
+          type: object
+          additionalProperties: false
+          required: [turnId, attemptId, path]
+          properties: { turnId: { type: string }, attemptId: { type: string }, path: { type: string } }
+      outputType:
+        kind: Telo.JsonSchema
+        schema:
+          type: object
+          additionalProperties: false
+          required: [exitCode, output, messages]
+          properties:
+            exitCode: { type: integer }
+            output: { type: string }
+            messages: { type: string }
+      steps:
+        - name: run
+          invoke: !ref runManifest
+          inputs:
+            path: !cel "inputs.path"
+        - name: record
+          invoke: !ref recordOutcome
+          inputs:
+            turnId: !cel "inputs.turnId"
+            attemptId: !cel "inputs.attemptId"
+            outcome:
+              type: run
+              path: !cel "inputs.path"
+              exitCode: !cel "steps.run.result.exitCode"
+      outputs:
+        exitCode: !cel "steps.run.result.exitCode"
+        output: !cel "steps.run.result.output"
+        messages: !cel "steps.run.result.messages"
     name: run_manifest
     description: >-
       Run a manifest, relative to the workspace root: a test suite
       (`apps/<slug>/tests/telo.yaml`), a single test file, or a throwaway probe
-      that reads something and prints it. The result is its stdout as printed
-      — the per-test PASS/FAIL lines, or whatever a probe printed — an `exit N`
-      line only when it failed, and its stderr under `stderr:` only when it
-      wrote any. Never point it at an application: it starts a server that
+      that reads something and prints it. The result starts with `exit N`:
+      `exit 0` means that it ran and every test passed. Then comes its stdout as
+      printed — the per-test PASS/FAIL lines, or whatever a probe printed — and,
+      only when it failed, its log under `stderr:`. Never point it at an application: it starts a server that
       never exits, so the call just times out. A probe must only READ. An
       ERR_MANIFEST_RUNS_NOT_ALLOWED error means this deployment does not permit
       executing manifests — validate with telo_check instead and say the tests
@@ -6731,7 +7270,15 @@ tools:
       additionalProperties: false
       required: [path]
       properties: { path: { type: string } }
-    result: !cel "Self.renderRun(result.exitCode, result.output, result.messages)"
+    inputs:
+      turnId: !cel "context.turnId"
+      attemptId: !cel "context.attemptId"
+      path: !cel "arguments.path"
+    # The exit first, where no bound cuts it. A run that passed leaves out its log, which
+    # is long and would be sent again at every later step.
+    result: !cel >-
+      'exit ' + string(result.exitCode) + '\n' + result.output
+        + (result.exitCode == 0 || result.messages.trim() == '' ? '' : '\nstderr:\n' + result.messages.trim())
   - tool: !ref checkFile
     name: telo_check
     description: >-
@@ -6739,19 +7286,181 @@ tools:
       it to re-validate a file you did not just write — e.g. after deleting or
       renaming something it references. The result is `check: clean` or one
       `file:line:col CODE message` line per diagnostic, then any notes the
-      checker wrote.
+      checker wrote. A file that is not a manifest (`.yaml` or `.yml`) is not
+      checked, and the result says so. For an `architecture.yaml` or `architecture.desired.yaml` it
+      is `architecture: clean` or one line per problem, and for a target without
+      one the line that approves it.
     parameters:
       type: object
       additionalProperties: false
       required: [path]
       properties: { path: { type: string } }
-    result: !cel "Self.renderCheck(result.checkExitCode, result.checkReport, result.checkMessages)"
+    inputs:
+      turnId: !cel "context.turnId"
+      attemptId: !cel "context.attemptId"
+      path: !cel "arguments.path"
+    result: !cel "Self.renderFiles([result.path], result.checkExitCode, result.checkReport, result.checkMessages)"
+---
+# What the user wrote in a conversation, one row per message from the newest to
+# the oldest: its place, its text and the uploads it names, as the reference parts
+# the resolver reads. A turn's first projected message is the user's; the turn
+# being served is projected before its agent starts. `maxBytes` bounds the texts:
+# the newest is always whole, an older one only while it and every newer one fit
+# beside the names of all uploads. A cut message is a row only for its uploads.
+kind: Telo.Sequence
+metadata: { name: userMessages }
+inputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [conversationId, maxBytes]
+    properties: { conversationId: { type: string }, maxBytes: { type: integer } }
+outputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [total, cut, messages]
+    properties:
+      total: { type: integer }
+      # How many of the oldest have their text cut.
+      cut: { type: integer }
+      messages:
+        type: array
+        items:
+          type: object
+          additionalProperties: false
+          required: [number, text, attachments]
+          properties:
+            number: { type: integer }
+            text: { type: [string, "null"] }
+            attachments: { type: array, items: !ref Anthropic.ContentPart }
+steps:
+  - name: read
+    invoke: !ref historyRows
+    inputs:
+      sql: |
+        WITH written AS (
+          SELECT turn_id,
+                 CASE json_type(content) WHEN 'array'
+                   THEN COALESCE((SELECT group_concat(p.value ->> '$.text', '') FROM json_each(content) p
+                                  WHERE p.value ->> '$.type' = 'text'), '')
+                   ELSE content ->> '$' END AS text,
+                 CASE json_type(content) WHEN 'array'
+                   THEN (SELECT json_group_array(json(p.value)) FROM json_each(content) p
+                         WHERE p.value ->> '$.type' <> 'text')
+                   ELSE '[]' END AS attachments
+          FROM messages WHERE conversation_id = ? AND seq = 0 AND role = 'user'
+        ), sized AS (
+          SELECT ROW_NUMBER() OVER (ORDER BY turn_id) AS number, COUNT(*) OVER () AS total, text, attachments,
+                 -- A message's text with its heading, and every upload's line with one
+                 -- heading more: what each may take, never less than what it does.
+                 SUM(LENGTH(CAST(text AS BLOB)) + 50) OVER (ORDER BY turn_id DESC) AS through,
+                 SUM((SELECT COALESCE(SUM(LENGTH(CAST(p.value ->> '$.name' AS BLOB)) + 65), 0)
+                      FROM json_each(attachments) p)) OVER () AS names
+          FROM written
+        ), bounded AS (
+          SELECT number, total, attachments,
+                 CASE WHEN number = total OR through + names + 150 <= ? THEN text END AS text
+          FROM sized
+        )
+        SELECT number, total, text, attachments, SUM(text IS NULL) OVER () AS cut
+        FROM bounded ORDER BY number DESC
+      bindings:
+        - !cel "inputs.conversationId"
+        - !cel "inputs.maxBytes"
+outputs:
+  total: !cel "size(steps.read.result.rows)"
+  cut: !cel "size(steps.read.result.rows) == 0 ? 0 : int(steps.read.result.rows[0].cut)"
+  messages: !cel >-
+    steps.read.result.rows.map(r, {'number': int(r.number), 'text': r.text == null ? null : dyn(string(r.text)),
+        'attachments': parseJson(string(r.attachments))})
+      .filter(m, m.text != null || size(m.attachments) > 0)
+---
+# Those messages as a model reads them: one text, or, where one names uploads,
+# content parts, each upload following its own line.
+kind: Telo.Function
+metadata:
+  name: renderUserMessages
+  description: Renders what the user wrote and attached for a model, the newest message first.
+params:
+  - { name: read, schema: { type: object } }
+  - { name: maxBytes, schema: { type: integer } }
+returns:
+  schema:
+    anyOf:
+      - { type: string }
+      - { type: array, items: !ref Anthropic.ContentPart }
+body: !cel >-
+  cel.bind(parts,
+      flatten(enumerate(read.messages).map(e,
+        cel.bind(head, (e.index == 0 ? '' : '\n\n') + 'message ' + string(e.value.number) + ' of ' + string(read.total)
+            + (e.value.text == null ? '\n[text cut]' : e.value.text == '' ? '' : '\n' + string(e.value.text)),
+          size(e.value.attachments) == 0 ? [dyn({'type': 'text', 'text': head})]
+            : flatten(enumerate(e.value.attachments).map(a,
+                [dyn({'type': 'text', 'text': (a.index == 0 ? head : '') + '\nattachment: ' + string(a.value.name)}),
+                 dyn(a.value)])))))
+      + (read.cut == 0 ? []
+          : [dyn({'type': 'text', 'text': '\n\n[the text of messages 1 to ' + string(read.cut)
+              + ' is cut: a tool result passes at most ' + string(maxBytes) + ' bytes to the model]'})]),
+    parts.all(p, p.type == 'text') ? dyn(join(parts.map(p, string(p.text)), '')) : dyn(parts))
+---
+# What a role reads that is neither in the workspace nor on the hub: the user's
+# own words, from the conversation the caller names, and the parts of telo's
+# primer no prompt holds.
+kind: Anthropic.Tools
+metadata: { name: referenceTools }
+contextType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    required: [conversationId]
+    properties: { conversationId: { type: string } }
+tools:
+  - tool: !ref userMessages
+    name: read_user_messages
+    description: >-
+      Read what the user wrote and attached in this conversation, word for word,
+      the newest message first, the one being answered included. Each is `message
+      N of M`, then its text, then one `attachment: <name>` line per file, with
+      the file itself. Where not all of it fits in one result the oldest texts
+      are cut and a last line says which.
+    parameters: { type: object, additionalProperties: false, properties: {} }
+    inputs:
+      conversationId: !cel "context.conversationId"
+      maxBytes: !cel "int(variables.maxToolResultBytes)"
+    result: !cel "Self.renderUserMessages(result, int(variables.maxToolResultBytes))"
+  - tool:
+      kind: Telo.Value
+      inputType:
+        kind: Telo.JsonSchema
+        schema:
+          type: object
+          additionalProperties: false
+          required: [topic]
+          properties: { topic: { type: string } }
+      outputType: { kind: Telo.JsonSchema, schema: { type: string } }
+      value: !cel >-
+        inputs.topic in Self.primerTopics() ? Self.primerTopics()[inputs.topic].text
+          : 'No topic "' + inputs.topic + '". The topics:\n' + Self.topicList()
+    name: read_primer_topic
+    description: >-
+      Read one topic of telo's authoring primer that is not in your prompt, by its
+      name, before writing what it covers. An unknown name answers with every
+      topic and what it covers.
+    parameters:
+      type: object
+      additionalProperties: false
+      required: [topic]
+      properties: { topic: { type: string } }
+    result: !cel "result"
 ---
 kind: Anthropic.AgentStream
 metadata: { name: author }
 model: !ref model
-# It declares no `system:`: `agentTurn` passes `systemPrompt`'s text on each
-# call, since a resource field cannot read another resource's output.
+# It declares no `system:`: `agentTurn` passes its prompt on each call, since the
+# field is read as written and the prompt is composed.
 # A turn that spends its step budget ends with one more model call that may not
 # use a tool and writes the wrap-up the primer describes, so the turn completes
 # with a readable reply (its `finish` record carries `limit: max-steps`) rather
@@ -6780,8 +7489,34 @@ textTools:
         blocks.map(b, b.tag == 'telo-edit'
           ? { 'path': b.attributes.path, 'patch': b.body }
           : { 'path': b.attributes.path, 'content': b.body })
+# The specialists. Each runs on the agent's model, holds the agent's tools but
+# those its entry excludes, and starts none itself. The run's own tools include
+# the writing ones for their sake: a subagent never holds a tool its caller
+# lacks. An `exclude` names the agent's own tools alone, never the hub's: a name
+# the agent lacks fails the turn, and the hub is deployed apart from it. A tool
+# excluded switches off the reply blocks that call it too.
+subagents:
+  maxDepth: 1
+  # A library's kinds and backend, an application's kinds, backend and frontend,
+  # a review, and two rounds of three builders and a review are 14.
+  maxPerRun: 20
+  # A general subagent, which cannot be switched off, only looks something up.
+  system:
+    - { type: text, text: !include-text ./general.md, cacheBreakpoint: true }
+  maxSteps: 12
+  types:
+    architect:
+      subagent: !ref architect
+      tools: { exclude: [run_manifest] }
+    kind_builder: { subagent: !ref kindBuilder }
+    backend_builder: { subagent: !ref backendBuilder }
+    frontend_builder: { subagent: !ref frontendBuilder }
+    reviewer:
+      subagent: !ref reviewer
+      tools: { exclude: [write_file, edit_file, apply_changes, move_file, copy_file, delete_file] }
 toolProviders:
   - provider: !ref workspaceTools
+  - provider: !ref referenceTools
   - provider: !ref discoveryTools
   # The definitions of kinds the agent can already name, and the backends of an
   # abstract it chose. Searching the hub is `find_kinds`' work: a search answers
@@ -6807,6 +7542,61 @@ resolver:
     id: !cel "part.uri.substring(size('attachment:'))"
     name: !cel "has(part.name) ? part.name : part.uri"
   result: !cel "result.part"
+---
+# What a user approves before anything is built. It writes the architecture files
+# alone, one per module, and corrects them, so it needs fewer steps than a builder.
+kind: Anthropic.Subagent
+metadata: { name: architect }
+description: >-
+  Proposes an application, a shared library or a change to one before it is built,
+  or describes one that exists, in the module's architecture file. Writes no other
+  file.
+system:
+  - { type: text, text: !cel "Self.systemPrompts(variables.allowManifestRuns).architect", cacheBreakpoint: true }
+maxSteps: 30
+---
+# A builder has the steps a whole build had, since one of them may be all of it.
+kind: Anthropic.Subagent
+metadata: { name: kindBuilder }
+description: >-
+  Builds custom resource kinds, elements of a screen included, with their tests
+  and descriptions. The first of the builders. Also answers questions about
+  defining kinds.
+system:
+  - { type: text, text: !cel "Self.systemPrompts(variables.allowManifestRuns).kindBuilder", cacheBreakpoint: true }
+maxSteps: 40
+---
+kind: Anthropic.Subagent
+metadata: { name: backendBuilder }
+description: >-
+  Builds feature libraries, shared shapes, storage, the API, tests, the server's
+  wiring and probes, and obtains a credential by the device flow. After the kinds,
+  before the screens. Also answers any question about Telo that fits no other
+  builder.
+system:
+  - { type: text, text: !cel "Self.systemPrompts(variables.allowManifestRuns).backendBuilder", cacheBreakpoint: true }
+maxSteps: 40
+---
+kind: Anthropic.Subagent
+metadata: { name: frontendBuilder }
+description: >-
+  Builds pages, forms, listings and navigation, and mounts the UI in the
+  application. The last of the builders: a screen calls routes that exist. Also
+  answers questions about screens.
+system:
+  - { type: text, text: !cel "Self.systemPrompts(variables.allowManifestRuns).frontendBuilder", cacheBreakpoint: true }
+maxSteps: 40
+---
+# It reads the whole of what was built and runs its suites, and fixes nothing.
+kind: Anthropic.Subagent
+metadata: { name: reviewer }
+description: >-
+  Judges what was built against the approved target and what the user asked. Changes
+  nothing. Answers `green` or `blocked`, with findings that name the builder each
+  belongs to.
+system:
+  - { type: text, text: !cel "Self.systemPrompts(variables.allowManifestRuns).reviewer", cacheBreakpoint: true }
+maxSteps: 30
 ---
 # Chooses kinds, and nothing else: it searches the hub and names what answers
 # each need. It never writes a schema — `findKinds` fetches the definitions of
@@ -6834,8 +7624,9 @@ toolProviders:
 # `find_kinds`: needs in plain words in, the definitions to write against out.
 # The discoverer's reply is read as data — the first JSON object in it — and
 # everything the author is shown is built here, from that choice and the hub's
-# own answer. The discoverer's usage is part of the result, which is how the
-# turn's journal comes to hold it.
+# own answer. The discoverer's usage is recorded under the turn as soon as it is
+# known — a turn cut off while the definitions are fetched is still charged it —
+# and is part of the result for a client to read.
 kind: Telo.Sequence
 metadata: { name: findKinds }
 inputType:
@@ -6843,14 +7634,26 @@ inputType:
   schema:
     type: object
     additionalProperties: false
-    required: [needs]
-    properties: { needs: { type: array, items: { type: string } }, runtime: { type: string } }
+    required: [turnId, attemptId, needs]
+    properties:
+      turnId: { type: string }
+      attemptId: { type: string }
+      needs: { type: array, items: { type: string } }
+      runtime: { type: string }
 steps:
   - name: choose
     invoke: !ref discoverer
     inputs:
       prompt: !cel >-
         json(compact({'needs': inputs.needs, 'runtime': inputs.?runtime.orValue('')}))
+  - name: record
+    invoke: !ref recordOutcome
+    inputs:
+      turnId: !cel "inputs.turnId"
+      attemptId: !cel "inputs.attemptId"
+      outcome:
+        type: discovery
+        usage: !cel "steps.choose.result.usage"
   - name: read
     try:
       - name: reply
@@ -6920,6 +7723,12 @@ outputs:
 ---
 kind: Anthropic.Tools
 metadata: { name: discoveryTools }
+contextType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    required: [turnId, attemptId]
+    properties: { turnId: { type: string }, attemptId: { type: string } }
 tools:
   - tool: !ref findKinds
     name: find_kinds
@@ -6931,9 +7740,8 @@ tools:
       module and kinds chosen for each need; under NOT FOUND, each need nothing
       answers, with what was searched; and under DEFINITIONS, for each chosen
       module the exact line to write under `imports:` and each kind's
-      `Telo.Definition` — the field shapes to author against. Use it for
-      anything the LIBRARY INDEX does not already name; for a kind you can
-      name, call `get_kinds` directly. ERR_DISCOVERY_UNREADABLE means the
+      `Telo.Definition` — the field shapes to author against. For a kind you
+      can already name, call `get_kinds` directly. ERR_DISCOVERY_UNREADABLE means the
       search gave no usable answer — call again with different wording;
       ERR_DEFINITIONS_UNAVAILABLE that the definitions must be fetched with
       `get_kinds`.
@@ -6947,45 +7755,12 @@ tools:
           type: string
           enum: [nodejs, rust]
           description: Only when the user named the kernel the application must run on.
-    result: !cel "result.text"
----
-# The hub's one-line-per-library index of a publisher, as the text the agent is
-# shown. Read through `libraryIndex`, never directly.
-kind: Telo.Sequence
-metadata: { name: readLibraryIndex }
-inputType:
-  kind: Telo.JsonSchema
-  schema: { type: object, properties: { key: { type: string } } }
-steps:
-  - name: list
-    invoke: !ref hubCall
     inputs:
-      name: list_libraries
-      arguments:
-        publisher: !cel "variables.hubPublisher"
-outputs:
-  text: !cel >-
-    join(parseJson(steps.list.result.content[0].?text.orValue('')).libraries.map(l,
-      '- ' + string(l.name) + ' (' + string(l.ref) + '): ' + string(l.summary)
-        + ('kinds' in l ? ' Kinds: ' + join(l.kinds.map(k, string(k)), ', ') + '.' : '')
-        + ('abstracts' in l ? ' Abstracts: ' + join(l.abstracts.map(k, string(k) + ' ('
-            + (size(l.abstracts[k]) > 0 ? 'implemented by ' + join(l.abstracts[k].map(m, string(m)), ', ') : 'no implementation listed') + ')'), '; ') + '.' : '')
-        + ('instances' in l ? ' Instances: ' + join(l.instances.map(i, string(i)), ', ') + '.' : '')
-        + ('builtin' in l && l.builtin == true ? ' builtin: true — write its kinds as Telo.<Kind> and import nothing.' : '')), '\n')
----
-kind: CacheMemory.Store
-metadata: { name: indexStore }
----
-# The index, held for an hour and served for a day past that while the hub
-# cannot be reached: it moves only when a module is released, and a text that
-# is the same on every turn is what lets a provider cache the turn's head.
-kind: Cache.View
-metadata: { name: libraryIndex }
-store: !ref indexStore
-invoke: !ref readLibraryIndex
-ttl: 1h
-staleTtl: 24h
-revalidate: sync
+      turnId: !cel "context.turnId"
+      attemptId: !cel "context.attemptId"
+      needs: !cel "arguments.needs"
+      runtime: !cel "'runtime' in arguments ? arguments.runtime : ''"
+    result: !cel "result.text"
 ---
 # The agent's model at low effort, with no readable reasoning, for the naming
 # and summary calls: on this API `max_output_tokens` bounds reasoning and reply
@@ -7004,30 +7779,75 @@ metadata: { name: bufferedModel }
 model: !ref lowEffortModel
 ---
 # How a turn ends, whichever way it ends: settle its budget reservation, then
-# bring its projection up to date. A turn that completed is charged what its
-# `finish` record reports; any other ending is charged at least its reservation,
-# and more when the model calls it completed already cost more.
+# bring its projection up to date. `records` are this attempt's alone.
 kind: RecordStream.EndHandler
 metadata: { name: turnEnd }
 handler: !ref endTurn
 inputs:
   conversationId: !cel "context.conversationId"
   turnId: !cel "context.turnId"
+  attemptId: !cel "context.attemptId"
   reserved: !cel "context.reserved"
-  # What the attempt consumed, as the model reported it: every model call that
-  # finished — the agent's steps (their sum is the terminal `finish` record's),
-  # plus the title and summary calls. A completed attempt is charged that; any
-  # other ending at least its reservation.
-  inputTokens: !cel >-
-    cel.bind(calls, Self.callUsages(records).map(u, int(u.promptTokens)),
-      size(calls) == 0 ? 0 : int(sum(calls)))
-  outputTokens: !cel >-
-    cel.bind(calls, Self.callUsages(records).map(u, int(u.completionTokens)),
-      size(calls) == 0 ? 0 : int(sum(calls)))
-  amount: !cel >-
-    cel.bind(calls, Self.callUsages(records).map(u, int(u.totalTokens)),
-      cel.bind(spent, size(calls) == 0 ? 0 : int(sum(calls)),
-        outcome.state == 'completed' || spent > context.reserved ? spent : context.reserved))
+  completed: !cel "outcome.state == 'completed'"
+  usages: !cel "Self.callUsages(records)"
+---
+# Settles an attempt's reservation to what it consumed: what its records report
+# and what its `find_kinds` calls spent. An attempt that completed is charged
+# exactly that; any other ending at least its reservation, and more when the
+# calls it completed already cost more. Where the attempt's outcomes cannot be
+# read the reservation is still given back, as for an ending that did not
+# complete, and the failure is then raised.
+kind: Telo.Sequence
+metadata: { name: settleAttempt }
+inputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [turnId, attemptId, reserved, completed, usages]
+    properties:
+      turnId: { type: string }
+      attemptId: { type: string }
+      reserved: { type: integer }
+      completed: { type: boolean }
+      usages: { type: array }
+outputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [inputTokens, outputTokens]
+    properties:
+      # The attempt's token usage, on the span that settles it.
+      inputTokens: { type: integer, x-telo-span-attribute: gen_ai.usage.input_tokens }
+      outputTokens: { type: integer, x-telo-span-attribute: gen_ai.usage.output_tokens }
+steps:
+  - name: reading
+    try:
+      - name: discoveries
+        invoke: !ref historyRows
+        inputs:
+          sql: |
+            SELECT prompt_tokens AS promptTokens, completion_tokens AS completionTokens, total_tokens AS totalTokens
+            FROM tool_outcomes WHERE turn_id = ? AND attempt_id = ? AND type = 'discovery' ORDER BY id
+          bindings:
+            - !cel "inputs.turnId"
+            - !cel "inputs.attemptId"
+    finally:
+      - name: spent
+        value: !cel "Self.usageTotal(inputs.usages + (has(steps.discoveries) ? steps.discoveries.result.rows : []))"
+      - name: settle
+        invoke: !ref budget
+        inputs:
+          op: settle
+          key: "global"
+          amount: !cel >-
+            inputs.completed && has(steps.discoveries) || steps.spent.result.totalTokens > inputs.reserved
+              ? steps.spent.result.totalTokens : inputs.reserved
+          reserved: !cel "inputs.reserved"
+outputs:
+  inputTokens: !cel "steps.spent.result.promptTokens"
+  outputTokens: !cel "steps.spent.result.completionTokens"
 ---
 kind: Telo.Sequence
 metadata: { name: endTurn }
@@ -7036,52 +7856,56 @@ inputType:
   schema:
     type: object
     additionalProperties: false
-    required: [conversationId, turnId, reserved, amount, inputTokens, outputTokens]
+    required: [conversationId, turnId, attemptId, reserved, completed, usages]
     properties:
       conversationId: { type: string }
       turnId: { type: string }
+      attemptId: { type: string }
       reserved: { type: integer }
-      amount: { type: integer }
-      # The turn's token usage, on the span that settles it.
-      inputTokens: { type: integer, x-telo-span-attribute: gen_ai.usage.input_tokens }
-      outputTokens: { type: integer, x-telo-span-attribute: gen_ai.usage.output_tokens }
+      completed: { type: boolean }
+      usages: { type: array }
 steps:
   # Settled first: a projection that fails still ends the turn with its error,
   # but must not leave the reservation held — the projection is caught up from
-  # the journal by the next history read, the reservation by nothing.
-  - name: settle
-    invoke: !ref budget
-    inputs:
-      op: settle
-      key: "global"
-      amount: !cel "inputs.amount"
-      reserved: !cel "inputs.reserved"
-  # The turn's ending is a change to its conversation whether or not the
-  # projection succeeds: another client re-reads the records either way.
-  - name: projection
+  # the journal by the next history read, the reservation by nothing. A
+  # settlement that raises does not keep the turn from being projected.
+  - name: ending
     try:
-      # What a cancelled or failed call left unsettled, before the summary
-      # counts the turn's entries. No lease: nothing of this turn writes now.
-      - name: settle
-        invoke: !ref settleEntries
+      - name: settled
+        invoke: !ref settleAttempt
         inputs:
-          callId: null
           turnId: !cel "inputs.turnId"
-      - name: project
-        invoke: !ref projectTurn
-        inputs:
-          conversationId: !cel "inputs.conversationId"
-          turnId: !cel "inputs.turnId"
-          ending: true
+          attemptId: !cel "inputs.attemptId"
+          reserved: !cel "inputs.reserved"
+          completed: !cel "inputs.completed"
+          usages: !cel "inputs.usages"
     finally:
-      - name: ended
-        invoke: { kind: SQLite.Command, connection: !ref chatDb }
-        inputs:
-          sql: |
-            UPDATE conversations
-            SET revision = revision + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-            WHERE id = ? AND removed_at IS NULL
-          bindings: [ !cel "inputs.conversationId" ]
+      # The turn's ending is a change to its conversation whether or not the
+      # projection succeeds: another client re-reads the records either way.
+      - name: projection
+        try:
+          # What a cancelled or failed call left unsettled, before the summary
+          # counts the turn's entries. No lease: nothing of this turn writes now.
+          - name: settle
+            invoke: !ref settleEntries
+            inputs:
+              callId: null
+              turnId: !cel "inputs.turnId"
+          - name: project
+            invoke: !ref projectTurn
+            inputs:
+              conversationId: !cel "inputs.conversationId"
+              turnId: !cel "inputs.turnId"
+              ending: true
+        finally:
+          - name: ended
+            invoke: { kind: SQLite.Command, connection: !ref chatDb }
+            inputs:
+              sql: |
+                UPDATE conversations
+                SET revision = revision + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                WHERE id = ? AND removed_at IS NULL
+              bindings: [ !cel "inputs.conversationId" ]
 ---
 # POST /chat entry. Admits a turn — per-IP throttle, spend reservation, the
 # one-turn-per-conversation lease — and returns { turnId } immediately, the turn
@@ -7327,8 +8151,8 @@ steps:
                     invoke: { kind: SQLite.Command, connection: !ref chatDb }
                     inputs:
                       sql: |
-                        INSERT INTO turns (turn_id, conversation_id, checkpointed)
-                        SELECT ?, id, 1 FROM conversations
+                        INSERT INTO turns (turn_id, conversation_id, checkpointed, outcomes_recorded)
+                        SELECT ?, id, 1, 1 FROM conversations
                         WHERE id = ? AND removed_at IS NULL AND archived = 0 AND assembling = 0
                       bindings:
                         - !cel "inputs.turnId"
@@ -8006,6 +8830,8 @@ inputType:
           model: { type: string }
       resume: { type: boolean }
       reserved: { type: integer }
+      # Minted once per attempt, so it is also the id the attempt's tools record
+      # under.
       writer: { type: string }
 steps:
   - name: turn
@@ -8027,10 +8853,12 @@ steps:
           inputs:
             conversationId: !cel "context.conversationId"
             turnId: !cel "context.turnId"
+            attemptId: !cel "context.attemptId"
     inputs:
       context:
         conversationId: !cel "inputs.conversationId"
         turnId: !cel "inputs.turnId"
+        attemptId: !cel "inputs.writer"
         lead: !cel "inputs.lead"
   - name: ending
     invoke: !ref turnEnd
@@ -8039,6 +8867,7 @@ steps:
       context:
         conversationId: !cel "inputs.conversationId"
         turnId: !cel "inputs.turnId"
+        attemptId: !cel "inputs.writer"
         reserved: !cel "inputs.reserved"
   - name: sink
     invoke:
@@ -8411,8 +9240,8 @@ inputType:
   schema:
     type: object
     additionalProperties: false
-    required: [conversationId, turnId]
-    properties: { conversationId: { type: string }, turnId: { type: string } }
+    required: [conversationId, turnId, attemptId]
+    properties: { conversationId: { type: string }, turnId: { type: string }, attemptId: { type: string } }
 steps:
   - name: catchUp
     invoke: !ref catchUpProjection
@@ -8476,41 +9305,19 @@ steps:
       path: ""
       recursive: true
       exclude: [".telo", "node_modules", ".git", "dist", ".probes", ".telo-agent"]
-  # What the standard library holds, one line a module, so the agent names what
-  # it needs instead of searching for it. A hub that cannot be reached leaves
-  # the turn without the index — `find_kinds` still answers — and says so in
-  # the operator's log.
-  - name: index
-    try:
-      - name: libraries
-        invoke: !ref libraryIndex
-        inputs:
-          key: !cel "variables.hubPublisher"
-    catch:
-      - name: indexCancelled
-        if: !cel "error.code == 'ERR_INVOKE_CANCELLED'"
-        then:
-          - name: propagateIndex
-            throw:
-              code: !cel "error.code"
-              message: !cel "error.message"
-      - name: indexUnavailable
-        invoke: !ref Log.emit
-        inputs:
-          level: warn
-          message: The hub's library index could not be read; the turn runs without it.
-          attributes:
-            error: !cel "error.code + ': ' + error.message"
-  - name: prompt
-    invoke: !ref systemPrompt
   - name: ask
     invoke: !ref author
     inputs:
-      system: !cel "steps.prompt.result.text"
-      # What the file tools checkpoint under and whose uploads the resolver
-      # reads; never shown to the model.
+      # One part marked as a cache breakpoint, as every specialist's prompt is: the
+      # request up to it — the tools and this prompt — is written to the model's
+      # prompt cache and read back by every later call that begins with the same bytes.
+      system: !cel >-
+        [{'type': 'text', 'text': Self.systemPrompts(variables.allowManifestRuns).main, 'cacheBreakpoint': true}]
+      # What the tools checkpoint and record under and whose uploads the
+      # resolver reads; never shown to the model.
       context:
         turnId: !cel "inputs.turnId"
+        attemptId: !cel "inputs.attemptId"
         conversationId: !cel "inputs.conversationId"
       providerState: !cel >-
         size(steps.previous.result.rows) > 0
@@ -8524,28 +9331,18 @@ steps:
       #
       # APPENDED as a user turn, not prepended as a system one, and that is a
       # cost decision rather than a stylistic one. The provider hoists EVERY
-      # system message into the request's `instructions` string wherever it sits,
-      # so a per-turn system message puts a moving value at the head of the
-      # prompt — and the head is the cacheable prefix. One clock tick there
-      # re-prices the whole system prompt, uncached, on every turn of every
-      # conversation, including a pure question that writes nothing. At the tail
-      # they are ordinary input: `instructions` stays byte-identical across
-      # turns, and the history in front of them caches too.
+      # system message into the request's `system` blocks wherever it sits, so a
+      # per-turn system message puts a moving value at the head of the request —
+      # and the head is the cached prefix. At the tail they are ordinary input:
+      # the tools and the prompt stay byte-identical across turns.
       #
       # They read at least as well here — this is the state as of now, stated
       # after the request it applies to. UTC, stated as UTC: a report's
       # boundaries may well want the user's own zone, and that is a question to
       # ask rather than a guess to bury in an offset.
       #
-      # The library index leads: it is the same text on every turn of every
-      # conversation until a module is released, so it extends the cached head
-      # rather than moving it.
       messages: !cel >-
-        ('libraries' in steps && steps.libraries.result.value.text != ''
-          ? [{'role': 'user', 'content': 'LIBRARY INDEX: every library of the standard library, one line each — its import ref, what it is for, its concrete kinds and ready-made instances, and the abstract contracts it declares, each with the modules that implement it (a module named only under an abstract has no kind of its own listed). For a kind named here, call get_kinds with the ref and the kind; for the backends of an abstract, find_implementations with the ref and kind of the abstract; for anything else, find_kinds.\n'
-              + string(steps.libraries.result.value.text)}]
-          : [])
-        + (size(steps.summary.result.rows) > 0
+        (size(steps.summary.result.rows) > 0
           ? [{'role': 'user', 'content': 'CONVERSATION SUMMARY: ' + string(steps.summary.result.rows[0].summary)}]
           : [])
         + Self.historyMessages(steps.readHistory.result.rows) + [{

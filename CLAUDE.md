@@ -85,8 +85,8 @@ A decided question leaves the plan: it reflects the current state, not its histo
 
 ## The authoring agent's primer
 
-The system prompt is Telo's `docs/authoring-primer.md`, staged from `telo/` at install and never committed, followed by `apps/authoring-agent/chat/primer.md`.
-**`chat/primer.md` describes only the agent's own tools and messages, and changes in the same change as they do.** What describes Telo belongs in Telo's page.
+The agent's prompts are cut from Telo's `docs/authoring-primer.md` by `scripts/stage-authoring-primer.mjs` and its map, staged from `telo/` at install and never committed, and joined with the role files in `apps/authoring-agent/chat/*.md`.
+**The files in `chat/*.md` describe only the agent's own roles, tools and messages, and change in the same change as they do.** What describes Telo belongs in Telo's page.
 
 ## Documentation
 

@@ -596,7 +596,7 @@ steps:
                 entries: [ "a.yaml file>file" ]
                 modelCalls: 2
               history:
-                roles: [ user, user, assistant, user, assistant, user, user, user ]
+                roles: [ user, assistant, user, assistant, user, user, user ]
                 toolMessages: false
                 results:
                   - { role: user, parts: [text], head: "apply_changes (telo-edit" }

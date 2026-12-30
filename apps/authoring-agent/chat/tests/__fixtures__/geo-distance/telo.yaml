@@ -1,0 +1,41 @@
+kind: Telo.Library
+metadata:
+  name: GeoDistance
+  version: 0.1.0
+  description: Tells how many kilometres or miles apart two places are, by their latitude and longitude, along the shortest way over the globe.
+exports: { kinds: [MeasureDistance] }
+---
+kind: Telo.JsonSchema
+metadata: { name: Place }
+schema:
+  type: object
+  additionalProperties: false
+  required: [latitude, longitude]
+  properties:
+    latitude: { type: number, minimum: -90, maximum: 90 }
+    longitude: { type: number, minimum: -180, maximum: 180 }
+---
+kind: Telo.Definition
+metadata:
+  name: MeasureDistance
+  description: Takes two places by latitude and longitude and answers with the distance between them in whole kilometres or miles, the shortest way over the globe.
+extends: Telo.Operation
+controllers: ["pkg:telo/local/js?path=./nodejs/measure-distance.mjs#MeasureDistance"]
+schema:
+  type: object
+  additionalProperties: false
+  properties: { unit: { type: string, enum: [kilometres, miles] } }
+inputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [from, to]
+    properties: { from: { $ref: "telo://Self/Place" }, to: { $ref: "telo://Self/Place" } }
+outputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [distance]
+    properties: { distance: { type: integer, minimum: 0 } }

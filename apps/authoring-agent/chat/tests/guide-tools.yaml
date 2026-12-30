@@ -3,8 +3,6 @@ metadata:
   name: ChatGuideTools
   version: 1.0.0
   description: |
-    The system prompt the agent's model receives is
-    `telo/docs/authoring-primer.md` and `chat/primer.md` joined by a newline.
     The hub's guide tools reach the agent, offline against the provider stub
     and the local hub stand-in, which offers one guide tool, `guide_build_ui`.
     The agent's model is offered it with the hub's description and parameters
@@ -27,9 +25,7 @@ imports:
     variables:
       workspaceDir: !cel "variables.scratch.joinPath('workspace')"
       modelEndpoint: !interpolate "http://127.0.0.1:${{ ports.http }}/v1"
-      hubPublisher: example.test
   App: oci://ghcr.io/telorun/app@0.12.1#sha256-wH6E93o9pdEsGmLb0x1S7uMdBUXr7GdtrqveTdKSAdE
-  Fs: oci://ghcr.io/telorun/fs@0.17.1#sha256-yTpLX4hliPcCTwkwKi3U_KakbMIsogUa_P33JiT13PM
   Stream: oci://ghcr.io/telorun/stream@0.16.1#sha256-cu9FmcehPfL9yfZDpgh4eweuN9mW1OpbZyJRTNAj1kY
   HttpClient: oci://ghcr.io/telorun/http-client@0.30.0#sha256-xtS3fDpBsmyIZo7WgMoNlYLMldA3GcG225wKWN_rBwI
   Assert: oci://ghcr.io/telorun/assert@0.26.2#sha256-FTuCbnqsYdPSL8wys7tsoOPJ_ohQNQCx0OPA1LUct3g
@@ -39,16 +35,6 @@ variables:
     type: string
     x-telo-type: Telo.HostPath
     default: apps/authoring-agent/chat/tests/.scratch/guide-tools
-  teloPrimer:
-    env: CHAT_TEST_GUIDE_TOOLS_TELO_PRIMER
-    type: string
-    x-telo-type: Telo.HostPath
-    default: telo/docs/authoring-primer.md
-  agentPrimer:
-    env: CHAT_TEST_GUIDE_TOOLS_AGENT_PRIMER
-    type: string
-    x-telo-type: Telo.HostPath
-    default: apps/authoring-agent/chat/primer.md
 ports:
   http: { env: TELO_TEST_PORT, protocol: http, default: 0 }
   http2: { env: TELO_TEST_PORT_2, protocol: http, default: 0 }
@@ -124,19 +110,10 @@ steps:
     value: !cel >-
       steps.sent.result.body.requests.filter(r,
         !string(r.instructions).startsWith('You name conversations'))
-  - name: teloPrimer
-    invoke: { kind: Fs.File }
-    inputs: { path: !cel "string(variables.teloPrimer)" }
-  - name: agentPrimer
-    invoke: { kind: Fs.File }
-    inputs: { path: !cel "string(variables.agentPrimer)" }
   - name: verify
     invoke: { kind: Assert.Equals }
     inputs:
       actual:
-        systemPrompt: !cel >-
-          steps.agentRequests.result[0].instructions
-            == steps.teloPrimer.result.content + '\n' + steps.agentPrimer.result.content
         offered: !cel >-
           steps.agentRequests.result[0].tools.filter(t, string(t.name) == 'guide_build_ui')
             .map(t, {'description': t.description, 'parameters': t.input_schema})
@@ -156,7 +133,6 @@ steps:
               && m.content.exists(c, has(c.type) && c.type == 'tool_result'
                 && c.tool_use_id == call)))
       expected:
-        systemPrompt: true
         offered:
           - description: HUB_GUIDE_DESCRIPTION How to write a stub. Read before writing one.
             parameters: { type: object, properties: {}, additionalProperties: false }

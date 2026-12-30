@@ -1,0 +1,72 @@
+kind: Telo.Application
+metadata:
+  name: ChatArchitectureModules
+  version: 1.0.0
+  description: |
+    The module each path belongs to, offline against the provider stub, for every
+    path of `__fixtures__/architecture/module-paths.json`, which Studio follows too.
+    With the listed files in the workspace and no target approved, a write to a path
+    is refused exactly where its module has a target, naming that target, and goes
+    through where the module has none or the path belongs to no module.
+imports:
+  Agent:
+    source: ./__fixtures__/scripted-agent
+    variables:
+      scratch: !cel "variables.scratch"
+      stubUrl: !interpolate "http://127.0.0.1:${{ ports.http }}"
+  App: oci://ghcr.io/telorun/app@0.12.1#sha256-wH6E93o9pdEsGmLb0x1S7uMdBUXr7GdtrqveTdKSAdE
+  Run: oci://ghcr.io/telorun/run@0.39.0#sha256-Oy86lK7tmF9ZoW6ur-Map5fsxTbaMCbeNLN6ht4ziF0
+  Assert: oci://ghcr.io/telorun/assert@0.26.2#sha256-FTuCbnqsYdPSL8wys7tsoOPJ_ohQNQCx0OPA1LUct3g
+variables:
+  scratch:
+    env: CHAT_TEST_ARCHITECTURE_MODULES_SCRATCH
+    type: string
+    x-telo-type: Telo.HostPath
+    default: apps/authoring-agent/chat/tests/.scratch/architecture-modules
+ports: { http: { env: TELO_TEST_PORT, protocol: http, default: 0 } }
+targets: [ !ref Agent.start, !ref test ]
+---
+kind: Telo.Sequence
+metadata: { name: test }
+with:
+  - kind: App.Instance
+    metadata: { name: stub }
+    source: ./__fixtures__/provider-stub/telo.yaml
+    ports: { http: !cel "ports.http" }
+targets: [ !ref stub ]
+steps:
+  - name: list
+    value: !include-text ./__fixtures__/architecture/module-paths.json
+  - name: workspaces
+    invoke:
+      kind: Run.Projection
+      collection: !cel "inputs.workspaces"
+      steps:
+        - name: prepare
+          invoke: !ref Agent.prepare
+          inputs:
+            files: !cel "item.files.map(f, {'path': f, 'text': 'held: ' + f + '\\n'})"
+        - name: conversation
+          invoke: !ref Agent.conversation
+        - name: write
+          invoke: !ref Agent.turn
+          inputs:
+            conversation: !cel "steps.conversation.result.id"
+            message: write each
+            calls: !cel "item.paths.map(p, {'name': 'write_file', 'arguments': {'path': p.path, 'content': 'a: 1\\n'}})"
+      outputs:
+        # Each path with the target that closes it, an empty text where none does.
+        closedBy: !cel >-
+          enumerate(item.paths).map(e, [e.value.path,
+            regexExtract(steps.write.result.results[e.index], '^ERR_ARCHITECTURE_NOT_APPROVED: [^ ]+')])
+        expected: !cel >-
+          item.paths.map(p, [p.path, cel.bind(target, p.module == null ? '' : p.module == '' ? 'architecture.desired.yaml'
+              : p.module + '/architecture.desired.yaml',
+            target in item.files ? 'ERR_ARCHITECTURE_NOT_APPROVED: ' + target : '')])
+    inputs:
+      workspaces: !cel "parseJson(steps.list.result)"
+  - name: assert
+    invoke: { kind: Assert.Equals }
+    inputs:
+      actual: !cel "steps.workspaces.result.map(w, w.closedBy)"
+      expected: !cel "steps.workspaces.result.map(w, w.expected)"

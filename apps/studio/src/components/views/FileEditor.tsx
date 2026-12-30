@@ -1,11 +1,9 @@
 import Editor from "@monaco-editor/react";
 import { FileWarning } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
 import { isBinaryFile, languageForFile } from "../../file-types";
+import { useFileBuffer } from "../../hooks/useFileBuffer";
 import { pathBasename } from "../../loader/paths";
 import { useMonacoTheme } from "../../theme/color-mode";
-
-const DEBOUNCE_MS = 500;
 
 interface FileEditorProps {
   filePath: string;
@@ -25,62 +23,7 @@ interface FileEditorProps {
 export function FileEditor({ filePath, readFile, saveFile, readOnly = false }: FileEditorProps) {
   const binary = isBinaryFile(filePath);
   const monacoTheme = useMonacoTheme();
-  const [text, setText] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Latest unsaved text, mirrored for the flush-on-unmount path (state is stale
-  // inside the cleanup closure).
-  const pendingRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    if (binary) return;
-    let cancelled = false;
-    setText(null);
-    setError(null);
-    readFile(filePath)
-      .then((content) => {
-        if (!cancelled) setText(content);
-      })
-      .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [filePath, binary, readFile]);
-
-  // Flush a pending edit when the editor unmounts (tab switch / close) so a
-  // sub-debounce buffer isn't lost.
-  useEffect(() => {
-    return () => {
-      if (debounceRef.current) clearTimeout(debounceRef.current);
-      const pending = pendingRef.current;
-      if (pending !== null) {
-        // Component is unmounting (tab switch/close), so we can't surface this
-        // in the UI — log instead of swallowing so a failed final save is
-        // visible rather than silent data loss.
-        saveFile(filePath, pending).catch((err) =>
-          console.error(`Failed to save ${filePath} on close:`, err),
-        );
-      }
-      pendingRef.current = null;
-    };
-  }, [filePath, saveFile]);
-
-  function handleChange(value: string | undefined) {
-    if (value === undefined) return;
-    setText(value);
-    pendingRef.current = value;
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => {
-      debounceRef.current = null;
-      pendingRef.current = null;
-      saveFile(filePath, value).catch((err) =>
-        setError(err instanceof Error ? err.message : String(err)),
-      );
-    }, DEBOUNCE_MS);
-  }
+  const { text, error, change } = useFileBuffer(filePath, readFile, saveFile, { skip: binary });
 
   if (binary) {
     return (
@@ -122,7 +65,9 @@ export function FileEditor({ filePath, readFile, saveFile, readOnly = false }: F
           theme={monacoTheme}
           language={languageForFile(filePath)}
           defaultValue={text}
-          onChange={handleChange}
+          onChange={(value) => {
+            if (value !== undefined) change(value);
+          }}
           options={{
             minimap: { enabled: false },
             fontSize: 12,

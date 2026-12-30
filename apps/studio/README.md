@@ -7,6 +7,31 @@ Source views for editing resources.
 
 Built as a React + Vite SPA wrapped in a [Tauri](https://tauri.app) shell.
 
+## Installing it
+
+```sh
+curl -fsSL https://telo.sh/studio.sh | sh        # macOS, Linux
+```
+
+```powershell
+irm https://telo.sh/studio.ps1 | iex              # Windows
+```
+
+The script downloads the desktop build of its release for this machine, holds it to the release's
+`checksums.txt`, installs it for the current user and opens it. Run again, it downloads only a newer
+release, then opens Studio; a running Studio is never replaced (`Telo Studio 0.51.0 is running; quit
+it and run this again to install 0.52.0. Nothing was installed.`). It takes no arguments. It installs:
+
+- **macOS** (arm64, amd64): `telo-studio.app` in `/Applications`, or in `~/Applications` when that is
+  not writable.
+- **Linux** (amd64, glibc): the unpacked AppImage in `$XDG_DATA_HOME/telo-studio` (else
+  `~/.local/share/telo-studio`), so it needs no FUSE, and `applications/telo-studio.desktop` beside
+  it. What Studio prints is in `output.log` there.
+- **Windows** (amd64): the `-setup.exe`, run silently for the current user.
+
+Any other machine, and a Linux with no graphical session, is refused with the command of
+[`telo-studio-server`](../studio-server/README.md), which serves Studio to a browser.
+
 ## Running applications
 
 Each workspace runs on a control plane of its own, chosen under **Run on** in

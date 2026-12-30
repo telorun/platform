@@ -4,21 +4,24 @@ The whole Telo stack on one computer, in one executable, listening on loopback a
 
 ## Installing it
 
+Studio's desktop build carries this server and starts it by itself ([Studio](../studio/README.md)); install
+it on its own to use Studio in a browser.
+
 ```sh
-curl -fsSL https://telo.sh/studio.sh | sh        # macOS, Linux
+curl -fsSL https://telo.sh/studio-server.sh | sh        # macOS, Linux
 ```
 
 ```powershell
-irm https://telo.sh/studio.ps1 | iex              # Windows
+irm https://telo.sh/studio-server.ps1 | iex              # Windows
 ```
 
-The script downloads the executable of its release for this machine into `<root>/bin/telo-studio-server`, holds it to the release's `checksums.txt`, and starts it, which opens the browser signed in. Run again, it downloads only a newer release, then starts. A mismatch installs nothing: `studio.sh: telo-studio-server-0.144.0-linux-amd64-gnu does not match checksums.txt; nothing was installed.` A machine with no build is refused by name (`no telo-studio-server for freebsd-amd64. Builds exist for linux, darwin and windows on amd64 and arm64.`). A Linux system gets the build of its C library, glibc or musl. On Windows, `studio.ps1` refuses to replace an executable that is running (`<root>\bin\telo-studio-server.exe could not be replaced (…); if a telo-studio-server is running from this root, quit it and run this again. Nothing was installed.`).
+The script downloads the executable of its release for this machine into `<root>/bin/telo-studio-server`, holds it to the release's `checksums.txt`, and starts it, which opens the browser signed in. Run again, it downloads only a newer release, then starts. A mismatch installs nothing: `studio-server.sh: telo-studio-server-0.144.0-linux-amd64-gnu does not match checksums.txt; nothing was installed.` A machine with no build is refused by name (`no telo-studio-server for freebsd-amd64. Builds exist for linux, darwin and windows on amd64 and arm64.`). A Linux system gets the build of its C library, glibc or musl. On Windows, `studio-server.ps1` refuses to replace an executable that is running (`<root>\bin\telo-studio-server.exe could not be replaced (…); if a telo-studio-server is running from this root, quit it and run this again. Nothing was installed.`).
 
-Arguments reach the server unchanged (`curl -fsSL https://telo.sh/studio.sh | sh -s -- --port 7601`, and for PowerShell `& ([scriptblock]::Create((irm https://telo.sh/studio.ps1))) --port 7601`). **`--state-dir <directory>` (or `--state-dir=<directory>`) is the scripts' only setting**: the script reads it as well, installs into `<directory>/bin`, and passes it on, so the install and the server share one root. Nothing is written outside the root, and no environment variable changes where the script installs or downloads from; with no `--state-dir` and no `HOME` (`LOCALAPPDATA` on Windows) the script refuses, naming `--state-dir`.
+Arguments reach the server unchanged (`curl -fsSL https://telo.sh/studio-server.sh | sh -s -- --port 7601`, and for PowerShell `& ([scriptblock]::Create((irm https://telo.sh/studio-server.ps1))) --port 7601`). **`--state-dir <directory>` (or `--state-dir=<directory>`) is the scripts' only setting**: the script reads it as well, installs into `<directory>/bin`, and passes it on, so the install and the server share one root. Nothing is written outside the root, and no environment variable changes where the script installs or downloads from; with no `--state-dir` and no `HOME` (`LOCALAPPDATA` on Windows) the script refuses, naming `--state-dir`.
 
 The assets of a release are `telo-studio-server-<version>-linux-{amd64,arm64}-{gnu,musl}`, `telo-studio-server-<version>-darwin-{amd64,arm64}`, `telo-studio-server-<version>-windows-{amd64,arm64}.exe` and `checksums.txt`. A machine that cannot reach GitHub from the script downloads the asset for its system and `checksums.txt` from the release `apps/studio-server@<version>` by hand, checks it (`sha256sum -c --ignore-missing checksums.txt`, or `Get-FileHash -Algorithm SHA256` against the file's line), puts it at `<root>/bin/telo-studio-server` (`.exe` on Windows) with the executable bit, and runs it; the install scripts download nothing when the installed `version` is not older.
 
-The scripts are assets of the release `apps/studio-server@<version>` with that version and the address of that release's files in place, which `telo.sh/studio.sh` and `telo.sh/studio.ps1` redirect to for the newest final release. The release's executables are built per OS, architecture and (on Linux) C library by `.github/workflows/studio-server-release.yml`: the glibc builds on Ubuntu 22.04, so they run wherever glibc 2.35 does, and the musl builds static, each bundling the telo release of its libc; `checksums.txt` is the trust the installers check (the telo release inside each executable is signed, and verified when the server starts).
+The scripts are assets of the release `apps/studio-server@<version>` with that version and the address of that release's files in place, which `telo.sh/studio-server.sh` and `telo.sh/studio-server.ps1` redirect to for the newest final release. The release's executables are built per OS, architecture and (on Linux) C library by `.github/workflows/studio-server-release.yml`: the glibc builds on Ubuntu 22.04, so they run wherever glibc 2.35 does, and the musl builds static, each bundling the telo release of its libc; `checksums.txt` is the trust the installers check (the telo release inside each executable is signed, and verified when the server starts).
 
 ## Running it
 

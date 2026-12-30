@@ -94,9 +94,13 @@ export const ASSET_NOTES = {
       `The native agent's programs are assets of this release, with no tag of their own: \`telo-agent-${version}-linux-amd64\` and \`telo-agent-${version}-linux-arm64\`, the pinned Caddy and lego archives for both architectures, and \`checksums.txt\` listing them. A control plane serves them at \`/agent/download/{file}\`.`,
     ].join("\n"),
   "apps/studio-server": (version) =>
-    `## Install\n\n\`curl -fsSL https://telo.sh/studio.sh | sh\` (macOS, Linux) or \`irm https://telo.sh/studio.ps1 | iex\` (Windows) installs and starts \`telo-studio-server ${version}\`. The assets are \`telo-studio-server-${version}-linux-{amd64,arm64}-{gnu,musl}\`, \`-darwin-{amd64,arm64}\` and \`-windows-{amd64,arm64}.exe\`, and \`checksums.txt\`; a machine that cannot reach GitHub from the script downloads the asset for its system and \`checksums.txt\`, checks it with \`sha256sum -c --ignore-missing checksums.txt\`, and runs it.`,
+    `## Install\n\n\`curl -fsSL https://telo.sh/studio-server.sh | sh\` (macOS, Linux) or \`irm https://telo.sh/studio-server.ps1 | iex\` (Windows) installs and starts \`telo-studio-server ${version}\`. The assets are \`telo-studio-server-${version}-linux-{amd64,arm64}-{gnu,musl}\`, \`-darwin-{amd64,arm64}\` and \`-windows-{amd64,arm64}.exe\`, and \`checksums.txt\`; a machine that cannot reach GitHub from the script downloads the asset for its system and \`checksums.txt\`, checks it with \`sha256sum -c --ignore-missing checksums.txt\`, and runs it.`,
   "apps/studio": () =>
     [
+      "## Install",
+      "",
+      "`curl -fsSL https://telo.sh/studio.sh | sh` (macOS, Linux) or `irm https://telo.sh/studio.ps1 | iex` (Windows) installs the newest desktop build for the current user and opens it.",
+      "",
       "## Downloads",
       "",
       "| Platform | Assets |",
@@ -106,6 +110,8 @@ export const ASSET_NOTES = {
       "| Windows | `.msi` and `-setup.exe` |",
       "| Linux | `.AppImage` and `.deb` |",
       "| Any | `studio-web.tar.gz`, the web build |",
+      "",
+      "`checksums.txt` lists the SHA-256 of each; `sha256sum -c --ignore-missing checksums.txt` checks a download.",
       "",
       "Each desktop build carries the `telo-studio-server` of this release, which runs applications with the `telo` it bundles, so a local run needs no separate install and no Docker.",
       "",

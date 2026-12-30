@@ -123,7 +123,7 @@ you have edited it since the copy, in which case it is kept without asking.
 
 ## Run Studio on your computer
 
-One command installs, verifies and starts `telo-studio-server`, which holds Studio, deployment and an agent for **This computer** with no Docker, and opens your browser signed in:
+One command installs the desktop build for your user, checked against its release's `checksums.txt`, and opens it. It runs your applications on **This computer** with no Docker:
 
 ```sh
 curl -fsSL https://telo.sh/studio.sh | sh     # macOS, Linux
@@ -132,6 +132,30 @@ curl -fsSL https://telo.sh/studio.sh | sh     # macOS, Linux
 ```powershell
 irm https://telo.sh/studio.ps1 | iex           # Windows
 ```
+
+| System | Where it is installed |
+| --- | --- |
+| macOS (Apple Silicon, Intel) | `telo-studio.app` in `/Applications`, or `~/Applications` when you cannot write there |
+| Linux (x86-64, glibc 2.35 or newer) | `$XDG_DATA_HOME/telo-studio`, or `~/.local/share/telo-studio`, with **Telo Studio** in the applications menu |
+| Windows (x86-64) | for your user, with its shortcuts and its entry in **Installed apps** |
+
+Running the command again installs a newer release if there is one, then opens Studio; quit Studio first to update it. The command takes no options. The installers are also on the release `apps/studio@<version>` (`.dmg`, `.msi`, `-setup.exe`, `.AppImage`, `.deb`), beside the `checksums.txt` that lists them. They are unsigned, so macOS and Windows may warn when you open one downloaded in a browser.
+
+To remove Studio, run **Remove local data…** in Settings, then delete the app: `telo-studio.app` on macOS, the directory above and `applications/telo-studio.desktop` beside it on Linux, **Installed apps** on Windows.
+
+### In a browser, without the desktop app
+
+`telo-studio-server` holds Studio, deployment and an agent for **This computer** in one program that you run from a terminal and use in your browser. It suits a machine with no desktop build (Linux or Windows on arm64, Linux on musl). One command installs, verifies and starts it, and opens your browser signed in:
+
+```sh
+curl -fsSL https://telo.sh/studio-server.sh | sh     # macOS, Linux
+```
+
+```powershell
+irm https://telo.sh/studio-server.ps1 | iex           # Windows
+```
+
+It keeps its own sessions and deployments: the desktop app does not show them, nor it the desktop app's.
 
 Everything lives in one per-user directory (`~/Library/Application Support/telo-studio-server` on macOS, `$XDG_DATA_HOME/telo-studio-server` or `~/.local/share/telo-studio-server` on Linux, `%LOCALAPPDATA%\telo-studio-server` on Windows); running the command again downloads only a newer release, then starts it. A Linux system gets the build of its C library, glibc or musl, and `--state-dir <directory>` after `sh -s --` (or after the PowerShell call) moves the directory. Removing it removes the server's files; your browser's site data for `http://127.0.0.1:7600` (the sign-in) stays until you clear it, and if you ran the printed `telo auth login` line, `telo auth logout http://127.0.0.1:7600` forgets that sign-in. A machine that cannot reach GitHub from the script downloads the asset for its system and `checksums.txt` from the release `apps/studio-server@<version>`, checks it with `sha256sum -c --ignore-missing checksums.txt`, and runs it.
 

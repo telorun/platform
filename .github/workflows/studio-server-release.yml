@@ -13,12 +13,12 @@ name: Release the Studio server
 #      `-darwin-{amd64,arm64}` and `-windows-{amd64,arm64}.exe` with TELO_REQUIRE_RELEASE_ROOTS=1 (an
 #      executable trusting the committed test root keys does not compile), the telo executable of the
 #      same libc, its signed `release.dsse.json`, Caddy, the session router and Studio's web build embedded.
-#   3. The files (`scripts/studio-server-release.mjs files`): the eight executables, `studio.sh` and
-#      `studio.ps1` with the version and the release's address in place, and the `checksums.txt` listing
+#   3. The files (`scripts/studio-server-release.mjs files`): the eight executables, `studio-server.sh` and
+#      `studio-server.ps1` with the version and the release's address in place, and the `checksums.txt` listing
 #      the executables, which the installers hold each download to.
 #   4. The GitHub release `apps/studio-server@<version>`: a draft until every file is on it and nothing
-#      else is (`release-assets.mjs`), never `latest`; then the telo.sh redirects `studio.sh` and
-#      `studio.ps1`, forward only.
+#      else is (`release-assets.mjs`), never `latest`; then the telo.sh redirects `studio-server.sh` and
+#      `studio-server.ps1`, forward only.
 #
 # Artifacts are named `studio-server-*`; no other workflow's download pattern may match them.
 # No job restores or saves a cache: what these jobs build is what ships.
@@ -300,7 +300,7 @@ jobs:
           node scripts/release-assets.mjs publish --unit apps/studio-server --version "$VERSION" \
             --dir "$RUNNER_TEMP/assets" --title "Studio server $VERSION" --notes "$RUNNER_TEMP/notes.md"
 
-  # `telo.sh/studio.sh` and `/studio.ps1` move to this release's files, forward only.
+  # `telo.sh/studio-server.sh` and `/studio-server.ps1` move to this release's files, forward only.
   redirect:
     name: Point telo.sh at this release's installers
     needs: [context, release]

@@ -1,0 +1,4 @@
+units:
+  apps/studio-server: Added
+body: telo.sh/studio-server.sh and telo.sh/studio-server.ps1 install the Studio server;
+  telo.sh/studio.sh and studio.ps1 now install the desktop Studio.

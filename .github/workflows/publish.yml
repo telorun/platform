@@ -15,8 +15,8 @@ name: Publish
 #   studio    the desktop installers and the web build on its GitHub release (`studio-release.yml`); it
 #             starts once the Studio server's release it embeds is published, and runs whenever the
 #             release moved `apps/studio`.
-#   redirect  the telo.sh redirects of the Studio server's installers, after studio: a refused rule fails
-#             the run, never holds the installers back.
+#   redirect  the telo.sh redirects of the Studio server's install scripts, then of Studio's, after studio: a
+#             refused rule fails the run, never holds the installers back.
 #   charts    the Helm charts of the moved units, once the images they name exist.
 #   verify    every release page holds exactly its assets, and none is a draft: the run FAILS otherwise.
 #
@@ -342,7 +342,7 @@ jobs:
     secrets:
       STUDIO_PAGES_TOKEN: ${{ secrets.STUDIO_PAGES_TOKEN }}
 
-  # `telo.sh/studio.sh` and `/studio.ps1` move to the Studio server's release, forward only, once Studio's
+  # `telo.sh/studio-server.sh` and `/studio-server.ps1` move to the Studio server's release, forward only, once Studio's
   # installers are built: a rule that is missing or duplicated fails this job and the run, never Studio.
   studio-server-redirect:
     name: Point telo.sh at the Studio server's installers
@@ -368,6 +368,33 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           VERSION: ${{ needs.units.outputs.studio-server }}
         run: node scripts/telo-sh-redirects.mjs move --unit apps/studio-server --version "$VERSION"
+
+  # `telo.sh/studio.sh` and `/studio.ps1` move to Studio's release, forward only. They name the Studio server's
+  # script where Studio has no desktop build, so they move only once that one's rules are not refused.
+  studio-redirect:
+    name: Point telo.sh at Studio's install scripts
+    needs: [gate, credentials, units, studio, studio-server-redirect]
+    if: >-
+      ${{ !cancelled() && needs.studio.result == 'success' && needs.credentials.outputs.redirect == 'true' &&
+      (needs.studio-server-redirect.result == 'success' || needs.studio-server-redirect.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.gate.outputs.commit }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - name: Update the redirect rules
+        env:
+          CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ZONE: ${{ secrets.CLOUDFLARE_ZONE_ID }}
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          VERSION: ${{ needs.units.outputs.studio }}
+        run: node scripts/telo-sh-redirects.mjs move --unit apps/studio --version "$VERSION"
 
   # The charts of the moved units, once the images they name exist: a chart's `version` and `appVersion` are
   # its unit's version, the tag the image jobs pushed. A version the registry serves is skipped.
@@ -419,7 +446,7 @@ jobs:
   # credential held there is nothing to verify and the run says so.
   verify:
     name: Verify the releases
-    needs: [gate, credentials, units, images, control-plane, studio-server, studio, studio-server-redirect, charts]
+    needs: [gate, credentials, units, images, control-plane, studio-server, studio, studio-server-redirect, studio-redirect, charts]
     if: ${{ !cancelled() && needs.gate.outputs.release == 'true' }}
     runs-on: ubuntu-latest
     permissions:
@@ -452,7 +479,7 @@ jobs:
           fi
 
       # Studio first: the release whose installers were once missing without a failure.
-      - name: Studio's release holds its installers and web build
+      - name: Studio's release holds its installers, web build and install scripts
         if: steps.held.outputs.verify == 'true' && needs.units.outputs.studio != ''
         env:
           GH_TOKEN: ${{ github.token }}

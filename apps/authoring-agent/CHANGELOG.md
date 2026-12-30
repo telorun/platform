@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.51.0 - 2026-12-30
+### Added
+* The agent works as a team and builds what you approved: an architect proposes a new application or a larger change in a file, and three builders and a reviewer do the work after your approval.
+
+  - A module keeps `architecture.yaml` beside its `telo.yaml`, and its proposal `architecture.desired.yaml` until it is built; a write and `telo_check` of either name every problem.
+  - The message `Approve architecture <hash>` approves a proposal as it stands; until then every file tool refuses its module with `ERR_ARCHITECTURE_NOT_APPROVED`.
+  - `ERR_ARCHITECTURE_RULE_LOST` refuses a change that drops or rewords a rule of `architecture.yaml` outside an approved proposal.
+  - `move_file` puts an approved proposal onto the `architecture.yaml` beside it.
+  - `architecture` joins `features` in `GET /capabilities`, and `prompt.id` covers every role's prompt.
+  - What was built is reviewed, with at most two rounds of fixes; a small edit is one builder and needs no approval.
+  - `run_subagent` starts a specialist, `read_user_messages` gives it what you wrote and attached word for word, and `read_primer_topic` one part of Telo's authoring primer.
+  - A turn that did not complete is charged without its specialists' model calls, so `BUDGET_LIMIT` is not exact for it.
+  - Breaking: something new is no longer built in the turn that asks for it but after its approval.
+  - Breaking: the chat library's `hubPublisher` is gone with the library index sent with every turn; `find_kinds` answers what it was for.
+  - `BUDGET_LIMIT` defaults to 30000000 tokens an hour, was 4000000, since building a small API with its reviews takes about 7 million.
+* The authoring agent runs on telo 0.151.1 and its modules, and its guidance about Telo is the one published with that release.
+### Security
+* A command the agent starts (`telo check`, the `telo` tool, `run_manifest`) no longer inherits `AGENT_TOKEN`, the bearer token of the agent's own routes.
+
 ## 0.50.0 - 2026-12-27
 ### Added
 * The authoring agent runs on telo 0.150.0 and its modules, and its guidance about Telo is the one published with that release.

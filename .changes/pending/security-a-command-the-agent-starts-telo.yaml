@@ -1,4 +1,0 @@
-units:
-  apps/authoring-agent: Security
-body: A command the agent starts (`telo check`, the `telo` tool, `run_manifest`) no
-  longer inherits `AGENT_TOKEN`, the bearer token of the agent's own routes.

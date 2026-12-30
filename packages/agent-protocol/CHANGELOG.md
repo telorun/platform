@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.0 - 2026-12-30
+### Added
+* Feature needClaims: desired need claims, their sealed values and need offerings in reports, and facts.suppliedNeeds.
+
 ## 0.6.0 - 2026-12-27
 ### Added
 * The agent protocol carries scale to zero: the feature scaleToZero, an environment's scaleToZero and scaledToZero, facts.limits.scaleToZero, and is_wakeable.

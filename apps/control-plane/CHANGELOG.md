@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.10.0 - 2026-12-30
+### Added
+* deployments.enabled=false in the chart, or TELO_CONTROL_PLANE_DEPLOYMENTS_ENABLED=false, makes a control plane that runs editor sessions and takes no deployments.
+* Need offerings give deployments what they need with nothing set by hand:
+  - register a provisioner's environment once
+  - TELO_CONTROL_PLANE_SEED_OFFERINGS has one deployed and registered
+  - the chart's agent may give listed projects' apps rights in their own namespace
+### Fixed
+* Settings of Kubernetes, systemd and host targets can be changed, and reports are read right:
+  - `telo deploy targets update --set` works for a target of any driver, not Docker's alone.
+  - A deployment's `spec.needsReport` names a registry module by its `oci://` location, not by its path in the closure's cache.
+  - An agent report holding a NUL character no longer stops every report of its machine on PostgreSQL.
+* The terms on the sign-in page show their lists as lists, as Studio's dialog does.
+### Security
+* The mirror's /sources refuses every address that is not on the public internet, a private one written as IPv6 included.
+
 ## 0.9.0 - 2026-12-27
 ### Added
 * A deployer can scale an environment to zero with the deploy protocol's scale.toZero; the chart's agent.limits.scaleToZero requires it; a failed start is told with its message and detail.

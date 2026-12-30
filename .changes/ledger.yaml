@@ -3,54 +3,63 @@
 # `release verify` reconciles it against the registries.
 units:
   apps/agent:
-    version: 0.9.0
+    version: 0.10.0
     layers:
       cargo:
-        .: sha256-FbcZ6NSDX7Tcg2EFHx2KNOkDQKtryB5RhX1B6kgxPV0
+        .: sha256-2a4xg83wJH3bMlvyRnxXlyEA4Um-GV4yPr8ECaEjb9c
       docker:
-        .: sha256-uTQSC7HEuKx1MqvlKqTEExcuFMNJiVqp-H_unBuBQ2o
+        .: sha256-7jcYFNQUHn92bTQOCD3uM6_10OaJNB5qOtVNCKZ8Sn8
       helm:
-        chart: sha256--mzys6Lnwb0M9DSoFf6yKCe5kyslrwUXOyjZDhiNA0k
+        chart: sha256-mV3dHDQY9pHr204yZXFwDfd88WRB3vK3akfoM4OuB7g
       payload: sha256-g4uYZMVBcRX0CRd-nEiFB396JsqHOgSV0RizddPq8vY
   apps/authoring-agent:
-    version: 0.50.0
+    version: 0.51.0
     registry: oci://ghcr.io/telorun
     layers:
       docker:
-        .: sha256-L65xMFZi8uT-Kd5J9dO3QG7XgT-qM3x20u8zWh4zSj4
+        .: sha256-1wML4xBsRBHLYj5ZLsjfBwUTDqOFvEbnz17vfahzF6U
       telo:
         .:
-          chat/telo.yaml:assets: sha256-WAdNVvnjgBnXXGmdAtHef_UoPUa02M38PA4c-pJA8tQ
-          chat/telo.yaml:manifest: sha256-c5SipXJP_XMu4yquajTxNQaGTa75n1FUemq9D1mSDUs
+          chat/telo.yaml:assets: sha256-qwgLjPyXvfQZ4ozcxsgY-qSdi4xUZzC3wEA-5_29Two
+          chat/telo.yaml:manifest: sha256-VyV8bq2OOBaEDPfYTPHBQgLstVRj3DMmWHy3KDwTU5E
           chat/telo.yaml:sbom: sha256-zc0YfdoHMDzhkfI7PUZjzeOW7BQO2aa83DfyzTAq1uM
           common: sha256-3EcCVuGNx4VHEvop733_ZjT7-oiGStrHPtx0g48Qqew
-          manifest: sha256-9Yv4wOU125B_rBOfCST2FmCcCWQ1fRyBl4nAwFCtHcI
-          sbom: sha256-mn3-LAcIWKzX7k3pQCzU7aH52VPymtuacHs_FGEgYGU
+          manifest: sha256-CuVNJsSBrFwqNQIPvQpFx7i70qS7kbyCsnJj7TrnZjU
+          sbom: sha256-qtpURG8rmhtB5KRx6I-odo6Z20UWQDLoLHgH8kvkcew
   apps/control-plane:
-    version: 0.9.0
+    version: 0.10.0
     layers:
       cargo:
-        .: sha256-J2ZtoZ23y6kwYyMuoA7M-yOCmCmXBFIzp_PYhXkxtHk
+        .: sha256-UW8ZKrbFuBZxVV6QfgGQziWzM40vg3EMrGnIcHHM01M
       docker:
-        .: sha256-xW_5_RRtnizwbdzA6AUizBDR33CBQffjEp544ZPEAjM
+        .: sha256-MebMhHXKIHTOpK3TOUcFhoRieaR9DUHPbg-QlK_XF2Y
       helm:
-        chart: sha256-qhUOvL7wJ-Cq8NLQrulQNoQYbH4RwcyHio6ajVPhEp4
-      payload: sha256-PpdIw13ltu2vKF7poP2Hw5-EntntSXQKqWmTu14nLBM
+        chart: sha256-psHw_GoCqTltA5Qv34Tgu36831PEa6pNUJ8jW4vZM2k
+      payload: sha256--kYPyc8ER4ScShgDEifDaPEXDnQVthI-DfAjg1ShXh8
   apps/studio:
-    version: 0.51.0
+    version: 0.52.0
     layers:
       docker:
-        .: sha256-Y_k2vne1yMjzOdV6gFK_pyIu0UNsgAjaoRubPfPJsm8
+        .: sha256-c7AvquqPhHdZDa7bYDLqGo-uK-cj4-G3TU3vc-er8yM
       helm:
-        chart: sha256-ISEtAN4_bZfT7uEThs0ztMwurmnhh75z6v23C3rogz0
+        chart: sha256-q_5cPqdYVpjCT0WMpFZb9vIFw4KN-AJ0Rh97hEHzAIw
   apps/studio-server:
+    version: 0.8.0
+    layers:
+      cargo:
+        .: sha256-Rdc41UoG0-8M30O8PAbMJu6W97ZcQiqZxG2xu2F88eg
+      payload: sha256-etBfTreeD96BClQdXoPvRbgVL9xAAmoZBll1Pfawo0w
+  packages/agent-protocol:
     version: 0.7.0
     layers:
       cargo:
-        .: sha256-EILIz3reA2MsoygF8c2IC76mH4WAUTqXj9MUgMOzHQI
-      payload: sha256-t7_OTiuKUtRSfKJiKBHQCVCY17b64xPk-RGaF7xNIXM
-  packages/agent-protocol:
-    version: 0.6.0
+        .: sha256-J_nJ-sxL9104YFXD8DR2CgT4BRyFxE2PgFimW9Oo3co
+  provisioners/cnpg:
+    version: 0.2.0
+    registry: oci://ghcr.io/telorun/provisioners
     layers:
-      cargo:
-        .: sha256-gchb0qyKGxHIlG7qxbjCyC5IQVHPGYv2Az73_2FewWs
+      telo:
+        .:
+          common: sha256-3EcCVuGNx4VHEvop733_ZjT7-oiGStrHPtx0g48Qqew
+          manifest: sha256-WC0mheuu_J7TOcQcYhkTdKujvHyBVAPTVTZSW2WYtSk
+          sbom: sha256-QEsEnlQLUqJTvBLLFMVo6J9i5i-m9H8YGFeMGBpAe00

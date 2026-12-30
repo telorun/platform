@@ -603,6 +603,7 @@ function assertRights(configuration, objects) {
   const namespacesRule = policy?.spec.matchConstraints.resourceRules.find((rule) => rule.resources.includes("namespaces"));
   if (!namespacesRule?.operations.includes("DELETE")) problems.push("the confinement does not judge the deletion of a namespace");
   const routed = (kind) => policy?.spec.matchConstraints.resourceRules.find((rule) => rule.resources.includes(kind));
+  // codeql[js/incomplete-url-substring-sanitization] apiGroups is an array of API group names compared whole, not a URL.
   const everyRoute = policy?.spec.matchConstraints.resourceRules.find((rule) => rule.apiGroups.includes("gateway.networking.k8s.io"));
   if (everyRoute?.resources.join() !== "*" || everyRoute.operations.join() !== "CREATE,UPDATE,DELETE") problems.push("the confinement does not judge every object of the Gateway API");
   for (const kind of ["ingresses", "networkpolicies"]) {
@@ -614,6 +615,7 @@ function assertRights(configuration, objects) {
   for (const kind of ["namespaces/status", "namespaces/finalize", "persistentvolumeclaims/status", "services/status", "pods/status", "ingresses/status", "deployments/status", "deployments/scale"]) {
     if (!routed(kind)?.operations.includes("UPDATE")) problems.push(`the confinement does not judge ${kind}`);
   }
+  // codeql[js/incomplete-url-substring-sanitization] apiGroups is an array of API group names compared whole, not a URL.
   const statuses = policy?.spec.matchConstraints.resourceRules.find((rule) => rule.apiGroups.includes("gateway.networking.k8s.io") && rule.resources.includes("*/status"));
   if (!statuses?.operations.includes("UPDATE")) problems.push("the confinement does not judge the status of the Gateway API's objects");
   const prefix = (configuration.chart === "control-plane" ? configuration.values(renderEnv).agent : configuration.values(renderEnv))?.namespacePrefix ?? "telo";

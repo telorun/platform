@@ -1,0 +1,4 @@
+units:
+  apps/studio: Security
+body: Studio desktop on Linux can no longer be cut off from D-Bus, crashed or made to
+  use up memory by one crafted message (RUSTSEC-2026-0740, RUSTSEC-2026-0741).

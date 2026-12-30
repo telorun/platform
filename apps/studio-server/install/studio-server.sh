@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs and starts telo-studio-server on macOS or Linux:
 #
-#   curl -fsSL https://telo.sh/studio.sh | sh
+#   curl -fsSL https://telo.sh/studio-server.sh | sh
 #
 # It downloads the executable of this release for this machine into <root>/bin, holds it to checksums.txt of the
 # same release, and starts it, which opens the browser signed in. Run again, it downloads only a newer release,
@@ -20,12 +20,12 @@ RELEASE_URL='@TELO_STUDIO_SERVER_RELEASE_URL@'
 NAME=telo-studio-server
 
 fail() {
-  printf 'studio.sh: %s\n' "$1" >&2
+  printf 'studio-server.sh: %s\n' "$1" >&2
   exit 1
 }
 
 case "$VERSION$RELEASE_URL" in
-  *@TELO_STUDIO_SERVER_*@*) fail 'this copy is a template; run the one at https://telo.sh/studio.sh' ;;
+  *@TELO_STUDIO_SERVER_*@*) fail 'this copy is a template; run the one at https://telo.sh/studio-server.sh' ;;
 esac
 
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
@@ -37,7 +37,7 @@ esac
 case "$os-$arch" in
   linux-amd64 | linux-arm64 | darwin-amd64 | darwin-arm64) ;;
   mingw* | msys* | cygwin*)
-    fail "no $NAME for $os-$arch. Builds exist for linux, darwin and windows on amd64 and arm64. On Windows, run studio.ps1 in PowerShell."
+    fail "no $NAME for $os-$arch. Builds exist for linux, darwin and windows on amd64 and arm64. On Windows, run studio-server.ps1 in PowerShell."
     ;;
   *) fail "no $NAME for $os-$arch. Builds exist for linux, darwin and windows on amd64 and arm64." ;;
 esac

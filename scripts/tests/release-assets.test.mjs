@@ -19,7 +19,7 @@ const INSTALLERS = [
   `telo-studio_${V}_amd64.AppImage`,
   `telo-studio_${V}_amd64.deb`,
 ];
-const STUDIO = [...INSTALLERS, "studio-web.tar.gz"];
+const STUDIO = [...INSTALLERS, "studio-web.tar.gz", "studio.sh", "studio.ps1", "checksums.txt"];
 
 function directory(names) {
   const dir = mkdtempSync(join(tmpdir(), "release-assets-"));
@@ -29,7 +29,7 @@ function directory(names) {
 }
 
 describe("Studio's release page", () => {
-  it("accepts the six installers and the web build, and nothing else", () => {
+  it("accepts the six installers, the web build, the install scripts and the checksums, and nothing else", () => {
     assert.deepEqual(assetProblems({ unit: "apps/studio", version: V, names: filesOf(directory(STUDIO)) }), []);
   });
 
@@ -55,7 +55,7 @@ describe("Studio's release page", () => {
 
   it("lets the installers arrive before the web build when the caller allows a missing one", () => {
     assert.deepEqual(assetProblems({ unit: "apps/studio", version: V, names: INSTALLERS, allowMissing: true }), []);
-    assert.deepEqual(assetProblems({ unit: "apps/studio", version: V, names: INSTALLERS }), ["studio-web.tar.gz is missing"]);
+    assert.deepEqual(assetProblems({ unit: "apps/studio", version: V, names: INSTALLERS }), ["studio-web.tar.gz", "studio.sh", "studio.ps1", "checksums.txt"].map((name) => `${name} is missing`));
   });
 });
 
@@ -64,7 +64,7 @@ describe("the other releases' pages", () => {
     const names = [];
     for (const os of ["darwin", "windows"]) for (const arch of ["amd64", "arm64"]) names.push(`telo-studio-server-1.0.0-${os}-${arch}${os === "windows" ? ".exe" : ""}`);
     for (const arch of ["amd64", "arm64"]) for (const libc of ["gnu", "musl"]) names.push(`telo-studio-server-1.0.0-linux-${arch}-${libc}`);
-    names.push("studio.sh", "studio.ps1", "checksums.txt");
+    names.push("studio-server.sh", "studio-server.ps1", "checksums.txt");
     assert.deepEqual(assetProblems({ unit: "apps/studio-server", version: "1.0.0", names }), []);
     assert.match(assetProblems({ unit: "apps/studio-server", version: "1.0.0", names: [...names, "main.js"] })[0], /main\.js/);
   });

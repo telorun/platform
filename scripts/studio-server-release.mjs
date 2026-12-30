@@ -7,7 +7,7 @@
 //             and `<out>/release.dsse.json`. The Linux Caddy pins are the agent's (`apps/agent/upstream-archives.json`),
 //             one for both libcs (Caddy is static Go); the others `apps/studio-server/upstream-archives.json`; both
 //             must pin one Caddy release.
-//   files     the release's files: the eight executables, `studio.sh` and `studio.ps1` with the version and the
+//   files     the release's files: the eight executables, `studio-server.sh` and `studio-server.ps1` with the version and the
 //             address of the release's files in place, and `checksums.txt` listing the executables (`sha256sum -c`
 //             reads it).
 //
@@ -20,20 +20,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { checksumsOf, held } from "./agent-release-files.mjs";
+import { renderInstaller } from "./release-installers.mjs";
 import { ROOT } from "./repository-root.mjs";
 
 export const UNIT = "apps/studio-server";
 export const UNIT_TAG = `${UNIT}@`;
-export const INSTALLERS = ["studio.sh", "studio.ps1"];
+export const INSTALLERS = ["studio-server.sh", "studio-server.ps1"];
 export const TARGETS = ["linux", "darwin", "windows"].flatMap((os) =>
   ["amd64", "arm64"].flatMap((arch) => (os === "linux" ? ["gnu", "musl"].map((libc) => ({ os, arch, libc })) : [{ os, arch }])),
 );
-const VERSION_WORD = "@TELO_STUDIO_SERVER_VERSION@";
-const RELEASE_URL_WORD = "@TELO_STUDIO_SERVER_RELEASE_URL@";
 
 export const tagOf = (version) => `${UNIT_TAG}${version}`;
-/** Where the release's files are, as the installers download them. */
-export const releaseUrlOf = (version, repository = "telorun/platform") => `https://github.com/${repository}/releases/download/${tagOf(version)}`;
 /** `<os>-<arch>`, and `-<libc>` on Linux: the name a build's inputs and executable carry. */
 export const targetKey = ({ os, arch, libc }) => `${os}-${arch}${libc ? `-${libc}` : ""}`;
 export const executableName = (version, target) => `telo-studio-server-${version}-${targetKey(target)}${target.os === "windows" ? ".exe" : ""}`;
@@ -57,17 +54,6 @@ export function caddyArchives(read = (file) => readFileSync(join(ROOT, file), "u
     if (!byTarget.has(`${os}-${arch}`)) throw new Error(`no Caddy archive is pinned for ${os}-${arch}.`);
   }
   return byTarget;
-}
-
-/** An installer with the version and the address of the release's files in place. */
-export function renderInstaller(text, version, name) {
-  for (const word of [VERSION_WORD, RELEASE_URL_WORD]) {
-    if (!text.includes(word)) throw new Error(`${name} holds no ${word} to render.`);
-  }
-  const rendered = text.replaceAll(VERSION_WORD, version).replaceAll(RELEASE_URL_WORD, releaseUrlOf(version));
-  const left = /@TELO_[A-Z_]+@/.exec(rendered);
-  if (left) throw new Error(`${name} holds ${left[0]}, which no release renders.`);
-  return rendered;
 }
 
 function argument(args, name) {
@@ -129,7 +115,7 @@ function files(args) {
   }
   for (const name of INSTALLERS) {
     const text = readFileSync(join(ROOT, UNIT, "install", name), "utf8");
-    writeFileSync(join(out, name), renderInstaller(text, version, name), { mode: 0o755 });
+    writeFileSync(join(out, name), renderInstaller({ text, name, prefix: "TELO_STUDIO_SERVER", unit: UNIT, version }), { mode: 0o755 });
   }
   writeFileSync(join(out, "checksums.txt"), checksumsOf(listed));
   console.log(`studio-server-release: ${listed.length} executables, ${INSTALLERS.join(" and ")} and checksums.txt of ${version}.`);

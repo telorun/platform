@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // The telo.sh addresses a release moves: `telo.sh/control-plane.sh` and `/compose.yaml` to the
-// assets of the control plane's release, `/studio.sh` and `/studio.ps1` to the Studio server's.
+// assets of the control plane's release, `/studio.sh` and `/studio.ps1` to Studio's, and
+// `/studio-server.sh` and `/studio-server.ps1` to the Studio server's.
 // They are Cloudflare dynamic redirect rules, each found by the path it serves (what its
 // expression matches), so no rule id is stored and a rule still aimed at an older repository's
 // release is found as well. Both rules of a unit are resolved before any is changed, and exactly one
@@ -8,7 +9,7 @@
 // release.
 //
 // Usage: CF_TOKEN=… CF_ZONE=… GH_TOKEN=… GITHUB_REPOSITORY=owner/repo
-//          node scripts/telo-sh-redirects.mjs move --unit <apps/control-plane|apps/studio-server> --version <v>
+//          node scripts/telo-sh-redirects.mjs move --unit <apps/control-plane|apps/studio|apps/studio-server> --version <v>
 
 import { pathToFileURL } from "node:url";
 import { movesForward, unitTagsOf } from "./release-forward.mjs";
@@ -16,7 +17,8 @@ import { movesForward, unitTagsOf } from "./release-forward.mjs";
 /** The files of each unit's release that telo.sh serves. */
 export const REDIRECTED = {
   "apps/control-plane": ["control-plane.sh", "compose.yaml"],
-  "apps/studio-server": ["studio.sh", "studio.ps1"],
+  "apps/studio": ["studio.sh", "studio.ps1"],
+  "apps/studio-server": ["studio-server.sh", "studio-server.ps1"],
 };
 
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

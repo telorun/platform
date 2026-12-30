@@ -1,0 +1,4 @@
+units:
+  apps/studio: Added
+body: telo.sh/studio.sh and telo.sh/studio.ps1 install the desktop Studio for your user
+  and open it, in place of starting the Studio server.

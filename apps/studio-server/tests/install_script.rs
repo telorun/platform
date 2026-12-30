@@ -1,4 +1,4 @@
-//! `install/studio.sh` against a release server of its own, a root of its own (`--state-dir`) and a fake `uname` and
+//! `install/studio-server.sh` against a release server of its own, a root of its own (`--state-dir`) and a fake `uname` and
 //! `ldd`: the machines it refuses, the build it picks, what it verifies, and that a second run downloads only a newer
 //! release. POSIX `sh`: Unix's.
 
@@ -95,7 +95,7 @@ impl Machine {
     }
 
     fn script(&self, version: &str, url: &str) -> PathBuf {
-        let template = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("install/studio.sh")).unwrap();
+        let template = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("install/studio-server.sh")).unwrap();
         let script = self.directory.path().join(format!("studio-{version}.sh"));
         fs::write(&script, template.replace("@TELO_STUDIO_SERVER_VERSION@", version).replace("@TELO_STUDIO_SERVER_RELEASE_URL@", url)).unwrap();
         script
@@ -136,7 +136,7 @@ fn a_machine_with_no_build_is_refused_and_nothing_is_written() {
     assert_eq!(out, "");
     assert_eq!(
         error,
-        "studio.sh: no telo-studio-server for freebsd-amd64. Builds exist for linux, darwin and windows on amd64 and arm64.\n"
+        "studio-server.sh: no telo-studio-server for freebsd-amd64. Builds exist for linux, darwin and windows on amd64 and arm64.\n"
     );
     assert!(!machine.root().exists());
 
@@ -178,7 +178,7 @@ fn a_download_that_does_not_match_checksums_txt_installs_nothing() {
     let (_, error) = said(&output);
     assert_eq!(output.status.code(), Some(1));
     assert!(
-        error.ends_with("studio.sh: telo-studio-server-0.144.0-linux-amd64-gnu does not match checksums.txt; nothing was installed.\n"),
+        error.ends_with("studio-server.sh: telo-studio-server-0.144.0-linux-amd64-gnu does not match checksums.txt; nothing was installed.\n"),
         "{error}"
     );
     assert_eq!(fs::read_dir(machine.root().join("bin")).unwrap().count(), 0);
@@ -243,7 +243,7 @@ fn a_missing_root_names_state_dir_and_installs_nothing() {
     let machine = Machine::new("Linux", "x86_64");
     let output = machine.run_with("0.144.0", "http://127.0.0.1:9", &["--state-dir"]);
     assert_eq!(output.status.code(), Some(1));
-    assert_eq!(said(&output).1, "studio.sh: --state-dir needs a directory; nothing was installed.\n");
+    assert_eq!(said(&output).1, "studio-server.sh: --state-dir needs a directory; nothing was installed.\n");
 
     let path = format!("{}:{}", machine.directory.path().join("tools").display(), std::env::var("PATH").unwrap());
     let output = Command::new("sh")
@@ -253,14 +253,14 @@ fn a_missing_root_names_state_dir_and_installs_nothing() {
         .env_remove("XDG_DATA_HOME")
         .output()
         .unwrap();
-    assert_eq!(said(&output).1, "studio.sh: HOME is not set; pass --state-dir <directory> to install in.\n");
+    assert_eq!(said(&output).1, "studio-server.sh: HOME is not set; pass --state-dir <directory> to install in.\n");
 }
 
 #[test]
 fn a_copy_that_is_still_a_template_is_refused() {
     let machine = Machine::new("Linux", "x86_64");
     let script = machine.directory.path().join("template.sh");
-    fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("install/studio.sh"), &script).unwrap();
+    fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("install/studio-server.sh"), &script).unwrap();
     let output = Command::new("sh").arg(&script).output().unwrap();
-    assert_eq!(said(&output).1, "studio.sh: this copy is a template; run the one at https://telo.sh/studio.sh\n");
+    assert_eq!(said(&output).1, "studio-server.sh: this copy is a template; run the one at https://telo.sh/studio-server.sh\n");
 }

@@ -22,11 +22,12 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { pinnedArchives } from "./agent-release-files.mjs";
 import { INSTALL_FILES } from "./control-plane-files.mjs";
+import { INSTALL_SCRIPTS } from "./studio-release.mjs";
 import { TARGETS, executableName, INSTALLERS } from "./studio-server-release.mjs";
 
 const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Studio's desktop installers, one slot each, by the name Tauri gives a bundle of `telo-studio`. */
+/** Studio's builds, the desktop installers and the web build, one slot each, by the name Tauri gives a bundle of `telo-studio`. */
 export const DESKTOP_SLOTS = (version) => [
   { slot: "macOS arm64 .dmg", pattern: new RegExp(`^telo-studio_${escape(version)}_aarch64\\.dmg$`) },
   { slot: "macOS x64 .dmg", pattern: new RegExp(`^telo-studio_${escape(version)}_x64\\.dmg$`) },
@@ -54,7 +55,7 @@ export function slotsOf(unit, version, { archives = pinnedArchives } = {}) {
     case "apps/studio-server":
       return [...TARGETS.map((target) => executableName(version, target)), ...INSTALLERS, "checksums.txt"].map(exact);
     case "apps/studio":
-      return DESKTOP_SLOTS(version);
+      return [...DESKTOP_SLOTS(version), ...[...INSTALL_SCRIPTS, "checksums.txt"].map(exact)];
     default:
       throw new Error(`${unit} has no GitHub release; use apps/control-plane, apps/studio-server or apps/studio.`);
   }

@@ -1,6 +1,6 @@
 # Installs and starts telo-studio-server on Windows:
 #
-#   irm https://telo.sh/studio.ps1 | iex
+#   irm https://telo.sh/studio-server.ps1 | iex
 #
 # It downloads the executable of this release for this machine into <root>\bin, holds it to checksums.txt of the
 # same release, and starts it, which opens the browser signed in. Run again, it downloads only a newer release,
@@ -9,7 +9,7 @@
 # unchanged (--port, --no-open, ...); `--state-dir <dir>` (or `--state-dir=<dir>`) is the one setting the script reads
 # too: the root is <dir> in place of the per-user one:
 #
-#   & ([scriptblock]::Create((irm https://telo.sh/studio.ps1))) --port 7601
+#   & ([scriptblock]::Create((irm https://telo.sh/studio-server.ps1))) --port 7601
 #
 # The release renders the version and the address of its files in below; a copy that still holds a placeholder is a
 # template.
@@ -24,12 +24,12 @@ function Install-TeloStudioServer {
     $name = 'telo-studio-server'
 
     function Stop-Install([string]$Message) {
-        [Console]::Error.WriteLine("studio.ps1: $Message")
+        [Console]::Error.WriteLine("studio-server.ps1: $Message")
         $global:LASTEXITCODE = 1
     }
 
     if ($version.StartsWith('@') -or $releaseUrl.StartsWith('@')) {
-        Stop-Install 'this copy is a template; run the one at https://telo.sh/studio.ps1'
+        Stop-Install 'this copy is a template; run the one at https://telo.sh/studio-server.ps1'
         return
     }
 

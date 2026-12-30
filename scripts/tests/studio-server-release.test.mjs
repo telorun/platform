@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { TARGETS, caddyArchives, executableName, releaseUrlOf, renderInstaller, teloArchiveName } from "../studio-server-release.mjs";
+import { TARGETS, caddyArchives, executableName, teloArchiveName } from "../studio-server-release.mjs";
 
 test("every target has a pinned Caddy archive, one release of it", () => {
   const pins = caddyArchives();
@@ -27,14 +27,4 @@ test("the files are named by version, system and architecture", () => {
     ["amd64", "arm64"].flatMap((arch) => ["gnu", "musl"].map((libc) => `telo-studio-server-1-linux-${arch}-${libc}`)),
   );
   assert.equal(teloArchiveName("0.144.0", { os: "windows", arch: "amd64" }), "telo-0.144.0-windows-amd64.zip");
-});
-
-test("an installer is rendered with the version and the release's address, and one without a word is refused", () => {
-  assert.equal(
-    renderInstaller("V='@TELO_STUDIO_SERVER_VERSION@' U='@TELO_STUDIO_SERVER_RELEASE_URL@'", "0.2.0", "studio.sh"),
-    `V='0.2.0' U='${releaseUrlOf("0.2.0")}'`,
-  );
-  assert.equal(releaseUrlOf("0.2.0"), "https://github.com/telorun/platform/releases/download/apps/studio-server@0.2.0");
-  assert.throws(() => renderInstaller("nothing", "0.2.0", "studio.sh"), /holds no/);
-  assert.throws(() => renderInstaller("@TELO_STUDIO_SERVER_VERSION@", "0.2.0", "studio.sh"), /holds no/);
 });

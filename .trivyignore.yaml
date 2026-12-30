@@ -257,6 +257,18 @@ vulnerabilities:
     statement: "Upstream image: go.opentelemetry.io/otel sdk and trace v1.46.0 and sdk/log v0.22.0 compiled into the pinned docker.io/library/caddy 2.11.9 binary; the flaw lets trace and log attributes exceed their length limit, and the agent configures neither the `tracing` handler nor OpenTelemetry export, so no such attribute is recorded. Ends when a caddy release builds against otel >= 1.47.0 and Renovate moves the pin."
     paths: [usr/bin/caddy]
     expired_at: 2027-03-26
+  - id: CVE-2026-162186
+    statement: "Upstream image: the go.opentelemetry.io/otel OTLP exporters v1.46.0 (logs v0.22.0) compiled into the pinned docker.io/library/caddy 2.11.9 binary; the flaw lets a collector's oversized retry delay block an export, and the agent configures neither the `tracing` handler nor OpenTelemetry export, so no exporter is created. Ends when a caddy release builds against otel >= 1.48.0 and Renovate moves the pin."
+    paths: [usr/bin/caddy]
+    expired_at: 2027-03-26
+  - id: CVE-2026-162188
+    statement: "Upstream image: the go.opentelemetry.io/otel OTLP exporters v1.46.0 (logs v0.22.0) compiled into the pinned docker.io/library/caddy 2.11.9 binary; the flaw drops a batch of telemetry holding a malformed string, and the agent configures neither the `tracing` handler nor OpenTelemetry export, so no exporter is created. Ends when a caddy release builds against otel >= 1.48.0 and Renovate moves the pin."
+    paths: [usr/bin/caddy]
+    expired_at: 2027-03-26
+  - id: CVE-2026-162195
+    statement: "Upstream image: the go.opentelemetry.io/otel OTLP exporters v1.46.0 (logs v0.22.0) compiled into the pinned docker.io/library/caddy 2.11.9 binary; the flaw writes a malformed OTLP headers setting, credentials included, to the log, and the agent configures neither the `tracing` handler nor OpenTelemetry export, so no exporter is created. Ends when a caddy release builds against otel >= 1.48.0 and Renovate moves the pin."
+    paths: [usr/bin/caddy]
+    expired_at: 2027-03-26
   - id: CVE-2026-97045
     statement: "Upstream image: golang.org/x/net v0.60.0 compiled into the pinned docker.io/library/caddy 2.11.9 binary; the flaw is cross-site scripting in HTML rendered by x/net/html, which only the step-ca command line's usage pages import; the edge renders no HTML with it. Ends when a caddy release builds against x/net >= 0.62.0 and Renovate moves the pin."
     paths: [usr/bin/caddy]

@@ -1,7 +1,7 @@
 kind: Telo.Application
 metadata:
   name: CnpgProvisioner
-  version: 0.1.0
+  version: 0.2.0
   repository: https://github.com/telorun/platform
   description: >-
     Gives the applications of a Kubernetes host their own PostgreSQL databases on a

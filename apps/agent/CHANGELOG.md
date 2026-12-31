@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.10.0 - 2026-12-30
+### Added
+* Docker, systemd and Kubernetes targets and This computer host need offerings, and instances have a user name:
+  - The agent calls an offering's provisioner for claims.
+  - On Docker, claiming apps reach an offering by a stable name no other app resolves.
+  - Docker and systemd instances run as `telo`, so `initdb` starts.
+  - On Kubernetes, network policies admit claiming apps alone to an offering's Service.
+  - On Kubernetes, a claiming app's connection starts an offering scaled to zero; `helm upgrade` brings it.
+  - The Kubernetes setting `namespaceAccess.allowedProjectIds` lets projects' apps act in their own namespace, and in no other.
+  - On Kubernetes, a deployment no longer fails now and then with "was written by another agent".
+### Fixed
+* Routes that were refused or reached by the wrong protocol are served:
+
+  - On Kubernetes, `https` and `grpc` ports are reached by their protocol through an Ingress from the next deployment on; on a Gateway such a host is now refused with the reason, not routed as http.
+
+  - On Docker and systemd, a machine's first routes are no longer refused now and then with "address already in use" while a certificate is obtained.
+
 ## 0.9.0 - 2026-12-27
 ### Added
 * An environment on Docker, systemd or Kubernetes scales to zero: it stops after 600 seconds without a connection and the next one starts it; limits.scaleToZero: required makes every one do so.

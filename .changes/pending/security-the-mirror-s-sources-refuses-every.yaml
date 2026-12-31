@@ -1,4 +1,0 @@
-units:
-  apps/control-plane: Security
-body: The mirror's /sources refuses every address that is not on the public internet, a
-  private one written as IPv6 included.

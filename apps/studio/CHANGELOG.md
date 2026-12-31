@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.52.0 - 2026-12-30
+### Added
+* Deploy to… and the Deployments tab are hidden for a control plane that takes no deployments.
+* Studio draws a module's architecture and lets you act on the agent's proposals:
+  - Architecture and Source views, with what changes, is missing or untested
+  - Approve, request changes to, or discard a proposal
+  - An Architecture sidebar section and a Workspace map
+  - A card for each specialist the agent starts
+* Studio reads and checks manifests as telo 0.151.1 does.
+* Studio reads oci:// manifests from the caches its hub announces; the Manifest Cache setting is gone, and a self-hosted hub needs only its hub URL.
+* telo.sh/studio.sh and telo.sh/studio.ps1 install the desktop Studio for your user and open it, in place of starting the Studio server.
+* The Deployments tab supplies needs and manages offerings.
+  - An environment has Needs and Need claims.
+  - A host admin registers, opens, closes and deletes offerings in Need offerings.
+### Fixed
+* A session that is suspended, unreachable, signed out or not synced says so.
+  - A lost connection is made again, so an open session is not suspended as unused.
+  - A suspended session covers the output, with Run again.
+  - Files that could not be synced read "Files not synced".
+  - The agent is hidden while you are signed out.
+* Deploy to… and the Deployments tab appear for a control plane you are signed in to, where Studio took its deploy address for an unusable one.
+### Security
+* Studio desktop on Linux can no longer be cut off from D-Bus, crashed or made to use up memory by one crafted message (RUSTSEC-2026-0740, RUSTSEC-2026-0741).
+* Studio desktop on Linux is no longer cut off from D-Bus by a message with an unknown header field (RUSTSEC-2026-0724).
+
 ## 0.51.0 - 2026-12-27
 ### Added
 * A deployer can switch Scale to zero on an environment in the Deployments tab, and see Scaled to zero in place of the ready count and why a start failed.

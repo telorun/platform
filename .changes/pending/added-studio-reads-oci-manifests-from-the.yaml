@@ -1,4 +1,0 @@
-units:
-  apps/studio: Added
-body: Studio reads oci:// manifests from the caches its hub announces; the Manifest
-  Cache setting is gone, and a self-hosted hub needs only its hub URL.

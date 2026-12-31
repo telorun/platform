@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.0 - 2026-12-30
+### Added
+* Apps on This computer keep and share more:
+  - An environment there can hold a need offering that other apps claim from.
+  - An app with a durable directory keeps its port numbers across versions.
+* telo.sh/studio-server.sh and telo.sh/studio-server.ps1 install the Studio server; telo.sh/studio.sh and studio.ps1 now install the desktop Studio.
+
 ## 0.5.0 - 2026-12-21
 ### Fixed
 * On Windows, `studio.ps1` no longer stops with "You cannot call a method on a null-valued expression" before downloading anything.

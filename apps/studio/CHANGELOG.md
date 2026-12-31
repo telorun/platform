@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.1 - 2026-12-31
+### Fixed
+* A module on the Auto telo version runs again: Studio's released builds ask for the telo release they bundle, not X+unreleased, which left the session unavailable.
+
 ## 0.52.0 - 2026-12-30
 ### Added
 * Deploy to… and the Deployments tab are hidden for a control plane that takes no deployments.

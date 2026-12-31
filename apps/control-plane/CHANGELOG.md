@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.1 - 2026-12-31
+### Fixed
+* A module on the Auto telo version runs again in the Studio a control plane serves: it asks for the telo release it bundles, not X+unreleased.
+
 ## 0.10.0 - 2026-12-30
 ### Added
 * deployments.enabled=false in the chart, or TELO_CONTROL_PLANE_DEPLOYMENTS_ENABLED=false, makes a control plane that runs editor sessions and takes no deployments.

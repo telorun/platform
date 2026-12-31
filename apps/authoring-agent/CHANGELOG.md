@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.51.1 - 2026-12-31
+### Fixed
+* The image telorun/authoring-agent can be pulled at the current version again: 0.51.0 was released without one.
+
 ## 0.51.0 - 2026-12-30
 ### Added
 * The agent works as a team and builds what you approved: an architect proposes a new application or a larger change in a file, and three builders and a reviewer do the work after your approval.

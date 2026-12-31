@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.1 - 2026-12-31
+### Fixed
+* A module on the Auto telo version runs again: the Studio it serves asks for the telo release it bundles, not X+unreleased.
+
 ## 0.8.0 - 2026-12-30
 ### Added
 * Apps on This computer keep and share more:

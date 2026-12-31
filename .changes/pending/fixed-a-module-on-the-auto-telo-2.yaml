@@ -1,4 +1,0 @@
-units:
-  apps/studio-server: Fixed
-body: "A module on the Auto telo version runs again: the Studio it serves asks for the
-  telo release it bundles, not X+unreleased."

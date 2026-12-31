@@ -1,0 +1,4 @@
+units:
+  apps/control-plane: Fixed
+body: A control plane on PostgreSQL upgrades to a release that adds tables, instead of
+  ending with `relation "need_offerings" does not exist` while it backs the store up.

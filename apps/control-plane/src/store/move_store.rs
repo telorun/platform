@@ -2,7 +2,9 @@
 
 use std::path::Path;
 
-use super::migrations::{apply, hold_migration_lease, migrate, schema_version, tables};
+use super::migrations::{
+    apply, apply_up_to, hold_migration_lease, migrate, schema_version, tables_at, version_of, SCHEMA_VERSION,
+};
 use super::values::Value;
 use super::{placeholders, Store, Tx};
 use crate::bounds::{BACKUP_ROWS, MOVE_ROWS};
@@ -127,7 +129,7 @@ pub async fn fill(sqlite: &Store, postgres: &Store) -> Result<bool, Failure> {
             }
             apply(&tx).await?;
             tx.run("DELETE FROM installation", values![]).await?;
-            for table in tables() {
+            for table in tables_at(SCHEMA_VERSION) {
                 copy(&table, &source, &tx).await?;
             }
             tx.run("UPDATE installation SET moving_at = NULL", values![]).await?;
@@ -136,15 +138,22 @@ pub async fn fill(sqlite: &Store, postgres: &Store) -> Result<bool, Failure> {
     })
 }
 
-/// Makes an empty SQLite store hold what a PostgreSQL holds at one moment.
+/// Makes an empty SQLite store hold what a PostgreSQL holds at one moment, at the schema it has: one that is
+/// backed up before its migration lacks what this build adds.
 pub async fn fill_from_postgres(postgres: &Store, sqlite: &Store) -> Result<(), Failure> {
     in_read!(postgres, source => {
+        let version = version_of(&source).await?;
+        let version = version.ok_or_else(|| Failure::internal("the PostgreSQL to copy holds no store"))?;
         in_write!(sqlite, tx => {
-            apply(&tx).await?;
+            apply_up_to(&tx, version).await?;
             tx.run("DELETE FROM installation", values![]).await?;
-            for table in tables() {
+            for table in tables_at(version) {
                 let cursor = format!("copy_{table}");
-                source.run(&format!("DECLARE {cursor} NO SCROLL CURSOR FOR SELECT * FROM {table}"), values![]).await?;
+                // By name: `*` would read a column another replica's migration added since `version` was read.
+                let columns = tx.all(&format!("SELECT name FROM pragma_table_info('{table}')"), values![]).await?;
+                let columns = columns.into_iter().map(|mut row| row.take("name")).collect::<Result<Vec<String>, _>>()?;
+                let rows = format!("SELECT {} FROM {table}", columns.join(", "));
+                source.run(&format!("DECLARE {cursor} NO SCROLL CURSOR FOR {rows}"), values![]).await?;
                 loop {
                     let rows = source.all(&format!("FETCH FORWARD {BACKUP_ROWS} FROM {cursor}"), values![]).await?;
                     let last = (rows.len() as i64) < BACKUP_ROWS;

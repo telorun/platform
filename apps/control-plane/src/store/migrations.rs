@@ -38,7 +38,8 @@ pub async fn schema_version(store: &Store) -> Result<Option<i64>, Failure> {
     in_read!(store, tx => version_of(&tx).await)
 }
 
-async fn version_of(tx: &Tx<'_>) -> Result<Option<i64>, Failure> {
+/// As [`schema_version`], within `tx`.
+pub async fn version_of(tx: &Tx<'_>) -> Result<Option<i64>, Failure> {
     let table = match tx.database() {
         Database::Sqlite => "SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
         Database::Postgres => {
@@ -89,13 +90,19 @@ pub async fn hold_migration_lease(tx: &Tx<'_>) -> Result<(), Failure> {
 
 /// The migrations a store lacks, within `tx`.
 pub async fn apply(tx: &Tx<'_>) -> Result<(), Failure> {
+    apply_up_to(tx, SCHEMA_VERSION).await
+}
+
+/// The migrations a store lacks of those up to `version`, within `tx`: a store of that schema.
+pub async fn apply_up_to(tx: &Tx<'_>, version: i64) -> Result<(), Failure> {
     tx.run(
         "CREATE TABLE IF NOT EXISTS schema_migrations (version bigint PRIMARY KEY, applied_at bigint NOT NULL)",
         values![],
     )
     .await?;
     let applied = version_of(tx).await?.unwrap_or(0);
-    for migration in MIGRATIONS.iter().filter(|migration| migration.version > applied) {
+    let lacking = |migration: &&Migration| migration.version > applied && migration.version <= version;
+    for migration in MIGRATIONS.iter().filter(lacking) {
         for statement in statements(migration.sql) {
             match tx.database() {
                 Database::Sqlite => tx.run(&statement, values![]).await?,
@@ -150,13 +157,14 @@ fn compared_by_bytes(statement: &str) -> String {
     statement.lines().map(typed).collect::<Vec<_>>().join("\n")
 }
 
-/// Every table, one after those it references.
-pub fn tables() -> Vec<String> {
+/// Every table of a store of schema `version`, one after those it references.
+pub fn tables_at(version: i64) -> Vec<String> {
     let created = |statement: String| {
         let name = statement.strip_prefix("CREATE TABLE ")?.split([' ', '(']).next()?.to_owned();
         Some(name)
     };
-    MIGRATIONS.iter().flat_map(|migration| statements(migration.sql)).filter_map(created).collect()
+    let held = MIGRATIONS.iter().filter(|migration| migration.version <= version);
+    held.flat_map(|migration| statements(migration.sql)).filter_map(created).collect()
 }
 
 #[cfg(test)]
@@ -175,7 +183,7 @@ mod tests {
 
     #[test]
     fn a_table_comes_after_what_it_references() {
-        let tables = tables();
+        let tables = tables_at(SCHEMA_VERSION);
         let all = MIGRATIONS.iter().flat_map(|migration| statements(migration.sql));
         for statement in all.filter(|statement| statement.starts_with("CREATE TABLE")) {
             let of = statement["CREATE TABLE ".len()..].split([' ', '(']).next().unwrap();

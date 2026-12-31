@@ -119,7 +119,7 @@ Deleting keeps 30 days (`deleted_at`, `restorable_until`); an environment delete
 
 Versions are kept by `model/retention.rs`: what serves, what is on its way, the healthy one before, and the newest others within a count and a budget. A repeat of a deployment on its runtime needs its closure, a preparation its archive.
 
-Backups (`backups.rs`) are a SQLite copy whatever the store is, without what only a running program needs and with no key unless the command made it one's own. A restore cancels what had not been sent, moves every fencing token, every target's revision and the epoch far ahead, and forgets content the blob store does not hold.
+Backups (`backups.rs`) are a SQLite copy whatever the store is, at the schema the store has (the one before a migration is of the earlier schema, so it names only `tables_at` that version), without what only a running program needs and with no key unless the command made it one's own. A restore cancels what had not been sent, moves every fencing token, every target's revision and the epoch far ahead, and forgets content the blob store does not hold.
 
 A blob's key is never written twice. Its upload is in `blob_garbage` until the row naming it is committed, and a row that goes puts it back there, so a crash anywhere leaves at most garbage the collector knows. A `BlobWriter` dropped before `finish` leaves nothing; the last piece of an upload is written only once the whole was verified.
 

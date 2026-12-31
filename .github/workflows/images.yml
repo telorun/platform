@@ -62,6 +62,7 @@ jobs:
           file: apps/${{ matrix.image }}/Dockerfile
           target: production
           platforms: linux/${{ matrix.arch }}
+          build-args: ${{ matrix.image == 'control-plane' && 'TELO_RELEASE_BUILD=1' || '' }}
           repository: telorun/${{ matrix.image == 'agent' && 'telo-agent' || matrix.image }}
 
   # The Caddy and lego images the agent runs unmodified, scanned on both platforms, and recorded on `main`.
@@ -107,6 +108,8 @@ jobs:
           file: apps/studio/Dockerfile
           target: production
           platforms: linux/amd64,linux/arm64
+          build-args: |
+            TELO_RELEASE_BUILD=1
           repository: telorun/studio-web
 
   # A layer over the published `telorun/node` of the pinned telo, with the Telo half of its prompt staged

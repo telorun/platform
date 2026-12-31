@@ -11,9 +11,9 @@ name: Publish images and modules
 #                   `oci://ghcr.io/telorun/authoring-agent` (its `chat` library inside it), and a
 #                   provisioner's, `oci://ghcr.io/telorun/provisioners/<name>`.
 #
-# Every image is built, scanned and only then pushed (`.github/actions/build-scan-push-image`): a
-# Critical or High Trivy finding that has a fix fails the job with nothing pushed, and a pushed image
-# carries an SBOM and a provenance attestation. A tag `latest` moves only forward. No job restores or
+# Every image is built and pushed with an SBOM and a provenance attestation
+# (`.github/actions/build-scan-push-image`). Nothing is scanned here: the release pull request scanned
+# the same images (`images.yml`). A tag `latest` moves only forward. No job restores or
 # saves a cache: what these jobs build is what ships. The charts are published by Publish itself, once
 # every image they name exists.
 
@@ -77,7 +77,7 @@ jobs:
           MOVED_UNITS: ${{ inputs.units }}
         run: node scripts/image-tags.mjs --key apps/studio --sha "$(git rev-parse --short HEAD)"
 
-      - name: Build, scan and push
+      - name: Build and push
         if: steps.tags.outputs.version != ''
         uses: $/.github/actions/build-scan-push-image
         with:
@@ -85,6 +85,8 @@ jobs:
           file: apps/studio/Dockerfile
           target: production
           platforms: linux/amd64,linux/arm64
+          build-args: |
+            TELO_RELEASE_BUILD=1
           tags: ${{ steps.tags.outputs.tags }}
           push: "true"
           repository: telorun/studio-web
@@ -124,7 +126,7 @@ jobs:
         id: telo
         run: echo "version=$(jq -r .version telo/cli/nodejs/package.json)" >> "$GITHUB_OUTPUT"
 
-      - name: Build, scan and push
+      - name: Build and push
         if: steps.tags.outputs.version != ''
         uses: $/.github/actions/build-scan-push-image
         with:

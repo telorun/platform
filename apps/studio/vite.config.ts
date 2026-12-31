@@ -3,6 +3,7 @@ import path from "path";
 import { defineConfig } from "vite";
 import { bundledEnginePlugin } from "./vite-bundled-engine";
 import { checkoutFilesPlugin } from "./vite-checkout-files";
+import { releaseTeloPlugin } from "./vite-release-telo";
 
 export default defineConfig({
   plugins: [
@@ -12,6 +13,7 @@ export default defineConfig({
       },
     }),
     bundledEnginePlugin(),
+    releaseTeloPlugin(),
     checkoutFilesPlugin(path.resolve(__dirname, "../../telo")),
   ],
   resolve: {

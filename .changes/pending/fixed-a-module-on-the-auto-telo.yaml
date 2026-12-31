@@ -1,0 +1,4 @@
+units:
+  apps/studio: Fixed
+body: "A module on the Auto telo version runs again: Studio's released builds ask for
+  the telo release they bundle, not X+unreleased, which left the session unavailable."

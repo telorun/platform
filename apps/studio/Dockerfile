@@ -10,6 +10,11 @@ RUN corepack enable
 
 COPY . .
 
+# "1" in a release's build: Telo's packages, the bundled engine among them, then say they are the pinned
+# release `X`, not `X+unreleased`, which no released control plane runs.
+ARG TELO_RELEASE_BUILD=""
+ENV TELO_RELEASE_BUILD=${TELO_RELEASE_BUILD}
+
 # The packages of telo's that Studio links, installed and built in telo's workspace by its own lockfile.
 # The kernel is installed and not built: each package's `build` reads two of its sources and their dependency.
 RUN set -eu; \

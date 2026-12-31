@@ -7,10 +7,9 @@ name: Release the control plane
 #
 #   1. `docker.io/telorun/control-plane` and `docker.io/telorun/telo-agent`, each built natively on
 #      an amd64 and an arm64 runner with TELO_REQUIRE_RELEASE_ROOTS=1 (an executable trusting the
-#      committed test root keys does not compile), scanned, and pushed by digest; then one index
-#      per image under the tags `image-tags.mjs` names (`latest` only forward). The pinned Caddy
-#      and lego images are scanned beside them. (A pull request's checks build and scan the same
-#      images in images.yml.)
+#      committed test root keys does not compile) and pushed by digest; then one index per image
+#      under the tags `image-tags.mjs` names (`latest` only forward). Nothing is scanned here: the
+#      release pull request scanned these images and the pinned Caddy and lego ones (images.yml).
 #   2. The native agent's executables, and the release's files (`control-plane-files.mjs`):
 #      `control-plane.sh`, `compose.yaml`, `docker.sh`, `install.sh` and `telo-control-plane` with the
 #      version and both image digests in place, `THIRD_PARTY_NOTICES`, the agent's programs
@@ -73,7 +72,6 @@ jobs:
       telo: ${{ steps.release.outputs.telo }}
       control-plane-tags: ${{ steps.control-plane.outputs.tags }}
       agent-tags: ${{ steps.agent.outputs.tags }}
-      upstream: ${{ steps.upstream.outputs.images }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -129,37 +127,6 @@ jobs:
           MOVED_UNITS: ${{ steps.units.outputs.units }}
         run: node scripts/image-tags.mjs --key apps/agent --sha "$(git rev-parse --short HEAD)"
 
-      - name: Read the pinned upstream images
-        id: upstream
-        run: |
-          images=$(jq -c '[.images[] | {repository: (.repository | sub("^docker\\.io/"; "")), reference: (.repository + "@" + .digest)}]' apps/agent/upstream-releases.json)
-          echo "images=$images" >> "$GITHUB_OUTPUT"
-
-  # The images Telo runs unmodified are held to the scan its own images pass.
-  upstream-scan:
-    name: Scan ${{ matrix.image.repository }} (${{ matrix.platform }})
-    needs: context
-    if: inputs.publish
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        image: ${{ fromJSON(needs.context.outputs.upstream) }}
-        platform: [linux/amd64, linux/arm64]
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          ref: ${{ inputs.commit }}
-          persist-credentials: false
-      - name: Scan
-        uses: $/.github/actions/scan-pinned-image
-        with:
-          reference: ${{ matrix.image.reference }}
-          platform: ${{ matrix.platform }}
-          repository: ${{ matrix.image.repository }}
-
   # One build per image and architecture, on a runner of that architecture: the C of aws-lc and SQLite
   # is compiled for the build's own machine.
   images:
@@ -189,7 +156,7 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Build, scan and push by digest
+      - name: Build and push by digest
         id: build
         uses: $/.github/actions/build-scan-push-image
         with:
@@ -199,6 +166,7 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           build-args: |
             TELO_REQUIRE_RELEASE_ROOTS=1
+            ${{ matrix.image == 'control-plane' && 'TELO_RELEASE_BUILD=1' || '' }}
           repository: telorun/${{ matrix.image == 'agent' && 'telo-agent' || matrix.image }}
           push: "true"
           push-by-digest: "true"
@@ -373,7 +341,7 @@ jobs:
   # kept in `telo/` signs nothing, and the envelope is verified before it is written.
   sign:
     name: Sign the release
-    needs: [context, index, files, upstream-scan]
+    needs: [context, index, files]
     if: inputs.publish
     runs-on: ubuntu-latest
     environment: release-signing

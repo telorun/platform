@@ -4,16 +4,6 @@ on:
   pull_request:
   push:
     branches: [main]
-  # The nightly run against Telo's `main` (telo-main.yml) reuses every job.
-  workflow_call:
-    inputs:
-      telo-ref:
-        description: A branch of telorun/telo to move telo/ to for this run; empty keeps the pin.
-        type: string
-        default: ""
-    secrets:
-      ANTHROPIC_API_KEY:
-        required: false
 
 permissions:
   contents: read
@@ -54,11 +44,6 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-
-      - name: Move telo/ to the requested ref
-        uses: $/.github/actions/move-telo
-        with:
-          ref: ${{ inputs.telo-ref }}
 
       # The root `preinstall` installs and builds telo/ first.
       - name: Install dependencies
@@ -143,11 +128,6 @@ jobs:
           node-version: 24
           cache: pnpm
 
-      - name: Move telo/ to the requested ref
-        uses: $/.github/actions/move-telo
-        with:
-          ref: ${{ inputs.telo-ref }}
-
       # The root `preinstall` installs and builds telo/ first.
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -180,11 +160,6 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-
-      - name: Move telo/ to the requested ref
-        uses: $/.github/actions/move-telo
-        with:
-          ref: ${{ inputs.telo-ref }}
 
       # The root `preinstall` installs and builds telo/ first.
       - name: Install dependencies
@@ -230,12 +205,6 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-
-      - name: Move telo/ to the requested ref
-        if: env.KEY_HELD == 'true'
-        uses: $/.github/actions/move-telo
-        with:
-          ref: ${{ inputs.telo-ref }}
 
       # The root `preinstall` installs and builds telo/ first.
       - name: Install dependencies
@@ -298,11 +267,6 @@ jobs:
           node-version: 24
           cache: pnpm
 
-      - name: Move telo/ to the requested ref
-        uses: $/.github/actions/move-telo
-        with:
-          ref: ${{ inputs.telo-ref }}
-
       # The root `preinstall` installs and builds telo/ first.
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -361,11 +325,6 @@ jobs:
           node-version: 24
           cache: pnpm
 
-      - name: Move telo/ to the requested ref
-        uses: $/.github/actions/move-telo
-        with:
-          ref: ${{ inputs.telo-ref }}
-
       # The root `preinstall` installs and builds telo/ first.
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -421,12 +380,6 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
-
-      - name: Move telo/ to the requested ref
-        uses: $/.github/actions/move-telo
-        with:
-          ref: ${{ inputs.telo-ref }}
-          node: "false"
 
       - name: Setup Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

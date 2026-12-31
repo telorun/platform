@@ -1,0 +1,4 @@
+units:
+  apps/authoring-agent: Fixed
+body: "The image telorun/authoring-agent can be pulled at the current version again:
+  0.51.0 was released without one."

@@ -17,7 +17,8 @@ name: Publish
 #             release moved `apps/studio`.
 #   redirect  the telo.sh redirects of the Studio server's install scripts, then of Studio's, after studio: a
 #             refused rule fails the run, never holds the installers back.
-#   charts    the Helm charts of the moved units, once the images they name exist.
+#   charts    the Helm charts of the moved units, the control plane's once its release succeeded,
+#             Studio's once its image exists: a failure elsewhere, the authoring agent's image say, holds back none.
 #   verify    every release page holds exactly its assets, and none is a draft: the run FAILS otherwise.
 #
 # A failed run is healed by re-running it (or by dispatching Publish with the merge commit): every step
@@ -399,7 +400,8 @@ jobs:
   charts:
     name: Publish the Helm charts
     needs: [gate, credentials, units, images, control-plane]
-    if: ${{ !cancelled() && !failure() && needs.units.result == 'success' && needs.credentials.outputs.ghcr == 'true' }}
+    # No `failure()`: which charts are ready is decided below, chart by chart.
+    if: ${{ !cancelled() && needs.units.result == 'success' && needs.credentials.outputs.ghcr == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -420,23 +422,27 @@ jobs:
       # `telo release order` names each chart's directory and destination; the install builds the CLI.
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
-      # Only the charts whose images this run pushed: the control plane's pair when its release ran, Studio's
-      # when the images job did. A chart of a unit whose images were skipped waits for the run that has them.
+      # Only the charts whose images exist: the control plane's pair when its release succeeded, Studio's when
+      # the images job did or, where another image or a module failed it, when the registry holds studio-web's.
       - name: Package and push the charts
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           UNITS: ${{ needs.units.outputs.units }}
           CONTROL_PLANE: ${{ needs.control-plane.result }}
           IMAGES: ${{ needs.images.result }}
+          STUDIO: ${{ needs.units.outputs.studio }}
           ACTOR: ${{ github.actor }}
         run: |
           set -euo pipefail
+          echo "${GITHUB_TOKEN}" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
+          echo "${GITHUB_TOKEN}" | docker login ghcr.io -u "$ACTOR" --password-stdin
           keys='[]'
           [ "$CONTROL_PLANE" != success ] || keys=$(jq -c '. + ["apps/control-plane", "apps/agent"]' <<<"$keys")
-          [ "$IMAGES" != success ] || keys=$(jq -c '. + ["apps/studio"]' <<<"$keys")
+          if [ "$IMAGES" = success ] || { [ -n "$STUDIO" ] && docker buildx imagetools inspect "ghcr.io/telorun/studio-web:$STUDIO" > /dev/null; }; then
+            keys=$(jq -c '. + ["apps/studio"]' <<<"$keys")
+          fi
           MOVED_UNITS=$(jq -c --argjson keys "$keys" '[.[] | select(.key as $k | $keys | index($k))]' <<<"$UNITS")
           export MOVED_UNITS
-          echo "${GITHUB_TOKEN}" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
           node scripts/publish-charts.mjs
 
   # The run ends here, and ends red when a release is not whole: a moved unit's page must hold exactly its

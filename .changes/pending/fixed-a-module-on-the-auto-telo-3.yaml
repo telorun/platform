@@ -1,0 +1,4 @@
+units:
+  apps/control-plane: Fixed
+body: "A module on the Auto telo version runs again in the Studio a control plane
+  serves: it asks for the telo release it bundles, not X+unreleased."

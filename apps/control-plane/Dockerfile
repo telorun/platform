@@ -16,6 +16,11 @@ FROM node:24-trixie-slim@sha256:af02d57b57719b9657a45199a79264a9437940cd55b3c7b3
 WORKDIR /platform
 RUN corepack enable
 COPY . .
+
+# "1" in a release's build: the Studio built here then bundles a telo that says it is the pinned release `X`,
+# not `X+unreleased`, which a released control plane does not run.
+ARG TELO_RELEASE_BUILD=""
+ENV TELO_RELEASE_BUILD=${TELO_RELEASE_BUILD}
 # The packages of telo's that Studio links, installed and built in telo's workspace by its own lockfile.
 # The kernel is installed and not built: each package's `build` reads two of its sources and their dependency.
 RUN set -eu; \

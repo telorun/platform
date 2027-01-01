@@ -1,0 +1,4 @@
+units:
+  apps/studio: Security
+body: Studio's desktop app on Linux uses zbus 5.19.3, which fixes RUSTSEC-2026-0752, a
+  deadlock in D-Bus services.

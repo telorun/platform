@@ -1,0 +1,30 @@
+units:
+  apps/control-plane: Added
+body: >-
+  The chart makes the PostgreSQL of a control plane, keeps its encryption key and routes
+  its hosts:
+
+
+  - `database.cnpg.enabled=true` makes a CloudNativePG `Cluster`, which `helm uninstall`
+  keeps.
+
+
+  - `TELO_CONTROL_PLANE_DATABASE_CA_FILE` (`database.existingCaSecret`) names the only
+  authorities trusted for a PostgreSQL behind a private one, read again for every
+  connection.
+
+
+  - With a PostgreSQL, `encryptionKey.existingSecret` is optional: the chart keeps a key
+  in the Secret `<release>-control-plane-encryption-key`.
+
+
+  - `routing`, `gateway` and `certificates` say how the hosts are routed; where all are
+  unset, those of `agent` apply.
+
+
+  - Breaking: an install with `agent.enabled=false` and no routing adds one value, such
+  as `routing.mode=none`.
+
+
+  - Breaking: a host routed on Ingress with no certificate for it is refused, naming the
+  values to set.

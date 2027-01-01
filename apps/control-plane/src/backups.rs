@@ -248,7 +248,7 @@ pub async fn restore(config: &Config, input: &Path) -> Result<Restored, StartRef
     match &config.database_url {
         Some(url) => {
             let settings = store_settings(config, None)?;
-            let postgres = postgres(&settings, url, false)?;
+            let postgres = postgres(&settings, url)?;
             let source = Store::sqlite(SqliteStore::open(&temporary.0)?, None);
             let filled = fill(&source, &postgres).await;
             source.close().await;

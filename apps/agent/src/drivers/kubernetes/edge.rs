@@ -237,9 +237,6 @@ impl Kubernetes {
             *self.edge.withheld.borrow_mut() = withheld;
             self.wake_environments();
         }
-        if let Err(why) = self.keep_control_plane_routes().await {
-            tracing::warn!(why, "the control plane's hosts are not routed as they are to be");
-        }
         if !matches!(self.gate(), Gate::Passed(_)) {
             return Ok(());
         }

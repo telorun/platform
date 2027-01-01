@@ -1,3 +1,10 @@
+{{/* What the agent's pod, its configuration, its Role and its NetworkPolicy are named: the release's name, ending in
+     `agent`. The bare release name is the install's identity, which every namespace the agent made holds on to: its
+     account, `deploy.telo.run/install` and what is named `<release>-…` stay on it. */}}
+{{- define "telo-agent.name" -}}
+{{- .Release.Name }}{{ if not (regexMatch "(^|-)agent$" .Release.Name) }}-agent{{ end -}}
+{{- end -}}
+
 {{/* The relay's port: the Service's port and the agent's numbered targetPort. */}}
 {{- define "telo-agent.relayPort" -}}8443{{- end -}}
 
@@ -51,15 +58,54 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 {{- end -}}
 
-{{/* The image and release the Deployment is given. A values-only upgrade never downgrades: when the live
-     Deployment's `deploy.telo.run/release` is newer than the chart's appVersion (the agent updated itself),
-     the live image and release are kept. */}}
+{{/* The pod templates this upgrade takes over from, as JSON: the live Deployment's; where it is not there yet and an
+     earlier chart's of the bare release name is, and runs a release newer than this chart's, its ReplicaSets scaled
+     above 0: the one alone whether ready or not, or of several those with a ready pod. Its own template may be an
+     update nothing proved yet, and the agent that would put it back is removed with it. The ReplicaSets are listed
+     then alone: a lookup the deployer may not make fails the render. */}}
+{{- define "telo-agent.liveTemplates" -}}
+{{- $templates := list -}}
+{{- $name := include "telo-agent.name" . -}}
+{{- $live := lookup "apps/v1" "Deployment" .Release.Namespace $name -}}
+{{- if $live -}}
+{{- $templates = append $templates $live.spec.template -}}
+{{- else if ne $name .Release.Name -}}
+{{- $earlier := lookup "apps/v1" "Deployment" .Release.Namespace .Release.Name -}}
+{{- if eq (dig "metadata" "labels" "app.kubernetes.io/name" "" $earlier) "telo-agent" -}}
+{{- $release := dig "spec" "template" "metadata" "annotations" "deploy.telo.run/release" "" $earlier -}}
+{{- if and $release (eq ((semver $release).Compare (semver .Chart.AppVersion)) 1) -}}
+{{- $owned := list -}}
+{{- range $set := (lookup "apps/v1" "ReplicaSet" .Release.Namespace "").items -}}
+{{- range $owner := dig "metadata" "ownerReferences" list $set -}}
+{{- if and (eq $owner.uid $earlier.metadata.uid) (gt (int (dig "spec" "replicas" 0 $set)) 0) -}}
+{{- $owned = append $owned $set -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if eq (len $owned) 1 -}}
+{{- $only := first $owned -}}
+{{- $templates = append $templates $only.spec.template -}}
+{{- else -}}
+{{- range $set := $owned -}}
+{{- if gt (int (dig "status" "readyReplicas" 0 $set)) 0 -}}
+{{- $templates = append $templates $set.spec.template -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $templates -}}
+{{- end -}}
+
+{{/* The image and release the Deployment is given. A values-only upgrade never downgrades: where what runs has a
+     `deploy.telo.run/release` newer than the chart's appVersion (the agent updated itself), its image and release
+     are kept. */}}
 {{- define "telo-agent.pin" -}}
 {{- $image := include "telo-agent.chartImage" . -}}
 {{- $release := .Chart.AppVersion -}}
-{{- $live := lookup "apps/v1" "Deployment" .Release.Namespace .Release.Name -}}
-{{- if $live -}}
-{{- $annotations := dig "spec" "template" "metadata" "annotations" dict $live -}}
+{{- range $template := include "telo-agent.liveTemplates" . | fromJsonArray -}}
+{{- $annotations := dig "metadata" "annotations" dict $template -}}
 {{- $liveRelease := get $annotations "deploy.telo.run/release" -}}
 {{- $liveImage := get $annotations "deploy.telo.run/image" -}}
 {{- if and $liveRelease $liveImage -}}

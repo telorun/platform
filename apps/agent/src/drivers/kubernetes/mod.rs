@@ -13,7 +13,6 @@ pub mod closure_objects;
 pub mod closure_store;
 pub mod cluster_relay;
 pub mod connection_counter;
-pub mod control_plane_routes;
 pub mod copy_steps;
 #[cfg(test)]
 mod cluster_tests;
@@ -21,8 +20,9 @@ pub mod driver;
 #[cfg(test)]
 mod driver_tests;
 pub mod edge;
-pub mod enrollment_secret;
 pub mod edge_objects;
+pub mod encryption_key_secret;
+pub mod enrollment_secret;
 pub mod environments;
 #[cfg(test)]
 pub mod fake_cluster;
@@ -58,6 +58,7 @@ pub mod sessions;
 pub mod settings;
 pub mod state;
 pub mod stored_closures;
+pub mod superseded_routes;
 pub mod volume_copies;
 pub mod watches;
 
@@ -91,7 +92,8 @@ pub const RELEASE_ANNOTATION: &str = "deploy.telo.run/release";
 /// The hidden commands of the program the driver's own pods run, each answering its exit status: `closure-store
 /// serve`, `closure fetch` (an instance's init container), a preparation's `stage`, `run-prepare` and `pack`,
 /// `connection-counter` (an instance's sidecar), `directories` (an instance's init container `volumes`, a session
-/// front's `directories`), a volume copy's `copy` and `place-supervisor` (a session slot's init container `supervisor`).
+/// front's `directories`), a volume copy's `copy` and `place-supervisor` (a session slot's init container `supervisor`);
+/// and what a control-plane pod runs of it, `encryption-key-secret` and `enrollment-secret`.
 pub async fn step(arguments: &[&str]) -> Result<u8, crate::error::Refusal> {
     use std::path::Path;
 
@@ -104,7 +106,8 @@ pub async fn step(arguments: &[&str]) -> Result<u8, crate::error::Refusal> {
              <arguments…> | pack --work <path> --relay <address:port> --token-file <path> [--build] | directories \
              <path>… | copy --volume <path> (--relay <address:port> --token-file <path> --step <json> | --forget) | \
              place-supervisor --into <path> | connection-counter [--port <port>]… --health-port <port> --listen \
-             :<port> | enrollment-secret --file <path> --secret <name>",
+             :<port> | encryption-key-secret --file <path> --secret <name> | enrollment-secret --file <path> --secret \
+             <name>",
         )
     };
     let port = |text: &str| text.parse::<u16>().map_err(|_| Refusal::other(format!("{text} is no port")));
@@ -123,6 +126,10 @@ pub async fn step(arguments: &[&str]) -> Result<u8, crate::error::Refusal> {
         ["connection-counter", ref flags @ ..] => {
             let counting = connection_counter::Counting::parse(flags).ok_or_else(usage)?;
             connection_counter::run(counting).await.map_err(Refusal::other)?;
+            Ok(0)
+        }
+        ["encryption-key-secret", "--file", file, "--secret", secret] => {
+            encryption_key_secret::keep(Path::new(file), secret).await.map_err(Refusal::other)?;
             Ok(0)
         }
         ["enrollment-secret", "--file", file, "--secret", secret] => {

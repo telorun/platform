@@ -33,7 +33,7 @@ use crate::identity::providers::hosts::ProviderHosts;
 use crate::identity::providers::move_old_setting;
 use crate::identity::signing_keys::signing_key;
 use crate::identity::tokens::TokenHost;
-use crate::local_target::{create_local, keep_enrollment, CreatedLocal};
+use crate::local_target::{create_local, keep_control_plane_hosts, keep_enrollment, CreatedLocal};
 use crate::maintenance::Maintenance;
 use crate::model::seeded_offerings::record_seed;
 use crate::mirror::Mirror;
@@ -94,7 +94,7 @@ pub fn store_settings(config: &Config, clock: Option<Clock>) -> Result<StoreSett
         state_dir: config.state_dir.clone(),
         database_url: config.database_url.clone(),
         backups: Arc::new(open_blobs(config, &config.backups)?),
-        tls: database_tls(config.certificates.as_deref())?,
+        tls: database_tls(config.certificates.as_deref(), config.database_ca_file.as_deref())?,
         clock,
     })
 }
@@ -184,6 +184,8 @@ pub async fn open(config: Config, replaced: Replaced) -> Result<ControlPlane, St
         return Err(StartRefusal::other(crate::edge_intermediates::host_held_message(&host)));
     }
     crate::model::edge_hosts::ensure_every(&store).await?;
+    let studio = config.studio_url.as_deref().filter(|_| config.studio_enabled);
+    keep_control_plane_hosts(&store, &config.address, studio).await?;
     if let Some(local) = &config.local_target {
         match create_local(&store, &local.name, local.base_domain.as_deref()).await? {
             CreatedLocal::Created { id } => tracing::info!(target = %id, name = %local.name, "the local target was made"),

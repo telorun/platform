@@ -31,7 +31,39 @@
       }
     },
     "replicas": { "type": "integer", "minimum": 1 },
-    "database": { "$ref": "#/definitions/secretKey" },
+    "database": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "existingSecret": { "type": "string" },
+        "existingSecretKey": { "type": "string", "minLength": 1 },
+        "existingCaSecret": { "type": "string" },
+        "existingCaSecretKey": { "type": "string", "minLength": 1 },
+        "cnpg": {
+          "description": "The CloudNativePG Cluster the chart makes; the keys are its spec's.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "instances": { "type": "integer", "minimum": 1 },
+            "storage": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "size": { "$ref": "#/definitions/size" },
+                "storageClass": { "type": "string" }
+              }
+            },
+            "imageName": {
+              "description": "A tag that begins with PostgreSQL's version, and a digest where pinned: the operator reads the version off it.",
+              "type": "string",
+              "pattern": "^[^@: ]+(:[0-9]+)?(/[^@: ]+)*:[0-9]+[A-Za-z0-9_.-]*(@sha256:[0-9a-f]{64})?$"
+            },
+            "resources": { "$ref": "#/definitions/resources" }
+          }
+        }
+      }
+    },
     "encryptionKey": { "$ref": "#/definitions/secretKey" },
     "blobs": {
       "type": "object",
@@ -48,7 +80,7 @@
       "additionalProperties": false,
       "properties": {
         "storageClass": { "type": "string" },
-        "size": { "type": "string", "pattern": "^[0-9]+(Ki|Mi|Gi|Ti)$" }
+        "size": { "$ref": "#/definitions/size" }
       }
     },
     "name": { "type": "string", "maxLength": 100 },
@@ -85,11 +117,31 @@
       "additionalProperties": false,
       "properties": { "definition": { "$ref": "#/definitions/sessionAgentFile" }, "existingSecret": { "type": "string" } }
     },
-    "resources": {
+    "routing": {
       "type": "object",
       "additionalProperties": false,
-      "properties": { "limits": { "type": "object" }, "requests": { "type": "object" } }
+      "properties": {
+        "mode": { "enum": ["", "auto", "ingress", "gateway", "none"] },
+        "ingressClassName": { "type": "string" },
+        "ingressTlsSecret": { "type": "string" }
+      }
     },
+    "gateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "name": { "type": "string" }, "namespace": { "type": "string" } }
+    },
+    "certificates": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "http01Issuer": { "type": "string" },
+        "dns01Issuer": { "type": "string" },
+        "internalIssuer": { "type": "string" },
+        "external": { "type": "boolean" }
+      }
+    },
+    "resources": { "$ref": "#/definitions/resources" },
     "nodeSelector": { "type": "object", "additionalProperties": { "type": "string" } },
     "tolerations": { "type": "array", "items": { "type": "object" } },
     "agent": {
@@ -125,11 +177,17 @@
     },
     "hostOrEmpty": { "type": "string", "maxLength": 253, "pattern": "^([a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*)?$" },
     "location": { "type": "string", "pattern": "^(|file:///.*|s3://[^/?#]+.*)$" },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "limits": { "type": "object" }, "requests": { "type": "object" } }
+    },
     "secretKey": {
       "type": "object",
       "additionalProperties": false,
       "properties": { "existingSecret": { "type": "string" }, "existingSecretKey": { "type": "string", "minLength": 1 } }
     },
+    "size": { "type": "string", "pattern": "^[0-9]+(Ki|Mi|Gi|Ti)$" },
     "secretNames": { "type": "array", "items": { "type": "string", "minLength": 1 } }
   }
 }

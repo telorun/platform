@@ -1,0 +1,67 @@
+{{- if include "telo-control-plane.cnpg" . }}
+{{- $cluster := include "telo-control-plane.databaseCluster" . }}
+{{- $cnpg := .Values.database.cnpg }}
+# The PostgreSQL of this release, run by the CloudNativePG operator of the cluster, which makes its database and owner
+# (`app`), its credentials and its authority. Kept by `helm uninstall`: installing again brings the store back.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ $cluster }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "telo-control-plane.labels" . | nindent 4 }}
+  annotations:
+    {{- include "telo-control-plane.kept" . | nindent 4 }}
+spec:
+  instances: {{ $cnpg.instances }}
+  {{- if eq (int $cnpg.instances) 1 }}
+  # The budget of a single instance would keep its node from ever being drained.
+  enablePDB: false
+  {{- end }}
+  imageName: {{ $cnpg.imageName | quote }}
+  {{- with .Values.image.pullSecrets }}
+  imagePullSecrets:
+    {{- range . }}
+    - name: {{ . }}
+    {{- end }}
+  {{- end }}
+  storage:
+    {{- with $cnpg.storage }}
+    size: {{ .size }}
+    {{- with .storageClass }}
+    storageClass: {{ . }}
+    {{- end }}
+    {{- end }}
+  {{- with $cnpg.resources }}
+  resources:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- if or .Values.nodeSelector .Values.tolerations }}
+  affinity:
+    {{- with .Values.nodeSelector }}
+    nodeSelector:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    {{- with .Values.tolerations }}
+    tolerations:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+  {{- end }}
+---
+# Reached from the namespaces none of the agent made: this one and the operator's, at every port the operator uses.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $cluster }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "telo-control-plane.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: { cnpg.io/cluster: {{ $cluster }} }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchExpressions: [{ key: deploy.telo.run/role, operator: DoesNotExist }]
+{{- end }}

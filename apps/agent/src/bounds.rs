@@ -15,6 +15,9 @@ pub const IDENTITY_BYTES: u64 = 256 * 1024;
 pub const TOKEN_BYTES: u64 = 8 * 1024;
 /// How often a control-plane pod carries its local agent's enrollment token into the Secret that agent reads.
 pub const ENROLLMENT_SECRET_EVERY: Duration = Duration::from_secs(5);
+/// A control plane's encryption key, and the most its file holds: several keys, newest first, while one is rotated.
+pub const ENCRYPTION_KEY_BYTES: usize = 32;
+pub const ENCRYPTION_KEY_FILE_BYTES: u64 = 8 * 1024;
 /// One document of the ledger: an environment with everything it has sealed, twice over.
 pub const LEDGER_DOCUMENT_BYTES: u64 = 16 * 1024 * 1024;
 /// What is remembered of things removed, so that nothing comes back by a late read; the oldest go.

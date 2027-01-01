@@ -6,7 +6,7 @@
   "additionalProperties": false,
   "properties": {
     "controlPlane": {
-      "description": "The control plane of this machine's own target, which this agent reaches at `upstream` in place of its public address, and to which it leads the hosts the control plane says it is answered at.",
+      "description": "The control plane of this machine's own target, which this agent reaches at `upstream` in place of its public address, and to which a machine's edge leads the hosts the control plane says it is answered at (in a cluster the control plane's own chart routes them).",
       "type": "object",
       "additionalProperties": false,
       "required": [

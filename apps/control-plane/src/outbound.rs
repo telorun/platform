@@ -2,7 +2,7 @@
 //! twin.
 
 use std::net::{IpAddr, Ipv6Addr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rustls::crypto::{aws_lc_rs, CryptoProvider};
@@ -11,7 +11,7 @@ use rustls::pki_types::CertificateDer;
 use rustls::{ClientConfig, RootCertStore};
 use telorun_http_transport::{ClientTls, EgressPolicy, Roots};
 
-use crate::error::StartRefusal;
+use crate::error::{ConfigError, StartRefusal};
 
 pub fn provider() -> Arc<CryptoProvider> {
     Arc::new(aws_lc_rs::default_provider())
@@ -28,20 +28,65 @@ pub fn tls(certificates: Option<&Path>) -> Result<ClientTls, StartRefusal> {
     ClientTls::new(provider(), roots).map_err(failed)
 }
 
-/// The same trust, as PostgreSQL's connections take it.
-pub fn database_tls(certificates: Option<&Path>) -> Result<Arc<ClientConfig>, StartRefusal> {
-    let mut roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-    if let Some(file) = certificates {
-        let refused = |why: &dyn std::fmt::Display| StartRefusal::other(format!("{}: {why}", file.display()));
-        let pem = std::fs::read(file).map_err(|error| refused(&error))?;
-        for certificate in CertificateDer::pem_slice_iter(&pem) {
-            let certificate = certificate.map_err(|error| refused(&error))?;
-            roots.add(certificate).map_err(|error| refused(&error))?;
+/// Whom PostgreSQL's certificate is held to.
+#[derive(Clone)]
+pub enum DatabaseTls {
+    /// The public authorities and those of `SSL_CERT_FILE`, where the server speaks TLS.
+    Shared(Arc<ClientConfig>),
+    /// The authorities of `TELO_CONTROL_PLANE_DATABASE_CA_FILE` and no others, the server always speaking TLS.
+    Own(PathBuf),
+}
+
+impl DatabaseTls {
+    /// What a new connection is made with. A file of its own is read each time: whoever issues the server's
+    /// certificate renews it while this program runs.
+    pub fn for_connection(&self) -> Result<Arc<ClientConfig>, ConfigError> {
+        match self {
+            Self::Shared(config) => Ok(Arc::clone(config)),
+            Self::Own(file) => {
+                let refused = |why: String| {
+                    ConfigError(format!("TELO_CONTROL_PLANE_DATABASE_CA_FILE ({}): {why}", file.display()))
+                };
+                let mut roots = RootCertStore::empty();
+                add_authorities(&mut roots, file).map_err(refused)?;
+                if roots.is_empty() {
+                    return Err(refused("holds no PEM certificate".to_owned()));
+                }
+                verifying(roots)
+            }
         }
     }
+}
+
+/// How PostgreSQL's certificate is verified: as every connection's, `certificates` being those of `SSL_CERT_FILE`,
+/// or by the database's own authorities alone. A file that does not read is refused here already.
+pub fn database_tls(certificates: Option<&Path>, own: Option<&Path>) -> Result<DatabaseTls, StartRefusal> {
+    if let Some(file) = own {
+        let tls = DatabaseTls::Own(file.to_owned());
+        tls.for_connection()?;
+        return Ok(tls);
+    }
+    let mut roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+    if let Some(file) = certificates {
+        add_authorities(&mut roots, file)
+            .map_err(|why| StartRefusal::other(format!("{}: {why}", file.display())))?;
+    }
+    Ok(DatabaseTls::Shared(verifying(roots)?))
+}
+
+fn add_authorities(roots: &mut RootCertStore, file: &Path) -> Result<(), String> {
+    let pem = std::fs::read(file).map_err(|error| error.to_string())?;
+    for certificate in CertificateDer::pem_slice_iter(&pem) {
+        let certificate = certificate.map_err(|error| error.to_string())?;
+        roots.add(certificate).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn verifying(roots: RootCertStore) -> Result<Arc<ClientConfig>, ConfigError> {
     let config = ClientConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
-        .map_err(|error| StartRefusal::other(format!("the TLS provider is not usable: {error}")))?
+        .map_err(|error| ConfigError(format!("the TLS provider is not usable: {error}")))?
         .with_root_certificates(roots)
         .with_no_client_auth();
     Ok(Arc::new(config))
@@ -78,6 +123,16 @@ fn is_network_address(address: IpAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_database_authority_that_does_not_read_is_refused_by_its_variable_s_name() {
+        let empty = tempfile::NamedTempFile::new().unwrap();
+        for file in [Path::new("/nonexistent/ca.crt"), empty.path()] {
+            let refusal = database_tls(None, Some(file)).err().unwrap();
+            let named = format!("TELO_CONTROL_PLANE_DATABASE_CA_FILE ({}): ", file.display());
+            assert!(refusal.message.starts_with(&named), "{refusal}");
+        }
+    }
 
     #[test]
     fn an_issuer_is_never_this_machine_nor_link_local() {

@@ -70,9 +70,9 @@ pub fn main(arguments: &[String], replaced: Replaced) -> u8 {
             on_thread(until_stopped(forwarding)).map(drop)
         }
         // What a cluster's closure store, an instance's init containers and sidecar, a preparation's Job, a copy, a session's
-        // slot pod and a control-plane pod's container `enrollment` run.
+        // slot pod and a control-plane pod's containers `encryption-key` and `enrollment` run.
         ["closure-store" | "closure" | "stage" | "run-prepare" | "pack" | "directories" | "copy" | "place-supervisor"
-        | "connection-counter" | "enrollment-secret", ..] => {
+        | "connection-counter" | "encryption-key-secret" | "enrollment-secret", ..] => {
             return match on_thread(crate::drivers::cluster_step(&command)) {
                 Ok(status) => status,
                 Err(refusal) => {

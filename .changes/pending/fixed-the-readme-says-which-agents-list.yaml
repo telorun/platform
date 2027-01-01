@@ -1,0 +1,4 @@
+units:
+  packages/agent-protocol: Fixed
+body: "The README says which agents list the feature `controlPlaneHosts`: those whose
+  edge answers the control plane's hosts, so no agent in a cluster."

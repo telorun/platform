@@ -68,8 +68,8 @@ impl SessionSettings {
     }
 }
 
-/// The control plane of this machine's own target: reached at `upstream`, and led to at the hosts it says it is
-/// answered at (`controlPlaneHosts`).
+/// The control plane of this machine's own target: reached at `upstream`, and led to by a machine's edge at the hosts
+/// it says it is answered at (`controlPlaneHosts`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct LocalControlPlane {
     pub upstream: Upstream,

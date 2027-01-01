@@ -206,7 +206,6 @@ pub struct Kubernetes {
     copies: RefCell<Copies>,
     tend: Notify,
     pub(super) edge: ClusterEdge,
-    pub(super) control_plane_routes: super::control_plane_routes::ControlPlaneRoutes,
     /// The sessions, each a namespace of its own (`sessions.rs`).
     pub(super) sessions: Rc<Sessions>,
     /// The session router's pods (`router.rs`), and the table they are handed: the sessions' and the shares' hosts.
@@ -371,7 +370,7 @@ impl Kubernetes {
         let cluster_kinds = vec![Resource::namespaces()];
         let applier =
             Applier::new(Rc::clone(&parts.cluster), &parts.machine, Rc::clone(&watches), Rc::clone(&parts.bindings), cluster_kinds);
-        // The routes of the control plane's own hosts are kept beside its Service.
+        // The policies that admit an offering's claimants to the activator are kept beside the relay Service.
         applier.keep_in_given(&parts.own_namespace);
         let ports_of = |range: &Option<RangeInclusive<u16>>| RefCell::new(range.clone().map(Ports::within).unwrap_or_default());
         let activator_ports = ports_of(&parts.settings.activator_port_range);
@@ -412,7 +411,6 @@ impl Kubernetes {
             copies: RefCell::default(),
             tend: Notify::new(),
             edge: ClusterEdge::new(parts.ask_edge),
-            control_plane_routes: Default::default(),
             sessions: Sessions::new(Rc::new(ClusterSessions(Weak::clone(me))), Rc::clone(&shares) as Rc<dyn SessionRouter>),
             router,
             shares,
@@ -1273,6 +1271,7 @@ impl Kubernetes {
                 self.cluster.delete(&policies, own, name, None).await.map_err(failed)?;
             }
         }
+        self.leave_superseded_routes().await;
         remove_closure_store(&self.cluster, &self.settings).await.map_err(failed)
     }
 }
@@ -1301,9 +1300,6 @@ impl Driver for Kubernetes {
             Gate::Failed(why) => why,
         };
         details.insert("networkPolicy".to_owned(), json!(gate));
-        if let Some(routes) = self.control_plane_route_details() {
-            details.insert("controlPlaneRoutes".to_owned(), routes);
-        }
         Facts {
             driver: DriverFacts {
                 name: "kubernetes".to_owned(),
@@ -1410,6 +1406,7 @@ impl Driver for Kubernetes {
             spawn_local(Rc::clone(&me).keep_gate());
             spawn_local(Rc::clone(&me).tend());
             spawn_local(Rc::clone(&me).keep_edge());
+            spawn_local(Rc::clone(&me).remove_superseded_routes());
             if self.activates() {
                 spawn_local(Rc::clone(&me).look_for_quiet());
             }

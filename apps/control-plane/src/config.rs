@@ -20,6 +20,9 @@ pub struct Config {
     pub address: String,
     pub state_dir: PathBuf,
     pub database_url: Option<String>,
+    /// The authorities the database's certificate is held to, and nothing else is
+    /// (`TELO_CONTROL_PLANE_DATABASE_CA_FILE`).
+    pub database_ca_file: Option<PathBuf>,
     pub blobs: BlobLocation,
     pub backups: BlobLocation,
     pub encryption_key: Option<String>,
@@ -111,13 +114,19 @@ impl Config {
         if encryption_key.is_some() && encryption_key_file.is_some() {
             return Err(ConfigError(format!("set {PREFIX}ENCRYPTION_KEY or {PREFIX}ENCRYPTION_KEY_FILE, not both")));
         }
+        let database_url = read("DATABASE_URL").map(database_url).transpose()?;
+        let database_ca_file = path("DATABASE_CA_FILE")?;
+        if database_ca_file.is_some() && database_url.is_none() {
+            return Err(ConfigError(format!("{PREFIX}DATABASE_CA_FILE is set without {PREFIX}DATABASE_URL")));
+        }
         let public_url = read("PUBLIC_URL").unwrap_or_else(|| format!("http://localhost:{PORT}"));
         let location =
             |name: &str| read(name).map(|url| read_blob_location(&format!("{PREFIX}{name}"), &url, &env)).transpose();
         Ok(Self {
             address: normalize_address(&public_url)
                 .map_err(|error| ConfigError(format!("{PREFIX}PUBLIC_URL: {error}")))?,
-            database_url: read("DATABASE_URL").map(database_url).transpose()?,
+            database_url,
+            database_ca_file,
             blobs: location("BLOB_URL")?.unwrap_or_else(|| BlobLocation::Directory(state_dir.join("blobs"))),
             backups: location("BACKUP_URL")?.unwrap_or_else(|| BlobLocation::Directory(state_dir.join("backups"))),
             encryption_key,
@@ -401,6 +410,7 @@ mod tests {
             ("TELO_CONTROL_PLANE_PUBLIC_URL", "http://example.com"),
             ("TELO_CONTROL_PLANE_STATE_DIR", "relative"),
             ("TELO_CONTROL_PLANE_DATABASE_URL", "mysql://x"),
+            ("TELO_CONTROL_PLANE_DATABASE_CA_FILE", "/etc/postgres/ca.crt"),
             ("TELO_CONTROL_PLANE_BLOB_URL", "gs://x"),
             ("TELO_CONTROL_PLANE_CACHE_MAX_BYTES", "-1"),
             ("TELO_CONTROL_PLANE_TRUSTED_PROXIES", "10.0.0.0/8,proxy"),

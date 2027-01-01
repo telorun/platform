@@ -127,7 +127,7 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: {{ .Release.Name }}
+  name: {{ include "telo-agent.name" . }}
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "telo-agent.labels" . | nindent 4 }}
@@ -149,14 +149,15 @@ rules:
   - apiGroups: [apps]
     resources: [deployments]
     verbs: [get, watch, patch]
-    resourceNames: [{{ .Release.Name }}]
-  # The routes of the hosts the control plane of this cluster's own target is answered at, beside its Service.
+    resourceNames: [{{ include "telo-agent.name" . }}]
+  # The routes an earlier agent made of its control plane's hosts, which it removes once the control plane's chart
+  # routes them: the confinement policy holds it to those.
   - apiGroups: [networking.k8s.io]
     resources: [ingresses]
-    verbs: [get, list, watch, create, patch, delete]
+    verbs: [list, delete]
   - apiGroups: [gateway.networking.k8s.io]
     resources: [httproutes]
-    verbs: [get, list, watch, create, patch, delete]
+    verbs: [list, delete]
   # The NetworkPolicy {{ .Release.Name }}-offering-… of each need offering, which admits its claimants to the
   # activator: the confinement policy holds them to that and to that name. They are watched, so no name is given.
   - apiGroups: [networking.k8s.io]
@@ -175,14 +176,14 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: {{ .Release.Name }}
+  name: {{ include "telo-agent.name" . }}
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "telo-agent.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: {{ .Release.Name }}
+  name: {{ include "telo-agent.name" . }}
 subjects:
   - kind: ServiceAccount
     name: {{ .Release.Name }}

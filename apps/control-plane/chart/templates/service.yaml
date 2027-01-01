@@ -1,5 +1,4 @@
-# Port 80 is the one a routing layer of the operator's own leads to; 8080 the one the local agent reaches and routes
-# the control plane's hosts to.
+# Port 80 is the one the routes lead to, the chart's and an operator's own; 8080 the one the local agent reaches.
 apiVersion: v1
 kind: Service
 metadata:

@@ -53,6 +53,13 @@ installing again included: every namespace the agent made binds `<helm release>-
 and the role a RoleBinding binds never changes. An agent installed under another name
 refuses to start, naming the role its namespaces bind.
 
+The agent's Deployment, ConfigMap, Role, RoleBinding and NetworkPolicy are named
+`<helm release>-agent`, or the release name itself where that is `agent` or ends in `-agent`:
+the release `telo-agent` has the Deployment `telo-agent`, and so has the release `telo`. Its
+service account keeps the release name, as everything named `<helm release>-…` on this page does.
+An install of a chart up to 0.10.2 is renamed by its next upgrade (see
+[From 0.10.2 or older](#from-0102-or-older)).
+
 The release name is also the install's identity: the chart writes it as `kubernetes.install`,
 and the agent labels every namespace it makes, and the chart its pod,
 `deploy.telo.run/install: <helm release>`. A namespace is an install's by that label, never by its name, so two
@@ -118,7 +125,7 @@ and a value it has no name for, `imagePullSecrets` included (it is `image.pullSe
 | `limits` | The agent's `limits`: `memoryMiB`, `instance.cpuMillicores`, `preparation.{timeoutSeconds,memoryMiB,cpuMillicores}`, `grants` and `scaleToZero` (`required`: every environment [scales to zero](scale-to-zero.md#requiring-it-on-an-agent)). |
 | `sessions` | The agent's `sessions`: `user.{uid,gid}`, `resources.{memoryMiB,cpuMillicores}` and `containers.max`, and each [session](#sessions)'s claim: `storageClass` (the cluster's default class where it is left out) and `size` (`10Gi` where it is left out). |
 | `resources`, `nodeSelector`, `tolerations` | The agent's own pod. |
-| `controlPlane.upstream` | `http://<service>.<release namespace>.svc:<port>` of a control plane in this cluster whose own target this is (rendered as a template; `telo-control-plane` sets it). The agent reaches its control plane there, and routes the hosts the control plane says it is answered at to that Service. |
+| `controlPlane.upstream` | `http://<service>.<release namespace>.svc:<port>` of a control plane in this cluster whose own target this is (rendered as a template; `telo-control-plane` sets it). The agent reaches its control plane there. It routes none of that control plane's hosts: the `telo-control-plane` chart does (see [Its hosts](#its-hosts)). |
 | `update` | `automatic` (default) or `manual`, the agent's `update`. |
 
 `helm upgrade` with new values never takes the agent back to an older release: where the
@@ -157,7 +164,7 @@ has no right to delete, and `helm uninstall` finishes the job.
 
 ## The rights it holds
 
-The agent holds rights inside a namespace only in the namespaces it makes and, for the routes of its control plane's hosts and its own Deployment, in its release namespace. Outside those it reads two objects by name: the Gateway `gateway.name` names, and the EndpointSlice `kubernetes` of `default`, which says at which ports the API server is reached. The chart gives
+The agent holds rights inside a namespace only in the namespaces it makes and, for its own Deployment, its relay, the claimants of [offerings](#need-offerings) and the routes an earlier agent left, in its release namespace. Outside those it reads two objects by name: the Gateway `gateway.name` names, and the EndpointSlice `kubernetes` of `default`, which says at which ports the API server is reached. The chart gives
 its service account two ClusterRoles:
 
 - `<helm release>-cluster`, bound across the cluster: making and removing namespaces and
@@ -200,11 +207,11 @@ with no way out and no address range, admitting only namespaces `<prefix>-app-�
 install, each by its name, and only at single TCP ports from 10000 to 29999. The agent changes or
 deletes no other there; a dry run of a NetworkPolicy `x` is refused by the policy.
 
-The routes the agent may write in its release namespace are confined too, since that
-namespace is one you may share with other things: an Ingress or HTTPRoute there is named
-`control-plane-…`, leads to the Service `controlPlane.upstream` names and to nothing else,
-and names no TLS Secret but `routing.ingressTlsSecret` and the `tls-…` of its own
-certificates; a dry run of an Ingress `x` there is refused by the policy. An Ingress the
+The agent makes and changes no Ingress or HTTPRoute of its release namespace. It may list them
+and delete one thing: a route an agent up to 0.10.2 made for its control plane's hosts, named
+`control-plane-…` and labelled `deploy.telo.run/scope: control-plane`. It does so once another
+route of the namespace leads the same hosts to the same Service; the policy refuses it the
+deletion of any other, the `telo-control-plane` chart's own included. An Ingress the
 agent writes anywhere carries only the annotations `deploy.telo.run/…`,
 `cert-manager.io/cluster-issuer` and `nginx.ingress.kubernetes.io/backend-protocol`, so
 none can configure the controller (a `configuration-snippet`). An annotation another
@@ -241,8 +248,9 @@ connection, so a cluster of a thousand environments holds a few dozen connection
   template).
 - A service account holding [the rights above](#the-rights-it-holds), and in its own
   namespace reading its pods and their ReplicaSets and moving its own Deployment, which
-  [updating itself](#updating-itself) takes, creating and writing the relay's EndpointSlices, and
-  keeping the Ingresses or HTTPRoutes `control-plane-…` that route its control plane's hosts.
+  [updating itself](#updating-itself) takes, creating and writing the relay's EndpointSlices,
+  keeping the NetworkPolicies of [offerings](#need-offerings), and listing and deleting
+  Ingresses and HTTPRoutes, which the policy holds to those an earlier agent made.
 - A readiness probe of `GET /readyz` on port 8090. It answers ready once the agent started,
   its settings are valid, the API server is reached, its control plane answered at the
   agent's generation, and the Lease is held or being waited for. A second agent beside the
@@ -742,7 +750,7 @@ say no, so a class nobody watches is told by that deadline.
 
 An agent its control plane no longer serves moves to the control plane's release by
 itself. It verifies the release's signature, then changes its own Deployment
-(`<helm release>`) and nothing else of it: container `agent`'s image becomes the
+(`<helm release>-agent`, or the release name where that ends in `agent`) and nothing else of it: container `agent`'s image becomes the
 release's signed multi-platform index, `<repository of its image>@sha256:…`, and the pod
 template's annotations `deploy.telo.run/image` and `deploy.telo.run/release` name it.
 
@@ -802,13 +810,13 @@ kubectl -n telo exec deploy/telo-control-plane -c control-plane -- /telo-control
 The control plane answers at `https://telo.<baseDomain>` (or `controlPlane.host`), Studio
 at the same address (or `studio.host`), and applications and sessions at
 `<label>.<baseDomain>`. Point one wildcard DNS record, `*.<baseDomain>`, and the control
-plane's and Studio's hosts at the routing layer. The chart renders no route of its own:
-the agent routes the control plane's host, and Studio's where it is another, to Service
-`<release>-control-plane` (port 8080) by a route object per host in the release namespace,
-with the certificate rules of an application's host — the wildcard where the host is one
-label below `baseDomain` and the routing layer holds one, otherwise its own certificate
-from `http01Issuer` / `dns01Issuer`, or `internalIssuer` where no public authority vouches
-for the host. How each is taken is in the target's details (`controlPlaneRoutes`).
+plane's and Studio's hosts at the routing layer. The chart routes those two hosts itself, on
+the layer the agent's values name unless you name another: see [Its hosts](#its-hosts).
+
+The store is SQLite on a claim. With the
+[CloudNativePG](https://cloudnative-pg.io) operator in the cluster, one value gives the control
+plane a PostgreSQL of its own instead: `--set database.cnpg.enabled=true` (see
+[Its database](#its-database)).
 
 | Value | What it does |
 | --- | --- |
@@ -817,9 +825,12 @@ for the host. How each is taken is in the target's details (`controlPlaneRoutes`
 | `deployments.enabled` | `true`. `false` makes a control plane for editor sessions alone (`TELO_CONTROL_PLANE_DEPLOYMENTS_ENABLED`): deploying, promoting, rolling back and redeploying are refused and Studio offers none of them; what already runs keeps running. |
 | `studio.enabled`, `studio.host` | Studio, at the control plane's host or at a host of its own. Off, its paths say how Studio desktop connects. |
 | `image.*` | The control plane's image, the chart's version unless `tag` or `digest` says otherwise. |
-| `replicas` | 1. More only with `database`, and `blobs.url` and `backups.url` on `s3://`. |
-| `database.existingSecret`, `.existingSecretKey` | A Secret holding a PostgreSQL URL; SQLite on the claim where unset. Needs `encryptionKey`. |
-| `encryptionKey.existingSecret`, `.existingSecretKey` | A Secret holding the encryption key. |
+| `replicas` | 1. More only with a PostgreSQL (`database.cnpg.enabled` or `database.existingSecret`), and `blobs.url` and `backups.url` on `s3://`. |
+| `database.cnpg.enabled` | `false`. `true` makes the PostgreSQL: a CloudNativePG `Cluster` named `<release>-control-plane-db`. |
+| `database.cnpg.instances`, `.storage.size`, `.storage.storageClass`, `.imageName`, `.resources` | The Cluster's own fields of these names: 1 instance, `10Gi`, the cluster's default class, and a PostgreSQL 18 image pinned by tag and digest. |
+| `database.existingSecret`, `.existingSecretKey` | A Secret holding the URL of a PostgreSQL you run (under `url` unless the key says otherwise). |
+| `database.existingCaSecret`, `.existingCaSecretKey` | A Secret holding the authorities that PostgreSQL's certificate is verified by, where no public one vouches for it (under `ca.crt`). |
+| `encryptionKey.existingSecret`, `.existingSecretKey` | A Secret holding the encryption key (under `key`). Where unset, the chart keeps one beside a PostgreSQL: see [The encryption key](#the-encryption-key). |
 | `blobs.url`, `blobs.existingSecret` | Where content is kept (`s3://…`), and a Secret whose keys (`AWS_ACCESS_KEY_ID`, …) the control plane is given as they are; the share relay is given them only while `backups.url` is on `s3://`, and never the session agent's Secret. |
 | `backups.url` | Where backups go. |
 | `persistence.storageClass`, `.size` | The claim `<release>-control-plane-state` (`10Gi`), made while the store, blobs or backups are in files, and kept by `helm uninstall`. |
@@ -829,26 +840,158 @@ for the host. How each is taken is in the target's details (`controlPlaneRoutes`
 | `sessions.maxKeptPerOwner`, `sessions.maxRunningSeconds`, `sessions.retentionSeconds` | `TELO_CONTROL_PLANE_MAX_KEPT_SESSIONS_PER_OWNER`, `…_MAX_SESSION_RUNNING_SECONDS` (0 or 600 to 21600) and `…_SESSION_RETENTION_SECONDS` (0 or 3600 to 3153600000); 0 leaves the default (no cap, 6 hours, 30 days). `maxKeptPerOwner` below `maxPerOwner` is refused at render. |
 | `terms.title`, `terms.body` | The terms signing in accepts (`TELO_CONTROL_PLANE_TERMS_FILE`), kept in a ConfigMap the pod reads; one without the other, or the two above 64 KiB as the file is rendered (bytes, not characters), is refused at render, and a change restarts the pod. |
 | `sessionAgent.definition`, `sessionAgent.existingSecret` | The co-resident session agent's file (`name`, `title`, `description`, `port`, `portEnv`, `tokenEnv`, `source`, `env`, `secrets`; a key it does not know is refused at render), and a Secret whose keys are the secrets it names. |
-| `resources`, `nodeSelector`, `tolerations` | The control plane's pod. |
+| `routing.mode`, `.ingressClassName`, `.ingressTlsSecret`, `gateway.name`, `.namespace`, `certificates.http01Issuer`, `.dns01Issuer`, `.internalIssuer`, `.external` | How the control plane's and Studio's hosts are routed, where that is not as the agent routes: see [Its hosts](#its-hosts). |
+| `resources`, `nodeSelector`, `tolerations` | The control plane's pod. The pods of `database.cnpg` take the last two as well. |
 | `agent.*` | The `telo-agent` chart's values. `agent.enabled: false` installs a control plane alone; `agent.update` stays `manual` (`helm upgrade` moves the agent with its control plane). |
 
-What it makes: Deployment, Service, ServiceAccount and NetworkPolicy
-`<release>-control-plane`; the pod's containers `control-plane`, `relay` (the share relay,
-at the pod's address, reached by the session routers alone) and `enrollment` (the agent's
-image, carrying the control plane's enrollment token into Secret `<release>-enrollment`,
-which the agent reads; its account may read and update that one Secret and nothing else);
-the claim; and the agent's own objects. The NetworkPolicy admits port 8080 from the agent's
-pod (the one labelled `deploy.telo.run/install: <release>`) and from namespaces the agent did
+### Its hosts
+
+The chart routes the control plane's host, and Studio's where it is another, to Service
+`<release>-control-plane` at port 80: one Ingress or HTTPRoute per host in the release
+namespace, `<release>-control-plane` and `<release>-control-plane-studio`.
+
+With none of the top-level `routing`, `gateway` and `certificates` values set, the agent's
+apply (`agent.routing`, `agent.gateway`, `agent.certificates`), so an install with an agent has
+nothing to add. **Setting any one of them replaces all three of the agent's sections** for these
+hosts, never a part: set there whatever the hosts need, the layer and the certificate alike.
+Applications and sessions stay on the agent's.
+
+| `routing.mode` | The hosts are routed on |
+| --- | --- |
+| `auto` (default) | The Gateway `gateway.name` names, otherwise Ingress of `routing.ingressClassName`. With neither and an agent, Ingress of the class the cluster marks default, or of its one class. |
+| `ingress` | Ingress, of `routing.ingressClassName` or the cluster's default class. |
+| `gateway` | HTTPRoutes attached to `gateway.name` in `gateway.namespace` (the release namespace where that is unset). |
+| `none` | Nothing: you route Service `<release>-control-plane`, port 80, to both hosts yourself. |
+
+The one class of a cluster that marks none default is found by asking the cluster, which
+`helm template` and Argo CD do not: name it in `routing.ingressClassName` there.
+
+**Certificates.** On a Gateway, its listener holds them. On Ingress each host needs a source,
+and the install is refused without one, naming the values:
+
+- `certificates.external`: the certificate is held outside, the controller's own or the one in
+  `routing.ingressTlsSecret`;
+- `routing.ingressTlsSecret`, a `kubernetes.io/tls` Secret of the release namespace. The agent's
+  (`agent.routing.ingressTlsSecret`) counts for a host one label below `baseDomain` alone;
+- `certificates.http01Issuer`, else `certificates.dns01Issuer`, for a host a public authority
+  vouches for;
+- `certificates.internalIssuer` for a host none does.
+
+Whether the layer took a route is the route's own status to say:
+
+```sh
+kubectl -n telo get ingress     # or httproute, on a Gateway
+```
+
+### Its database
+
+Without `database` values the store is SQLite on the claim, which one pod holds at a time.
+
+**A PostgreSQL the chart makes.** Install the CloudNativePG operator once for the cluster, then
+set `database.cnpg.enabled=true`. It is tested with CloudNativePG 1.30. The chart makes the `Cluster`
+`<release>-control-plane-db`, and the operator its database, its user and their credentials, in
+the Secret `<release>-control-plane-db-app`. The control plane reads the URL there (`uri`) and
+connects over TLS, trusting for it only the Cluster's own authority (`ca.crt` of
+`<release>-control-plane-db-ca`), which the operator renews with no restart. The NetworkPolicy
+`<release>-control-plane-db` keeps every application and session away from it.
+
+- The release name has at most 33 characters: the Cluster's has at most 50.
+- Another major version in `database.cnpg.imageName` upgrades the database in place, offline.
+- With one instance a node drain restarts the database; more of them is
+  `database.cnpg.instances`.
+- The chart configures no backup of the Cluster. The control plane backs its store up once a day,
+  to `backups.url` or the claim.
+
+**A PostgreSQL you run.** Put its URL in a Secret and name that in `database.existingSecret`. Its
+certificate is verified by the public authorities, or by those in `database.existingCaSecret`
+alone where that is set; TLS is then required, and `sslmode=disable` in the URL refuses the
+start. For a Cluster of your own CloudNativePG:
+
+```yaml
+database: { existingSecret: shop-db-app, existingSecretKey: uri, existingCaSecret: shop-db-ca }
+```
+
+**From SQLite to PostgreSQL.** Set either on an install that has run on SQLite. The next start moves
+the store into the empty database, with every account, project and target, and the chart takes
+the key along. Blobs and backups stay on the claim. To keep those on `s3://` instead, name the
+buckets in an upgrade of its own afterwards, since the move reads the claim. That first start on
+the database must have succeeded before blobs and backups move, after a reinstall too. Nothing copies
+them: the claim stays, and content the bucket does not hold is uploaded and prepared again when
+it is needed. Nor is a store moved from one PostgreSQL to another: naming another database
+leaves it behind.
+
+A database that does not answer yet is waited for, 5 minutes at most, and the pod has 8 minutes
+to start before Kubernetes restarts it.
+
+### The encryption key
+
+What the store holds is sealed by a key. On SQLite the control plane makes one in a file on the
+claim. With a PostgreSQL and no `encryptionKey.existingSecret`, the chart keeps it in the Secret
+`<release>-control-plane-encryption-key` (`key`): Helm makes that Secret empty, and the init
+container `encryption-key` fills it once, with the key of the claim's file where there is one and
+a new key otherwise. A Secret that holds a key is never changed by an ordinary upgrade, a reinstall or
+a sync. **Never have it replaced**: `helm upgrade --force`, Flux's `upgrade.force` and Argo CD's
+`Replace=true` write the chart's empty Secret over it, and the key is then only in your backup.
+
+**Back that key up.** No backup of the control plane or of the database holds it, and the
+store cannot be read without it:
+
+```sh
+kubectl -n telo get secret telo-control-plane-encryption-key -o jsonpath='{.data.key}' > encryption-key.b64
+```
+
+Where the Secret is lost, the next pod to start puts the claim's file, or a new key where there
+is none, in the Secret made in its place, and a control plane whose store another key sealed
+refuses to start with `encryption_key_mismatch`. Nothing in the store is overwritten. To put the
+key back, upgrade with your values and the installed version, which makes the Secret again, then
+write the key into it and start the pods anew:
+
+```sh
+helm upgrade telo oci://ghcr.io/telorun/charts/telo-control-plane --version <version> -n telo -f values.yaml
+kubectl -n telo patch secret telo-control-plane-encryption-key -p "{\"data\":{\"key\":\"$(cat encryption-key.b64)\"}}"
+kubectl -n telo rollout restart deployment/telo-control-plane
+```
+
+A pod the upgrade itself starts may fill the Secret with another key first and refuse to start;
+the patch and the restart mend that too. For the same reason, leave
+`encryptionKey.existingSecret` set where an install has used it.
+
+### What it makes
+
+Deployment, Service, ServiceAccount and NetworkPolicy
+`<release>-control-plane`; the routes, the database and the key's Secret above; the claim
+`<release>-control-plane-state`; and the agent's own objects, the Deployment `<release>-agent`
+among them. The pod's containers are `control-plane`, `relay` (the share relay, at the pod's
+address, reached by the session routers alone) and `enrollment` (the agent's image, carrying the
+control plane's enrollment token into Secret `<release>-enrollment`, which the agent reads), after
+the init container `encryption-key` (the agent's image too) where the chart keeps the key. The
+pod's account may read and update those two Secrets and nothing else. The NetworkPolicy admits
+port 8080 from the agent's pod (the one labelled `deploy.telo.run/install: <release>`) and from namespaces the agent did
 not make (the routing layer's data plane), and the relay's port from the session routers of
 `<namespacePrefix>-edge` (that namespace labelled `deploy.telo.run/install: <release>` too) alone. The pod pulls with
-the secrets of `image.pullSecrets` and `agent.image.pullSecrets`, and the container
-`enrollment` with `agent.image.pullPolicy`.
+the secrets of `image.pullSecrets` and, where it runs the agent's image, `agent.image.pullSecrets`,
+and those containers with `agent.image.pullPolicy`. With `agent.enabled: false` and a key the
+chart keeps, the agent's image is still pulled, for the init container alone.
 
-It refuses at render: no host for the control plane; no `baseDomain` while `agent.enabled`;
-`studio.host` with `studio.enabled: false`, or equal to the control plane's host; either
-host an IP address; `replicas` above 1 without a database and `s3://` blobs and backups; a
-database without an encryption key; `agent.update: automatic`; an `agent.enrollment.token`;
-and what `telo-agent` refuses.
+It refuses at render, naming what to set:
+
+- no host for the control plane; no `baseDomain` while `agent.enabled`; `studio.host` with
+  `studio.enabled: false`, or equal to the control plane's host; either host an IP address;
+- hosts nothing routes: `agent.enabled: false` with no `gateway.name`, `routing.ingressClassName`
+  or `routing.mode`;
+- a host on Ingress with no certificate;
+- `replicas` above 1 without a PostgreSQL and `s3://` blobs and backups;
+- `database.cnpg.enabled` beside `database.existingSecret` or `database.existingCaSecret`, or
+  with a release name above 33 characters; `database.existingCaSecret` without `database.existingSecret`;
+- `agent.update: automatic`; an `agent.enrollment.token`; and what `telo-agent` refuses.
+
+`helm install` and `helm upgrade` also look at the cluster, which `helm template` and Argo CD do
+not, and refuse `database.cnpg.enabled` where no CloudNativePG operator is installed; values that
+start an empty SQLite store while the release's Cluster is still there; and values that put the
+store in a PostgreSQL and the blobs and backups on `s3://` in one step, where the store is still
+SQLite on the claim.
+
+### Running it
 
 **Accounts and settings** stay commands in the pod (`kubectl exec -i` for what reads
 standard input):
@@ -869,23 +1012,79 @@ telo deploy targets update local --max-sessions 8
 **Upgrading** is `helm upgrade`: the control plane and its agent move together, and the
 control plane takes a backup before it changes its store's schema. A `helm rollback` across
 a schema change is refused `schema_newer`; the way back is `restore` from that backup.
+`helm upgrade --reuse-values` leaves out the defaults of values newer than the installed chart,
+so setting `database.cnpg.enabled` beside it is refused: use `--reset-then-reuse-values`, or give
+your values with `-f`.
 
-**Uninstalling** keeps the state claim and everything the agent made, so installing again
-brings both back; environments that were scaled to zero stay asleep until an agent runs there
-(see [Scale to zero](scale-to-zero.md#upgrading-and-going-back)). To remove everything:
+**Uninstalling** keeps the state claim, the database (the Cluster
+`<release>-control-plane-db`, which goes on running), the encryption key's Secret and everything
+the agent made, so installing again under the same release name
+brings them back; environments that were scaled to zero stay asleep until an agent runs there
+(see [Scale to zero](scale-to-zero.md#upgrading-and-going-back)). Argo CD neither prunes nor
+deletes the claim, the Cluster or the key's Secret. To remove everything:
 
 ```sh
 plane targets teardown --purge
-kubectl -n telo exec deploy/telo -- /telo-agent teardown --purge --yes
+kubectl -n telo exec deploy/telo-agent -- /telo-agent teardown --purge --yes
 helm uninstall telo -n telo
 kubectl -n telo delete pvc telo-control-plane-state
+# with database.cnpg.enabled
+kubectl -n telo delete clusters.postgresql.cnpg.io telo-control-plane-db
+kubectl -n telo delete secret telo-control-plane-encryption-key
 ```
 
-**A control plane for Studio desktop alone** (`agent.enabled=false`, `studio.enabled=false`,
-`controlPlane.host` set) runs no agent and serves no Studio: route Service
-`<release>-control-plane` (port 80) to `https://<controlPlane.host>` yourself, and in Studio
+**A control plane with no agent** (`agent.enabled=false`, `controlPlane.host` set) is routed by
+the chart where you name the layer, here on a Gateway:
+
+```sh
+helm install telo oci://ghcr.io/telorun/charts/telo-control-plane --version <version> --namespace telo \
+  --set agent.enabled=false --set controlPlane.host=telo.acme.example \
+  --set gateway.name=public --set gateway.namespace=gateway-system
+```
+
+With `routing.mode=none` you route Service `<release>-control-plane` (port 80) to
+`https://<controlPlane.host>` yourself. For Studio desktop alone add `studio.enabled=false`, and in Studio
 desktop choose **Add server…** under **Run on** with that address. Its targets are other machines and
 clusters, enrolled as ever.
+
+### From 0.10.2 or older
+
+Two installs need one more value, and are refused before anything changes until they have it:
+
+- **No agent, and the hosts routed by you** (`agent.enabled=false` with none of the `routing`,
+  `gateway` and `certificates` values): set `routing.mode=none`. Or name the layer and remove your own
+  route, and the chart routes the hosts.
+- **Hosts on Ingress with no certificate source.** An agent up to 0.10.2 made no route for such a host and said so only in the target's details, so it is unanswered, or you route it yourself. Where you do, set `routing.mode=none`. Otherwise name an issuer or a Secret. Where the controller itself holds the certificate, set `routing.mode=ingress` and `certificates.external=true`, with `routing.ingressClassName` if the class is not the cluster's default. `agent.certificates.external=true` does the same and also routes every application host that was refused for this reason.
+
+A deployer that may not list IngressClasses names the routing layer's class or mode
+(`agent.routing.ingressClassName` or `agent.routing.mode`), and the chart lists none.
+
+What else the upgrade does, once:
+
+- **The agent is renamed** where the release name does not end in `agent`: the Deployment `telo` becomes
+  `telo-agent`. The earlier one goes before the new one runs, so for as long as its pod takes to
+  start there is no agent: running applications are unaffected, while new sessions, deployments and
+  connections to what [sleeps](scale-to-zero.md#kubernetes) wait. Commands of your own that name
+  `deploy/telo` name `deploy/telo-agent` from then on.
+- **The chart takes over the hosts, which stay routed.** It makes its routes beside those the
+  agent made (`control-plane-…`), and the new agent removes an old one once the routing layer
+  took the chart's where the old one leads: for an Ingress, an Ingress at an address of the old
+  one's status; for an HTTPRoute, one on the same Gateway. Every other stays, one without an address
+  included, so a host is not left unanswered while its DNS leads to it (another class or controller, or the other routing
+  layer): after two minutes the agent's log names it with the command that removes it, to run
+  once the host's DNS leads to the chart's route. An upgrade that turns the agent off leaves them to you:
+  `kubectl -n telo delete ingress -l deploy.telo.run/scope=control-plane` (or `httproute`).
+- **Certificates stay in the Secrets they were issued into** (`tls-…`), which the chart's Ingresses
+  name too. Where cert-manager runs with `--enable-certificate-owner-ref`, such a Secret goes with
+  the old Ingress and the certificate is issued again, which cert-manager may begin only at its
+  periodic resync, hours later. Annotating the chart's Ingress has it looked at at once:
+  `kubectl -n telo annotate ingress telo-control-plane reissue=now --overwrite` (and
+  `telo-control-plane-studio` where `studio.host` is set).
+- **The target's detail `controlPlaneRoutes` is gone**: ask the routes themselves, as
+  [above](#its-hosts).
+
+`helm rollback` to such a chart removes the chart's routes, and the earlier agent writes its own
+again once it runs: until then the hosts are not answered.
 
 ## Configuration
 

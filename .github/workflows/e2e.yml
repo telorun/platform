@@ -165,11 +165,14 @@ jobs:
   # engine (the newest published http-server, docker and container modules, from ghcr.io).
   # The agent configurations enroll against the control plane the chart installs (`control-plane-only`, behind a
   # TLS terminator of the script's whose certificate its own authority issued). The stack configurations of
-  # telo-control-plane run on `ingress` (`stack-sqlite`: sign-in, Studio, sessions, shares, reinstall, upgrade;
-  # `stack-no-studio`) and `gateway` (`stack-postgres`: PostgreSQL, MinIO, two replicas, Studio at a host of its
-  # own). `stack-sqlite` also runs on an IPv6-only cluster, which reaches the IPv4 internet through NAT64 and DNS64 on
-  # the runner, as such clusters do. Port 443 of the runner leads to the script's port-forward,
-  # and the hosts the configurations answer at resolve to it.
+  # telo-control-plane run on `ingress` (`stack-sqlite`: sign-in, Studio, sessions, shares, reinstall, upgrade, then
+  # its store moved to a database of the chart's own; `stack-no-studio`) and `gateway` (`stack-postgres`: PostgreSQL,
+  # MinIO, two replicas, Studio at a host of its own; `stack-cnpg`: no agent, a database of the chart's own, reinstall).
+  # `stack-no-studio` and `stack-postgres` are installed from the published chart and upgraded to this tree's, their
+  # hosts asked throughout: the nodes pull those images from Docker Hub, and the pinned CloudNativePG and its
+  # PostgreSQL from ghcr.io. `stack-sqlite` also runs on an IPv6-only cluster, without the database, which reaches the
+  # IPv4 internet through NAT64 and DNS64 on the runner, as such clusters do. Port 443 of the runner leads to the
+  # script's port-forward, and the hosts the configurations answer at resolve to it.
   charts:
     name: Charts (kind, ${{ matrix.shape }}${{ matrix.ipFamily == 'ipv6' && ', ipv6' || '' }})
     runs-on: ubuntu-latest

@@ -1791,6 +1791,10 @@ impl Driver for Machine {
         self.instances.scales_to_zero()
     }
 
+    fn answers_control_plane_hosts(&self) -> bool {
+        true
+    }
+
     fn offerings(&self) -> Option<&dyn Offerings> {
         self.claimants.is_some().then_some(self as &dyn Offerings)
     }

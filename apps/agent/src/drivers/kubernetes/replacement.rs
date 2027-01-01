@@ -1,6 +1,6 @@
 //! The kubernetes driver's `Replacement`: an agent in a cluster moves to its next release by moving its own
-//! Deployment (`<helm release>`, found through its pod's ReplicaSet), and nothing else. It sets container `agent`'s
-//! image to `<repository of its own image>@<the release's signed index digest>` and the pod template's
+//! Deployment (the chart's, whatever its name: found through its pod's ReplicaSet), and nothing else. It sets
+//! container `agent`'s image to `<repository of its own image>@<the release's signed index digest>` and the pod template's
 //! annotations `deploy.telo.run/image` and `deploy.telo.run/release`, which the new pod reads its image back from.
 //! The chart's rollout (`maxSurge: 1`, `maxUnavailable: 0`) starts the next release beside this one, ready while it
 //! waits for the Lease, then ends this one, whose Lease it takes. While the next release's pod is not ready, what its
@@ -88,9 +88,8 @@ fn wanted_image(deployment: &Value) -> Option<&str> {
 
 /// How the next release's pods stand: whether the rollout goes on (it did not exceed its deadline), and what
 /// is said of it — the first of its pods that is ready, or what keeps the first that is not.
-fn rollout(deployment: &Value, pods: &[Value], image: &str) -> (bool, String) {
-    let next: Vec<&Value> = pods.iter().filter(|pod| pod["metadata"]["annotations"][IMAGE_ANNOTATION] == image).collect();
-    let ready = |pod: &&&Value| {
+fn rollout(deployment: &Value, next: &[Value]) -> (bool, String) {
+    let ready = |pod: &&Value| {
         let conditions = pod["status"]["conditions"].as_array().cloned().unwrap_or_default();
         conditions.iter().any(|condition| condition["type"] == "Ready" && condition["status"] == "True")
     };
@@ -157,22 +156,40 @@ impl ClusterReplacement {
         Ok(image)
     }
 
+    /// An object of the agent's own namespace.
+    async fn read(&self, resource: Resource, name: &str) -> Result<Option<Value>, String> {
+        let read = self.cluster.read(&resource, Some(&self.namespace), name).await;
+        read.map_err(|error| format!("{} {name} cannot be read: {}", resource.kind, error.why()))
+    }
+
     /// The Deployment this pod is of: the owner of its ReplicaSet.
     async fn deployment(&self) -> Result<String, String> {
         if let Some(name) = self.deployment.borrow().clone() {
             return Ok(name);
         }
-        let read = |resource: Resource, name: String| async move {
-            let read = self.cluster.read(&resource, Some(&self.namespace), &name).await;
-            let read = read.map_err(|error| format!("{} {name} cannot be read: {}", resource.kind, error.why()))?;
-            read.ok_or_else(|| format!("{} {name} of {} is not there", resource.kind, self.namespace))
-        };
-        let pod = read(Resource::pods(), self.pod.clone()).await?;
-        let replica_set = owner(&pod, "ReplicaSet").ok_or_else(|| format!("the agent's pod {} is of no ReplicaSet", self.pod))?;
-        let replica_set = read(Resource::replica_sets(), replica_set.to_owned()).await?;
+        let absent = |kind: &str, name: &str| format!("{kind} {name} of {} is not there", self.namespace);
+        let pod = self.read(Resource::pods(), &self.pod).await?.ok_or_else(|| absent("Pod", &self.pod))?;
+        let of = owner(&pod, "ReplicaSet").ok_or_else(|| format!("the agent's pod {} is of no ReplicaSet", self.pod))?;
+        let replica_set = self.read(Resource::replica_sets(), of).await?.ok_or_else(|| absent("ReplicaSet", of))?;
         let name = owner(&replica_set, "Deployment").ok_or_else(|| format!("the agent's pod {} is of no Deployment", self.pod))?;
         *self.deployment.borrow_mut() = Some(name.to_owned());
         Ok(name.to_owned())
+    }
+
+    /// Those of `pods` that run `image` for Deployment `deployment`. Another of the same release selects the same pods
+    /// while an upgrade that renamed the Deployment has both of them there.
+    async fn next_pods(&self, pods: Vec<Value>, deployment: &str, image: &str) -> Result<Vec<Value>, String> {
+        let mut next = Vec::new();
+        for pod in pods.into_iter().filter(|pod| pod["metadata"]["annotations"][IMAGE_ANNOTATION] == image) {
+            let replica_set = match owner(&pod, "ReplicaSet") {
+                Some(name) => self.read(Resource::replica_sets(), name).await?,
+                None => None,
+            };
+            if replica_set.is_some_and(|of| owner(&of, "Deployment") == Some(deployment)) {
+                next.push(pod);
+            }
+        }
+        Ok(next)
     }
 
     async fn read_deployment(&self) -> Result<(String, Value), String> {
@@ -215,7 +232,7 @@ impl Replacement for ClusterReplacement {
                 labels.iter().map(|(key, value)| format!("{key}={}", value.as_str().unwrap_or_default())).collect();
             let pods = self.cluster.list(&Resource::pods(), Some(&self.namespace), &selector.join(",")).await;
             let pods = pods.map_err(|error| format!("the pods of Deployment {name} cannot be listed: {}", error.why()))?;
-            let (going_on, said) = rollout(&deployment, &pods.items, image);
+            let (going_on, said) = rollout(&deployment, &self.next_pods(pods.items, &name, image).await?);
             Ok(Some((going_on, said)))
         })
     }

@@ -1347,39 +1347,65 @@ async fn the_cluster_says_where_another_target_reaches_it_once_its_edge_host_is_
         .await;
 }
 
+/// A driver of the agent of its own control plane's target, and the routes of the agent's namespace: an earlier
+/// agent's two Ingresses and the chart's, which leads the first one's host.
+async fn of_the_control_plane_s_own_target(world: &World) -> Parts {
+    let fake = &world.fake;
+    let ingress = |name: &str, labels: Value, host: &str| {
+        json!({
+            "metadata": { "name": name, "labels": labels },
+            "spec": { "rules": [{ "host": host, "http": { "paths": [{ "path": "/", "pathType": "Prefix",
+                "backend": { "service": { "name": "acme-control-plane", "port": { "number": 80 } } } }] } }] },
+            "status": { "loadBalancer": { "ingress": [{ "ip": "192.0.2.1" }] } },
+        })
+    };
+    let earlier = || json!({ MACHINE_LABEL: world.machine, "deploy.telo.run/scope": "control-plane" });
+    fake.put(&Resource::ingresses(), Some(OWN), ingress("control-plane-routes-http", earlier(), "telo.example.com"));
+    fake.put(&Resource::ingresses(), Some(OWN), ingress("control-plane-routes-http-1", earlier(), "studio.example.org"));
+    fake.put(&Resource::ingresses(), Some(OWN), ingress("acme-control-plane", json!({}), "telo.example.com"));
+    let mut parts = parts(world, AGENT_IMAGE).await;
+    let mut config = (*parts.config).clone();
+    let upstream = crate::config::Upstream::Http { host: format!("acme-control-plane.{OWN}.svc"), port: 80 };
+    config.control_plane = Some(crate::config::LocalControlPlane { upstream });
+    parts.config = Rc::new(config);
+    parts
+}
+
+/// What was asked of the Ingresses of the agent's own namespace, by method.
+fn asked_of_own_ingresses(fake: &FakeCluster) -> BTreeSet<String> {
+    let of = format!("/namespaces/{OWN}/ingresses");
+    let asked = fake.requests().into_iter().filter(|request| request.contains(&of));
+    asked.map(|request| request.split(' ').next().unwrap_or_default().to_owned()).collect()
+}
+
 #[tokio::test]
-async fn each_host_the_control_plane_is_answered_at_is_routed_to_its_service_in_the_agent_s_own_namespace() {
+async fn the_control_plane_s_hosts_are_the_chart_s_to_route_and_an_earlier_agent_s_route_goes_once_superseded() {
     let world = world(true).await;
     let local = LocalSet::new();
     local
         .run_until(async {
-            let mut parts = parts(&world, AGENT_IMAGE).await;
-            let mut config = (*parts.config).clone();
-            let upstream = crate::config::Upstream::Http { host: format!("telo-control-plane.{OWN}.svc"), port: 8080 };
-            config.control_plane = Some(crate::config::LocalControlPlane { upstream });
-            parts.config = Rc::new(config);
+            let parts = of_the_control_plane_s_own_target(&world).await;
             let (driver, context) = agent_of(&world, parts).await;
             let fake = &world.fake;
-            let hosts = ["telo.apps.example.com", "studio.example.org"];
-            *context.control_plane_hosts.borrow_mut() = Some(hosts.map(str::to_owned).to_vec());
+            assert!(!crate::reporting::software(&*driver).features.iter().any(|word| word == "controlPlaneHosts"));
+            *context.control_plane_hosts.borrow_mut() = Some(vec!["telo.example.com".into(), "studio.example.org".into()]);
             driver.reconcile();
-            until("its route made", || fake.names(&Resource::ingresses(), Some(OWN)).len() == 1).await;
-            let name = fake.names(&Resource::ingresses(), Some(OWN)).remove(0);
-            assert!(name.starts_with("control-plane-"), "{name}");
-            let ingress = fake.object(&Resource::ingresses(), Some(OWN), &name).unwrap();
-            let rules = ingress["spec"]["rules"].as_array().unwrap();
-            assert_eq!(rules.iter().map(|rule| rule["host"].as_str().unwrap()).collect::<Vec<_>>(), hosts);
-            let backend = &rules[0]["http"]["paths"][0]["backend"]["service"];
-            assert_eq!(backend, &json!({ "name": "telo-control-plane", "port": { "number": 8080 } }));
-            assert_eq!(ingress["metadata"]["annotations"]["cert-manager.io/cluster-issuer"], "letsencrypt-http");
-            until("each host's route told", || driver.facts().details.contains_key("controlPlaneRoutes")).await;
-            let told = driver.facts().details["controlPlaneRoutes"].clone();
-            assert!(hosts.iter().all(|host| told[*host]["routing"].is_string()), "{told}");
-            // Told none, it routes none.
-            *context.control_plane_hosts.borrow_mut() = Some(Vec::new());
-            driver.reconcile();
-            until("its route removed", || fake.names(&Resource::ingresses(), Some(OWN)).is_empty()).await;
-            assert!(driver.facts().details.get("controlPlaneRoutes").is_none());
+            let left = ["acme-control-plane", "control-plane-routes-http-1"];
+            until("the superseded route removed", || fake.names(&Resource::ingresses(), Some(OWN)) == left).await;
+            assert_eq!(asked_of_own_ingresses(fake), BTreeSet::from(["DELETE".to_owned(), "GET".to_owned()]));
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_teardown_removes_an_earlier_agent_s_superseded_route_and_leaves_the_control_plane_answered() {
+    let world = world(true).await;
+    let local = LocalSet::new();
+    local
+        .run_until(async {
+            let driver = Kubernetes::new(of_the_control_plane_s_own_target(&world).await);
+            driver.teardown(true).await.unwrap();
+            assert_eq!(world.fake.names(&Resource::ingresses(), Some(OWN)), ["acme-control-plane", "control-plane-routes-http-1"]);
         })
         .await;
 }

@@ -92,7 +92,7 @@ async fn upgraded_from_every_earlier_schema(on_postgres: bool) {
         let config = Options::on(database.clone()).config("https://deploy.example.com", directory.path());
         let settings = store_settings(&config, None).unwrap_or_else(|refusal| panic!("{refusal}"));
         let before = match &database {
-            Some(url) => postgres_store(&settings, url, false).unwrap_or_else(|refusal| panic!("{refusal}")),
+            Some(url) => postgres_store(&settings, url).unwrap_or_else(|refusal| panic!("{refusal}")),
             None => {
                 let file = sqlite_file(directory.path());
                 std::fs::create_dir_all(file.parent().unwrap()).unwrap();

@@ -6,7 +6,9 @@ use serde_json::json;
 use support::{postgres, state_dir, text, workspace, Client, Options, Running};
 use telo_control_plane::error::Failure;
 use telo_control_plane::store::leases::{claim, guard, release, renew};
-use telo_control_plane::store::open::sqlite_file;
+use telo_control_plane::start::store_settings;
+use telo_control_plane::store::migrations::{apply_up_to, migrate, schema_version, SCHEMA_VERSION};
+use telo_control_plane::store::open::{open_store, postgres as postgres_store, sqlite_file};
 use telo_control_plane::store::{SqliteStore, Store};
 use telo_control_plane::{in_read, in_write, values};
 use telorun_http_transport::http::Method;
@@ -74,6 +76,74 @@ async fn a_store_of_a_newer_schema_is_refused() {
     changed.unwrap();
     stopped(running).await;
     assert_eq!(refused(options()).await, "schema_newer");
+}
+
+/// Upgrades a store of each earlier schema, a database of its own for each where `on_postgres`.
+async fn upgraded_from_every_earlier_schema(on_postgres: bool) {
+    for version in 1..SCHEMA_VERSION {
+        let database = match on_postgres {
+            true => match postgres().await {
+                Some(url) => Some(url),
+                None => return,
+            },
+            false => None,
+        };
+        let directory = state_dir();
+        let config = Options::on(database.clone()).config("https://deploy.example.com", directory.path());
+        let settings = store_settings(&config, None).unwrap_or_else(|refusal| panic!("{refusal}"));
+        let before = match &database {
+            Some(url) => postgres_store(&settings, url, false).unwrap_or_else(|refusal| panic!("{refusal}")),
+            None => {
+                let file = sqlite_file(directory.path());
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                Store::sqlite(SqliteStore::open(&file).unwrap(), None)
+            }
+        };
+        let written: Result<u64, Failure> = in_write!(&before, tx => {
+            apply_up_to(&tx, version).await?;
+            // As one another replica's migration adds while this one copies.
+            tx.run("ALTER TABLE projects ADD COLUMN added_meanwhile text", values![]).await?;
+            let project = "INSERT INTO projects (id, name, slug, had_stage, version, created_at, updated_at) VALUES (?, ?, ?, 0, 1, 0, 0)";
+            tx.run(project, values!["prj_1", "Acme", "acme"]).await
+        });
+        written.unwrap();
+        before.close().await;
+
+        let opened = open_store(&settings, None).await.unwrap_or_else(|refusal| panic!("from schema {version}: {refusal}"));
+        let (store, _lock) = opened.into_parts();
+        assert_eq!(schema_version(&store).await.unwrap(), Some(SCHEMA_VERSION), "from schema {version}");
+        assert_eq!(project_name(&store).await, "Acme", "from schema {version}");
+        let key: Result<String, Failure> = in_read!(&store, tx => {
+            tx.get("SELECT blob_key FROM backups WHERE kind = 'schema'", values![]).await?.expect("a backup").take("blob_key")
+        });
+        store.close().await;
+
+        // What was put away is the store as it was, and a restore brings it to this schema.
+        let copy = directory.path().join("copy.sqlite");
+        std::fs::copy(directory.path().join("backups").join(key.unwrap()), &copy).unwrap();
+        let backup = Store::sqlite(SqliteStore::open(&copy).unwrap(), None);
+        assert_eq!(schema_version(&backup).await.unwrap(), Some(version));
+        migrate(&backup).await.unwrap_or_else(|refusal| panic!("a backup of schema {version}: {refusal}"));
+        assert_eq!(project_name(&backup).await, "Acme", "in the backup of schema {version}");
+        backup.close().await;
+    }
+}
+
+async fn project_name(store: &Store) -> String {
+    let name: Result<String, Failure> = in_read!(store, tx => {
+        tx.get("SELECT name FROM projects WHERE id = 'prj_1'", values![]).await?.expect("the project").take("name")
+    });
+    name.unwrap()
+}
+
+#[tokio::test]
+async fn a_sqlite_store_of_every_earlier_schema_is_backed_up_as_it_was_and_upgraded() {
+    upgraded_from_every_earlier_schema(false).await;
+}
+
+#[tokio::test]
+async fn a_postgres_store_of_every_earlier_schema_is_backed_up_as_it_was_and_upgraded() {
+    upgraded_from_every_earlier_schema(true).await;
 }
 
 #[tokio::test]

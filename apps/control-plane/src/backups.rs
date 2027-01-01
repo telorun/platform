@@ -24,7 +24,7 @@ use crate::random::{new_own_id, random_hex};
 use crate::sealing::encryption_keys::generated_key_file;
 use crate::start::{open_blobs, store_settings};
 use crate::store::leases::{claim, guard, release};
-use crate::store::migrations::{migrate, schema_version, SCHEMA_VERSION};
+use crate::store::migrations::{migrate, schema_version, tables_at, version_of, SCHEMA_VERSION};
 use crate::store::move_store::{fill, fill_from_postgres, installation_of};
 use crate::store::open::{open_running_store, postgres, sqlite_file};
 use crate::store::records::{insert, select, select_one};
@@ -85,7 +85,10 @@ async fn copy(store: &Store, file: &Path) -> Result<(), Failure> {
     }
     let copy = Store::sqlite(SqliteStore::open(file)?, None);
     let trimmed: Result<(), Failure> = in_write!(&copy, tx => {
-        for table in ["log_pieces", "log_tails", "store_hints", "share_relays"] {
+        // A store backed up before its migration may not have them all yet.
+        let mut held = tables_at(version_of(&tx).await?.unwrap_or(0));
+        held.retain(|table| ["log_pieces", "log_tails", "store_hints", "share_relays"].contains(&table.as_str()));
+        for table in held {
             tx.run(&format!("DELETE FROM {table}"), values![]).await?;
         }
         Ok(())

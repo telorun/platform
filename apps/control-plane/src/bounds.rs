@@ -16,6 +16,8 @@ pub const NAME_CHARACTERS: usize = 100;
 pub const BLOCKING_THREADS: usize = 4;
 pub const THREAD_STACK_BYTES: usize = 256 * 1024;
 pub const BLOCKING_KEEP_ALIVE: Duration = Duration::from_secs(10);
+/// What the end of `serve` or the share relay waits for blocking threads still at work.
+pub const BLOCKING_STOP: Duration = Duration::from_secs(1);
 /// What a stop waits for the requests in flight.
 pub const STOP_GRACE: Duration = Duration::from_secs(60);
 
@@ -54,6 +56,11 @@ pub const BACKUP_PAGES: i32 = 64;
 pub const POSTGRES_CONNECTIONS: usize = 4;
 pub const POSTGRES_IDLE: Duration = Duration::from_secs(60);
 pub const POSTGRES_CONNECT: Duration = Duration::from_secs(10);
+/// How long `serve` and the share relay wait at their start for a PostgreSQL that does not answer yet. The pause
+/// between two tries doubles from the first bound to the second.
+pub const POSTGRES_WAIT: Duration = Duration::from_secs(300);
+pub const POSTGRES_RETRY_FIRST: Duration = Duration::from_secs(1);
+pub const POSTGRES_RETRY_MOST: Duration = Duration::from_secs(10);
 /// Transactions that wait for a connection, and for how long.
 pub const STORE_WAITERS: usize = 256;
 pub const STORE_WAIT: Duration = Duration::from_secs(15);

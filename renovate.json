@@ -30,6 +30,13 @@
         "\"repository\": \"docker\\.io/(?:library/)?(?<depName>[^\"]+)\",\\s+\"tag\": \"(?<currentValue>[^\"]+)\",\\s+\"digest\": \"(?<currentDigest>sha256:[a-f0-9]{64})\""
       ],
       "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "The PostgreSQL image of the database the telo-control-plane chart makes: helm-values reads no `imageName`",
+      "managerFilePatterns": ["/^apps/control-plane/chart/values\\.yaml$/"],
+      "matchStrings": ["imageName: (?<depName>[^\\s:]+):(?<currentValue>[^\\s@]+)@(?<currentDigest>sha256:[a-f0-9]{64})"],
+      "datasourceTemplate": "docker"
     }
   ],
   "packageRules": [
@@ -37,6 +44,12 @@
     { "description": "One pull request for each kind of dependency", "matchManagers": ["cargo"], "groupName": "Rust crates" },
     { "description": "One pull request for each kind of dependency", "matchManagers": ["github-actions"], "groupName": "GitHub Actions" },
     { "description": "One pull request for each kind of dependency", "matchManagers": ["dockerfile", "helm-values", "helmv3"], "groupName": "container images" },
+    {
+      "description": "The chart's PostgreSQL goes with the container images; its next major version upgrades every such database offline, so it is moved by hand",
+      "matchFileNames": ["apps/control-plane/chart/values.yaml"],
+      "matchManagers": ["custom.regex"],
+      "groupName": "container images"
+    },
     { "description": "The lockfile refresh cannot share a pull request with updates", "matchUpdateTypes": ["lockFileMaintenance"], "groupName": null },
     { "description": "No major updates, for any manager", "matchUpdateTypes": ["major"], "enabled": false },
     {

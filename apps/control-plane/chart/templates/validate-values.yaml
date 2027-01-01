@@ -17,11 +17,53 @@
 {{- fail (printf "%s is %s, an IP address: the control plane and Studio answer at host names." $name $value) }}
 {{- end }}
 {{- end }}
-{{- if and .Values.database.existingSecret (not .Values.encryptionKey.existingSecret) }}
-{{- fail "database names a PostgreSQL, and encryptionKey.existingSecret is unset: a store in PostgreSQL is sealed by a key you keep." }}
+{{- $name := include "telo-control-plane.name" . }}
+{{- $cluster := include "telo-control-plane.databaseCluster" . }}
+{{- $clusters := .Capabilities.APIVersions.Has "postgresql.cnpg.io/v1/Cluster" }}
+{{- /* A lookup the deployer may not make fails the render, so each is made only where its answer is needed. */}}
+{{- if include "telo-control-plane.cnpg" . }}
+{{- if or .Values.database.existingSecret .Values.database.existingCaSecret }}
+{{- fail "database.cnpg.enabled makes the database, and database.existingSecret or database.existingCaSecret names one you run: unset one of them." }}
+{{- end }}
+{{- if gt (len $cluster) 50 }}
+{{- fail (printf "the database's Cluster would be named %s, %d characters, and CloudNativePG takes 50: with database.cnpg.enabled the release name has at most 33." $cluster (len $cluster)) }}
+{{- end }}
+{{- if not (and .Values.database.cnpg.imageName .Values.database.cnpg.instances (.Values.database.cnpg.storage | default dict).size) }}
+{{- fail "database.cnpg.enabled needs database.cnpg.imageName, instances and storage.size, which have defaults that `helm upgrade --reuse-values` leaves out: use --reset-then-reuse-values, or give your values with -f." }}
+{{- end }}
+{{- if not $clusters }}
+{{- /* Rendered against a cluster: nothing is found by `helm template` or Argo CD, and a release namespace may not be there yet. */}}
+{{- if or (lookup "v1" "Namespace" "" .Release.Namespace) (lookup "v1" "Namespace" "" "kube-system") }}
+{{- fail "database.cnpg.enabled needs the CloudNativePG operator, and this cluster does not serve postgresql.cnpg.io/v1 Cluster: install the operator, or set database.existingSecret." }}
+{{- end }}
+{{- end }}
+{{- else if .Values.database.existingSecret }}
+{{- else if .Values.database.existingCaSecret }}
+{{- fail "database.existingCaSecret is what a PostgreSQL's certificate is held to, and database.existingSecret names none: set it, or unset database.existingCaSecret." }}
+{{- else if $clusters }}
+{{- /* The Secret the operator makes for the Cluster and the Cluster owns, so it goes with it: every deployer may read the
+       release namespace's Secrets, where Helm keeps the release, and not every one its Clusters. */}}
+{{- $credentials := lookup "v1" "Secret" .Release.Namespace (printf "%s-app" $cluster) }}
+{{- range dig "metadata" "ownerReferences" list $credentials }}
+{{- if and (eq .kind "Cluster") (eq .name $cluster) }}
+{{- fail (printf "the store of this release is in the CloudNativePG Cluster %s, and these values start an empty one on the claim: set database.cnpg.enabled=true, or database.existingSecret; or delete that Cluster and its data." $cluster) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if and (include "telo-control-plane.postgres" .) (not (include "telo-control-plane.fileBacked" .)) }}
+{{- $deployed := lookup "apps/v1" "Deployment" .Release.Namespace $name }}
+{{- range $container := dig "spec" "template" "spec" "containers" list $deployed }}
+{{- if eq $container.name "control-plane" }}
+{{- $inPostgres := false }}
+{{- range $container.env }}{{ if eq .name "TELO_CONTROL_PLANE_DATABASE_URL" }}{{ $inPostgres = true }}{{ end }}{{ end }}
+{{- if not $inPostgres }}
+{{- fail (printf "the store of this release is SQLite on the claim %s-state, which these values mount no more, so it could not be moved to the PostgreSQL: upgrade with the database alone first, and set blobs.url and backups.url once it has started." $name) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- if and (gt (int .Values.replicas) 1) (include "telo-control-plane.fileBacked" .) }}
-{{- fail "replicas above 1 need database.existingSecret, and blobs.url and backups.url on s3://: replicas share nothing of a claim." }}
+{{- fail "replicas above 1 need database.cnpg.enabled or database.existingSecret, and blobs.url and backups.url on s3://: replicas share nothing of a claim." }}
 {{- end }}
 {{- if .Values.agent.enabled }}
 {{- if eq .Values.agent.update "automatic" }}
@@ -49,5 +91,30 @@
 {{- with .Values.sessions }}
 {{- if and .maxKeptPerOwner .maxPerOwner (lt (int64 .maxKeptPerOwner) (int64 .maxPerOwner)) }}
 {{- fail (printf "sessions.maxKeptPerOwner (%v) is below sessions.maxPerOwner (%v): a running session is a kept one." .maxKeptPerOwner .maxPerOwner) }}
+{{- end }}
+{{- end }}
+{{- $routing := include "telo-control-plane.routing" . | fromJson }}
+{{- /* The agent's own values are held to the same by its chart. */}}
+{{- if not $routing.at }}
+{{- if and (eq $routing.layer "gateway") (not $routing.gateway.name) }}
+{{- fail "routing.mode gateway needs gateway.name: the Gateway routes attach to." }}
+{{- end }}
+{{- if and (eq $routing.layer "gateway") $routing.tlsSecret }}
+{{- fail "routing.ingressTlsSecret is for Ingress: under a Gateway the Gateway's listener holds the certificate." }}
+{{- end }}
+{{- with $routing.certificates }}
+{{- if and .external (or .http01Issuer .dns01Issuer .internalIssuer) }}
+{{- fail "certificates.external means certificates are held outside Telo: name no certificates.*Issuer beside it." }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if not $routing.layer }}
+{{- fail (printf "nothing says how %s is routed, and this release runs no agent: set gateway.name or routing.ingressClassName, or routing.mode=none where you route it yourself." $host) }}
+{{- end }}
+{{- if eq $routing.layer "ingress" }}
+{{- range $at := list $host .Values.studio.host | compact }}
+{{- with (include "telo-control-plane.certificate" (dict "root" $ "routing" $routing "host" $at) | fromJson).refused }}
+{{- fail . }}
+{{- end }}
 {{- end }}
 {{- end }}

@@ -1659,6 +1659,15 @@ fn what_the_machine_limits_wins_over_the_targets_settings() {
     });
 }
 
+#[test]
+fn a_machine_says_its_edge_answers_the_hosts_of_its_control_plane() {
+    on_thread(|| async {
+        let running = Bench::new(119).start(Faults::default()).await;
+        let features = telo_agent::reporting::software(&*running.machine).features;
+        assert!(features.iter().any(|word| word == "controlPlaneHosts"), "{features:?}");
+    });
+}
+
 /// An edge another machine would be sent to: it says who asks it, and answers nothing else.
 async fn peer_edge() -> (EdgeEndpoint, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

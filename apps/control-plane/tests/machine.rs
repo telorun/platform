@@ -569,7 +569,6 @@ async fn the_machine_s_own_agent_enrolls_by_a_token_kept_in_a_file_until_it_work
 
 #[tokio::test]
 async fn a_control_plane_told_its_local_target_makes_it_at_start_and_tells_its_agent_where_it_is_answered() {
-    use telo_control_plane::local_target::enrollment_token_file;
     let mut options = Options::on(None);
     options.variables.extend([
         ("TELO_CONTROL_PLANE_LOCAL_TARGET", "box".to_owned()),
@@ -581,14 +580,7 @@ async fn a_control_plane_told_its_local_target_makes_it_at_start_and_tells_its_a
     let targets = admin.get("targets").await.ok();
     let target = &targets["items"][0];
     assert_eq!((text(target, "name"), &target["baseDomains"]), ("box".to_owned(), &json!(["box.example.com"])));
-    let file = enrollment_token_file(&running.state);
-    eventually("serve keeps the local agent's token", || async { file.exists() }).await;
-    let token = std::fs::read_to_string(&file).unwrap();
-    let options = FakeAgentOptions { features: vec!["controlPlaneHosts".to_owned()], ..FakeAgentOptions::default() };
-    let mut agent = FakeAgent::enroll(HttpClient::tcp(None, EgressPolicy::open()), token.trim(), options).await.unwrap();
-    agent.poll().await.unwrap();
-    let hosts = agent.desired().unwrap().control_plane_hosts.clone();
-    assert_eq!(hosts, Some(vec!["localhost".to_owned(), "studio.example.org".to_owned()]));
+    assert_eq!(told_hosts(&mut local_agent(&running).await).await, ["localhost", "studio.example.org"]);
     // Another target's agent is told none.
     let mut other = support::enrolled_agent(&admin, "eu-1", FakeAgentOptions { features: vec!["controlPlaneHosts".to_owned()], ..FakeAgentOptions::default() }).await;
     other.poll().await.unwrap();
@@ -605,6 +597,55 @@ async fn a_control_plane_told_its_local_target_makes_it_at_start_and_tells_its_a
     names.sort();
     assert_eq!(names, ["box", "eu-1"]);
     drop(kept);
+}
+
+/// The agent of a machine's own target, enrolled by the token kept for it, reading `controlPlaneHosts`.
+async fn local_agent(running: &Running) -> FakeAgent {
+    let file = telo_control_plane::local_target::enrollment_token_file(&running.state);
+    eventually("serve keeps the local agent's token", || async { file.exists() }).await;
+    let token = std::fs::read_to_string(&file).unwrap();
+    let options = FakeAgentOptions { features: vec!["controlPlaneHosts".to_owned()], ..FakeAgentOptions::default() };
+    FakeAgent::enroll(HttpClient::tcp(None, EgressPolicy::open()), token.trim(), options).await.unwrap()
+}
+
+/// One that makes its local target, its Studio at `studio`.
+fn with_studio_at(database: Option<String>, studio: &str) -> Options {
+    let mut options = Options::on(database);
+    options.variables.extend([
+        ("TELO_CONTROL_PLANE_LOCAL_TARGET", "box".to_owned()),
+        ("TELO_CONTROL_PLANE_STUDIO_URL", format!("https://{studio}")),
+    ]);
+    options
+}
+
+async fn told_hosts(agent: &mut FakeAgent) -> Vec<String> {
+    agent.poll().await.unwrap();
+    agent.desired().unwrap().control_plane_hosts.clone().unwrap()
+}
+
+#[tokio::test]
+async fn a_studio_moved_to_another_host_reaches_the_local_agent_once_the_control_plane_started_again() {
+    let port = support::free_port();
+    let begun = |studio: &str| Options { port: Some(port), ..with_studio_at(None, studio) };
+    let running = started(begun("studio.example.org")).await;
+    let mut agent = local_agent(&running).await;
+    assert_eq!(told_hosts(&mut agent).await, ["localhost", "studio.example.org"]);
+
+    let state = running.state.clone();
+    let kept = running.killed().await;
+    let _running = started(Options { state: Some(state), ..begun("studio.example.com") }).await;
+    assert_eq!(told_hosts(&mut agent).await, ["localhost", "studio.example.com"]);
+    drop(kept);
+}
+
+#[tokio::test]
+async fn a_replica_started_before_tells_the_local_agent_the_hosts_of_the_one_started_last() {
+    let Some(database) = postgres().await else { return };
+    let before = started(with_studio_at(Some(database.clone()), "studio.example.org")).await;
+    let mut agent = local_agent(&before).await;
+    assert_eq!(told_hosts(&mut agent).await, ["localhost", "studio.example.org"]);
+    let _last = started(with_studio_at(Some(database), "studio.example.com")).await;
+    assert_eq!(told_hosts(&mut agent).await, ["localhost", "studio.example.com"]);
 }
 
 /// A plain ustar archive, as a bundle is.

@@ -123,8 +123,9 @@ pub struct Context {
     /// The host the control plane minted for the target, as the desired state read last says: where a driver whose
     /// edge is a routing layer answers another machine's edge.
     pub edge_host: Rc<RefCell<Option<String>>>,
-    /// The hosts the control plane itself is answered at, which the agent of its own target leads to it, as the
-    /// desired state read last says; `None` until an answer was read.
+    /// The hosts the control plane itself is answered at, which the edge of its own target's agent leads to it where
+    /// the driver answers them (`Driver::answers_control_plane_hosts`), as the desired state read last says; `None`
+    /// until an answer was read.
     pub control_plane_hosts: Rc<RefCell<Option<Vec<String>>>>,
 }
 
@@ -344,6 +345,13 @@ pub trait Driver {
     /// Whether it stops environments for want of connections and starts them by the next one. Where it does not,
     /// the agent neither lists the feature nor runs with a limit that requires it.
     fn scales_to_zero(&self) -> bool {
+        false
+    }
+
+    /// Whether its edge answers the hosts the control plane of its own target is reached at (`controlPlaneHosts`). Where
+    /// something else does, as a cluster's routing layer by the chart's own routes, the agent does not list the feature
+    /// and is told none.
+    fn answers_control_plane_hosts(&self) -> bool {
         false
     }
 

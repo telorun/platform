@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use serde_json::{json, Map, Value};
 use telo_agent_protocol::RoutingState;
 
-use super::api::{Cluster, Resource};
+use super::api::{Called, Cluster, Resource};
 use super::settings::{Mode, Settings};
 
 pub const GATEWAY_GROUP: &str = "gateway.networking.k8s.io";
@@ -50,17 +50,22 @@ pub enum Layer {
     },
 }
 
+/// The version of Gateway API routes are read and written at; `None` where the cluster does not serve the group.
+pub async fn gateway_version(cluster: &Cluster) -> Called<Option<String>> {
+    let group = match cluster.get(&format!("/apis/{GATEWAY_GROUP}")).await {
+        Ok(group) => group,
+        Err(error) if error.is_not_found() => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let served: Vec<&str> =
+        group["versions"].as_array().into_iter().flatten().filter_map(|of| of["version"].as_str()).collect();
+    let preferred = group["preferredVersion"]["version"].as_str();
+    Ok(GATEWAY_VERSIONS.into_iter().find(|version| served.contains(version)).or(preferred).map(str::to_owned))
+}
+
 /// What the cluster has to route with, asked of it.
 pub async fn detect(cluster: &Cluster) -> Support {
-    let gateway_version = match cluster.get(&format!("/apis/{GATEWAY_GROUP}")).await {
-        Ok(group) => {
-            let served: Vec<&str> =
-                group["versions"].as_array().into_iter().flatten().filter_map(|of| of["version"].as_str()).collect();
-            let preferred = group["preferredVersion"]["version"].as_str();
-            GATEWAY_VERSIONS.into_iter().find(|version| served.contains(version)).or(preferred).map(str::to_owned)
-        }
-        Err(_) => None,
-    };
+    let gateway_version = gateway_version(cluster).await.unwrap_or_default();
     let ingress_classes = match cluster.list(&Resource::ingress_classes(), None, "").await {
         Ok(listed) => Ok(listed
             .items

@@ -2,30 +2,36 @@
 
 use std::collections::BTreeSet;
 use std::future::{poll_fn, Future};
+use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bytes::BytesMut;
-use rustls::ClientConfig;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::AbortHandle;
 use tokio::time::timeout;
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::{FromSql, IsNull, ToSql, Type};
-use tokio_postgres::{AsyncMessage, Client, Config};
+use tokio_postgres::config::{Host, SslMode};
+use tokio_postgres::{AsyncMessage, Client, Config, Connection, Socket};
 
-use super::postgres_tls::PostgresTls;
+use super::postgres_tls::{PostgresTls, TlsStream};
 use super::values::{Row, Value};
 use super::wake::Wake;
 use super::{Mode, StoreError, StoreErrorKind};
-use crate::bounds::{LISTEN_RETRY, POSTGRES_CONNECT, POSTGRES_CONNECTIONS, POSTGRES_IDLE, STORE_WAIT, STORE_WAITERS};
-use crate::error::ConfigError;
+use crate::bounds::{
+    LISTEN_RETRY, POSTGRES_CONNECT, POSTGRES_CONNECTIONS, POSTGRES_IDLE, POSTGRES_RETRY_FIRST, POSTGRES_RETRY_MOST,
+    STORE_WAIT, STORE_WAITERS,
+};
+use crate::error::{ConfigError, StartRefusal};
+use crate::outbound::DatabaseTls;
+use crate::random::random;
 
 const CHANNEL: &str = "telo_control_plane";
 
 pub struct PostgresOptions {
     pub url: String,
-    pub tls: Arc<ClientConfig>,
+    pub tls: DatabaseTls,
 }
 
 pub struct PostgresStore {
@@ -37,7 +43,7 @@ pub struct PostgresStore {
 
 struct Pool {
     config: Config,
-    tls: PostgresTls,
+    tls: DatabaseTls,
     /// One permit for each connection but the one that listens.
     room: Arc<Semaphore>,
     waiters: Arc<Semaphore>,
@@ -45,8 +51,8 @@ struct Pool {
 }
 
 /// A connection string, with libpq's names of the verified modes: a server's certificate is always
-/// verified here.
-fn config(url: &str) -> Result<Config, ConfigError> {
+/// verified here. One held to authorities of its own always has one.
+fn config(url: &str, tls: &DatabaseTls) -> Result<Config, ConfigError> {
     let mut verified = false;
     let mut parsed = url::Url::parse(url)
         .map_err(|_| ConfigError("TELO_CONTROL_PLANE_DATABASE_URL must be a postgres:// URL".to_owned()))?;
@@ -65,6 +71,16 @@ fn config(url: &str) -> Result<Config, ConfigError> {
         // What does not read is a parameter's name; the error quotes no credential.
         ConfigError(format!("TELO_CONTROL_PLANE_DATABASE_URL does not read: {error}"))
     })?;
+    if matches!(tls, DatabaseTls::Own(_)) {
+        if config.get_ssl_mode() == SslMode::Disable {
+            return Err(ConfigError(
+                "TELO_CONTROL_PLANE_DATABASE_URL says sslmode=disable, and TELO_CONTROL_PLANE_DATABASE_CA_FILE names \
+                 what the database's certificate is verified by: unset one of them"
+                    .to_owned(),
+            ));
+        }
+        config.ssl_mode(SslMode::Require);
+    }
     config.application_name("telo-control-plane").connect_timeout(POSTGRES_CONNECT);
     Ok(config)
 }
@@ -72,8 +88,8 @@ fn config(url: &str) -> Result<Config, ConfigError> {
 impl PostgresStore {
     pub fn new(options: PostgresOptions) -> Result<Self, ConfigError> {
         let pool = Arc::new(Pool {
-            config: config(&options.url)?,
-            tls: PostgresTls(options.tls),
+            config: config(&options.url, &options.tls)?,
+            tls: options.tls,
             room: Arc::new(Semaphore::new(POSTGRES_CONNECTIONS - 1)),
             waiters: Arc::new(Semaphore::new(STORE_WAITERS)),
             idle: Mutex::default(),
@@ -90,6 +106,39 @@ impl PostgresStore {
 
     pub(super) fn wake(&self) -> Wake {
         self.wake.clone()
+    }
+
+    /// Waits for a server that does not answer yet, `wait` at most; what waiting does not mend is told at once.
+    pub(super) async fn answers_within(&self, wait: Duration) -> Result<(), StartRefusal> {
+        let until = Instant::now() + wait;
+        let database = self.pool.named();
+        for attempt in 0.. {
+            let left = until.saturating_duration_since(Instant::now());
+            let failed = match self.pool.connected(left.min(POSTGRES_CONNECT)).await {
+                Ok(client) => {
+                    self.pool.keep(client);
+                    if attempt > 0 {
+                        tracing::info!(database, "PostgreSQL answers");
+                    }
+                    break;
+                }
+                Err(failed) => failed,
+            };
+            if !failed.may_pass(&self.pool.config).await {
+                return Err(failed.into_store_error().into());
+            }
+            let error = failed.into_store_error().message;
+            let pause = pause(attempt);
+            if Instant::now() + pause >= until {
+                return Err(StartRefusal::other(format!(
+                    "PostgreSQL at {database} did not answer within {} seconds: {error}",
+                    wait.as_secs()
+                )));
+            }
+            tracing::warn!(database, error, "waiting for PostgreSQL to answer");
+            tokio::time::sleep(pause).await;
+        }
+        Ok(())
     }
 
     /// Hears the hints of every replica, over a connection of its own that is made again when it is lost.
@@ -119,7 +168,7 @@ impl PostgresStore {
         };
         let client = loop {
             let Some(kept) = self.pool.kept() else {
-                let fresh = self.pool.connected().await?;
+                let fresh = self.pool.connected(POSTGRES_CONNECT).await.map_err(Unconnected::into_store_error)?;
                 fresh.batch_execute(begin).await.map_err(|error| store_error(&error))?;
                 break fresh;
             };
@@ -161,9 +210,36 @@ impl Pool {
         None
     }
 
-    async fn connected(&self) -> Result<Client, StoreError> {
-        let connecting = timeout(POSTGRES_CONNECT, self.config.connect(self.tls.clone())).await;
-        let (client, connection) = connecting.map_err(|_| too_long())?.map_err(|error| store_error(&error))?;
+    fn keep(&self, client: Client) {
+        self.idle().push((client, Instant::now()));
+    }
+
+    /// The servers of the connection string, with no credential.
+    fn named(&self) -> String {
+        let (hosts, ports) = (self.config.get_hosts(), self.config.get_ports());
+        let port = |at: usize| ports.get(at).or(ports.first()).copied().unwrap_or(5432);
+        let named = hosts.iter().enumerate().map(|(at, host)| match host {
+            Host::Tcp(name) => format!("{name}:{}", port(at)),
+            #[cfg(unix)]
+            Host::Unix(directory) => directory.display().to_string(),
+        });
+        named.collect::<Vec<_>>().join(",")
+    }
+
+    /// The one way a connection is made.
+    async fn connect(
+        &self,
+        within: Duration,
+    ) -> Result<(Client, Connection<Socket, TlsStream<Socket>>), Unconnected> {
+        let tls = PostgresTls(self.tls.for_connection().map_err(Unconnected::Authorities)?);
+        match timeout(within, self.config.connect(tls)).await {
+            Ok(connected) => connected.map_err(Unconnected::Failed),
+            Err(_) => Err(Unconnected::TookTooLong),
+        }
+    }
+
+    async fn connected(&self, within: Duration) -> Result<Client, Unconnected> {
+        let (client, connection) = self.connect(within).await?;
         // It ends with its client; how is told to whoever asks over it.
         tokio::spawn(async move {
             if let Err(error) = connection.await {
@@ -174,11 +250,9 @@ impl Pool {
     }
 
     async fn hear(&self, wake: &Wake) -> StoreError {
-        let connecting = timeout(POSTGRES_CONNECT, self.config.connect(self.tls.clone())).await;
-        let (client, mut connection) = match connecting {
-            Ok(Ok(connected)) => connected,
-            Ok(Err(error)) => return store_error(&error),
-            Err(_) => return too_long(),
+        let (client, mut connection) = match self.connect(POSTGRES_CONNECT).await {
+            Ok(connected) => connected,
+            Err(failed) => return failed.into_store_error(),
         };
         let listen = format!("LISTEN {CHANNEL}");
         let mut listening = std::pin::pin!(client.batch_execute(&listen));
@@ -211,8 +285,76 @@ impl Pool {
     }
 }
 
-fn too_long() -> StoreError {
-    StoreError::new(StoreErrorKind::Unavailable, "connecting to the database took too long")
+/// Why there is no connection.
+enum Unconnected {
+    /// The file of the database's own authorities does not read.
+    Authorities(ConfigError),
+    TookTooLong,
+    Failed(tokio_postgres::Error),
+}
+
+impl Unconnected {
+    fn into_store_error(self) -> StoreError {
+        match self {
+            Self::Authorities(ConfigError(why)) => StoreError::new(StoreErrorKind::Unavailable, why),
+            Self::TookTooLong => {
+                StoreError::new(StoreErrorKind::Unavailable, "connecting to the database took too long")
+            }
+            Self::Failed(error) => store_error(&error),
+        }
+    }
+
+    /// Whether waiting may mend it: nothing answers at the address, its name does not resolve, or the server says
+    /// it is starting. What was answered otherwise, a certificate included, stays as it is.
+    async fn may_pass(&self, config: &Config) -> bool {
+        let error = match self {
+            Self::Authorities(_) => return false,
+            Self::TookTooLong => return true,
+            Self::Failed(error) => error,
+        };
+        if let Some(refused) = error.as_db_error() {
+            return refused.code() == &SqlState::CANNOT_CONNECT_NOW;
+        }
+        let Some(source) = std::error::Error::source(error).and_then(|source| source.downcast_ref::<io::Error>()) else {
+            return error.is_closed();
+        };
+        match source.kind() {
+            io::ErrorKind::ConnectionRefused
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::HostUnreachable
+            | io::ErrorKind::NetworkUnreachable
+            | io::ErrorKind::TimedOut
+            | io::ErrorKind::UnexpectedEof => true,
+            // The Unix socket of a server not started yet.
+            io::ErrorKind::NotFound => true,
+            // A certificate that is not trusted, and a name that is none.
+            io::ErrorKind::InvalidData | io::ErrorKind::InvalidInput | io::ErrorKind::PermissionDenied => false,
+            // A failed resolution has no kind of its own.
+            _ => is_unresolved(config).await,
+        }
+    }
+}
+
+/// Whether a server's name does not resolve now.
+async fn is_unresolved(config: &Config) -> bool {
+    for host in config.get_hosts() {
+        if let Host::Tcp(name) = host {
+            if tokio::net::lookup_host((name.as_str(), 0)).await.is_err() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// The pause after a try: doubled each time up to the longest, and somewhere in its upper half, so replicas
+/// started together do not ask together.
+fn pause(attempt: u32) -> Duration {
+    let most = POSTGRES_RETRY_FIRST.saturating_mul(1 << attempt.min(16)).min(POSTGRES_RETRY_MOST);
+    let half = most / 2;
+    let part = random::<4>().map_or(0, u32::from_be_bytes);
+    half + half.mul_f64(f64::from(part) / f64::from(u32::MAX))
 }
 
 pub(super) struct PostgresTx {
@@ -299,7 +441,7 @@ impl PostgresTx {
 
     fn give_back(&mut self) {
         if let Some(client) = self.client.take().filter(|client| !client.is_closed()) {
-            self.pool.idle().push((client, Instant::now()));
+            self.pool.keep(client);
         }
     }
 }
@@ -384,5 +526,31 @@ impl<'a> FromSql<'a> for Value {
 
     fn accepts(_: &Type) -> bool {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Read here since only a connection made with it, on a server of each sort, would tell the mode.
+    #[test]
+    fn a_database_s_own_authorities_require_tls_and_refuse_turning_it_off() {
+        let own = DatabaseTls::Own("/etc/postgres/ca.crt".into());
+        for query in ["", "?sslmode=prefer", "?sslmode=require", "?sslmode=verify-ca", "?sslmode=verify-full"] {
+            let config = config(&format!("postgres://app@db.example.com/app{query}"), &own).unwrap();
+            assert_eq!(config.get_ssl_mode(), SslMode::Require, "{query}");
+        }
+        let refused = config("postgres://app@db.example.com/app?sslmode=disable", &own).err().unwrap().0;
+        assert!(refused.contains("sslmode=disable"), "{refused}");
+        assert!(refused.contains("TELO_CONTROL_PLANE_DATABASE_CA_FILE"), "{refused}");
+    }
+
+    #[test]
+    fn a_pause_doubles_up_to_the_longest_and_is_drawn_from_its_upper_half() {
+        for (attempt, most) in [(0, 1000), (1, 2000), (3, 8000), (4, 10_000), (u32::MAX, 10_000)] {
+            let pause = pause(attempt).as_millis();
+            assert!((most / 2..=most).contains(&pause), "{attempt}: {pause}");
+        }
     }
 }

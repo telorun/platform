@@ -1,0 +1,4 @@
+units:
+  apps/agent: Fixed
+body: An agent updating itself in a cluster no longer takes a pod of another Deployment
+  of its Helm release for its next release.

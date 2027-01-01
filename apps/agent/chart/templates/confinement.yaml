@@ -1,4 +1,5 @@
 {{- $release := .Release.Name }}
+{{- $name := include "telo-agent.name" . }}
 {{- $namespace := .Release.Namespace }}
 {{- $account := printf "system:serviceaccount:%s:%s" $namespace $release }}
 {{- $repository := .Values.image.repository }}
@@ -7,10 +8,6 @@
 {{- $podFields := list "activeDeadlineSeconds" "affinity" "automountServiceAccountToken" "dnsConfig" "dnsPolicy" "enableServiceLinks" "ephemeralContainers" "hostAliases" "hostIPC" "hostNetwork" "hostPID" "hostUsers" "hostname" "imagePullSecrets" "initContainers" "nodeName" "nodeSelector" "os" "overhead" "preemptionPolicy" "priority" "priorityClassName" "readinessGates" "resourceClaims" "resources" "restartPolicy" "runtimeClassName" "schedulerName" "schedulingGates" "securityContext" "serviceAccount" "serviceAccountName" "setHostnameAsFQDN" "shareProcessNamespace" "subdomain" "terminationGracePeriodSeconds" "tolerations" "topologySpreadConstraints" "volumes" }}
 {{- $containerFields := list "args" "command" "env" "envFrom" "imagePullPolicy" "lifecycle" "livenessProbe" "ports" "readinessProbe" "resizePolicy" "resources" "restartPolicy" "securityContext" "startupProbe" "stdin" "stdinOnce" "terminationMessagePath" "terminationMessagePolicy" "tty" "volumeDevices" "volumeMounts" "workingDir" }}
 {{- $metadataFields := list "labels" "annotations" }}
-{{- $service := "" }}
-{{- with .Values.controlPlane.upstream }}{{- $service = regexFind "[^.:/]+" (trimPrefix "http://" (tpl . $)) }}{{- end }}
-{{- $ownTls := "" }}
-{{- with .Values.routing.ingressTlsSecret }}{{- $ownTls = printf "entry.secretName == '%s' || " . }}{{- end }}
 {{- $offering := printf "%s-offering-" $release }}
 {{- $applications := printf "%s-app-" .Values.namespacePrefix }}
 {{- $newPod := "object.spec.template.spec" }}
@@ -23,9 +20,9 @@
 # labelled deploy.telo.run/install with this release's name, a claim
 # that binds another's volume, a Service that takes an external address, any
 # change of its own Deployment but its image, an Ingress annotation that configures the
-# controller, and — in the release namespace, where the Role gives it routes — a route
-# not named control-plane-…, or leading anywhere but to the control plane's Service — and a
-# NetworkPolicy there but one admitting the claimants of one need offering to the activator's
+# controller, and — in the release namespace — every route but the deletion of one an earlier
+# agent made of its control plane's hosts, a
+# NetworkPolicy but one admitting the claimants of one need offering to the activator's
 # ports of the agent's pod, and an
 # EndpointSlice that is neither the relay's own, owned by its Service alone, nor the one
 # beside an application's Service that leads to the agent while its environment sleeps.
@@ -78,7 +75,7 @@ spec:
         apiVersions: ["*"]
         operations: [UPDATE]
         resources: [deployments, deployments/status, deployments/scale]
-        resourceNames: [{{ $release }}]
+        resourceNames: [{{ $name }}]
       - apiGroups: [networking.k8s.io]
         apiVersions: ["*"]
         operations: [CREATE, UPDATE, DELETE]
@@ -247,20 +244,14 @@ spec:
         || key in ['cert-manager.io/cluster-issuer', 'nginx.ingress.kubernetes.io/backend-protocol']
         || (request.operation == 'UPDATE' && has(oldObject.metadata.annotations) && key in oldObject.metadata.annotations
             && oldObject.metadata.annotations[key] == object.metadata.annotations[key]))
-    - message: "in the release namespace a route is named control-plane-…, leads to the Service {{ $service | default "controlPlane.upstream names (none is set)" }} alone, and names no Secret but routing.ingressTlsSecret and the tls-… of its own certificates"
+    # By its label too: a release named control-plane has the routes of its chart named so as well.
+    - message: "in the release namespace the agent makes and changes no route, and deletes only one an earlier agent made: named control-plane-… and labelled deploy.telo.run/scope: control-plane"
       expression: >-
         !(request.kind.kind in ['Ingress', 'HTTPRoute']) || request.namespace != '{{ $namespace }}' || (
-        variables.routed.metadata.name.startsWith('control-plane-')
-        && (request.operation == 'DELETE' || (request.kind.kind == 'Ingress'
-          ? (!has(object.spec.defaultBackend)
-            && (has(object.spec.rules) ? object.spec.rules : []).all(rule, !has(rule.http)
-              || rule.http.paths.all(path, has(path.backend.service) && path.backend.service.name == '{{ $service }}'))
-            && (has(object.spec.tls) ? object.spec.tls : []).all(entry, !has(entry.secretName)
-              || {{ $ownTls }}entry.secretName.matches('^tls-[0-9a-f]{12}$')))
-          : (has(object.spec.rules) ? object.spec.rules : []).all(rule, !has(rule.filters)
-            && (has(rule.backendRefs) ? rule.backendRefs : []).all(ref, ref.name == '{{ $service }}'
-              && !has(ref.namespace) && (!has(ref.kind) || ref.kind == 'Service') && (!has(ref.group) || ref.group == '')))
-          )))
+        request.operation == 'DELETE'
+        && oldObject.metadata.name.startsWith('control-plane-')
+        && has(oldObject.metadata.labels) && 'deploy.telo.run/scope' in oldObject.metadata.labels
+        && oldObject.metadata.labels['deploy.telo.run/scope'] == 'control-plane')
     - message: "an EndpointSlice the agent writes is labelled endpointslice.kubernetes.io/managed-by: telo-agent and leads at most to one pod of the release namespace: there it is {{ $release }}-relay-ipv4 or -ipv6, labelled kubernetes.io/service-name: {{ $release }}-relay and owned by that Service alone; in an application's namespace it is app-activator, labelled kubernetes.io/service-name: app; elsewhere there is none"
       expression: >-
         request.kind.kind != 'EndpointSlice' || request.operation == 'DELETE' || (

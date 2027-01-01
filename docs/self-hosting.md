@@ -28,7 +28,8 @@ The commands after it — logs, variables, rollbacks, domains — are in the
 ## Installing the control plane
 
 On a Kubernetes cluster the whole stack is one `helm install` of the `telo-control-plane`
-chart instead: see [The whole stack in one cluster](kubernetes.md#the-whole-stack-in-one-cluster).
+chart instead, with a PostgreSQL of its own where the CloudNativePG operator is there: see
+[The whole stack in one cluster](kubernetes.md#the-whole-stack-in-one-cluster).
 A control plane there with `studio.enabled=false` is the one Studio desktop connects to with
 **Add server…** under **Run on**; on a machine, `TELO_CONTROL_PLANE_STUDIO_ENABLED=false` in its
 `.env` does the same, and `TELO_CONTROL_PLANE_STUDIO_URL=https://studio.example.com` serves
@@ -880,8 +881,8 @@ title: Telo assistant
 description: Edits this workspace's manifests from a chat.
 port: 8790
 portEnv: PORT
-tokenEnv: ASSISTANT_TOKEN
-source: oci://ghcr.io/telorun/authoring-agent:0.12.0
+tokenEnv: AGENT_TOKEN
+source: oci://ghcr.io/telorun/authoring-agent@0.51.1
 env: { MODEL: claude-sonnet-5-5 }
 secrets: [ANTHROPIC_API_KEY]
 ```
@@ -890,6 +891,15 @@ secrets: [ANTHROPIC_API_KEY]
 TELO_CONTROL_PLANE_SESSION_AGENT_FILE=/etc/telo-control-plane/session-agent.yaml
 TELO_CONTROL_PLANE_SESSION_AGENT_SECRET_ANTHROPIC_API_KEY=sk-ant-api03-…
 ```
+
+`source` is a module reference, its version after `@`: written `:0.51.1`, the version is
+read as part of the name and the agent ends at every start. `tokenEnv` must be the variable
+the agent reads its token from, `AGENT_TOKEN` for the authoring agent: under another name
+its routes answer without authentication.
+
+The agent starts in the session's workspace and is given `WORKSPACE_DIR` as `.`, unless
+`env` names it, so the authoring agent edits the session's own files. An agent that reads
+its workspace from another variable is given that one in `env` (`PROJECT_ROOT: "."`).
 
 `port` is the number the router leads the agent's host to, and `portEnv` the variable the
 agent is given it through, so it listens where it is routed. `portEnv`, `tokenEnv` and
@@ -1100,7 +1110,8 @@ newest seven of each are kept under `/var/lib/telo-control-plane/backups`
 (`TELO_CONTROL_PLANE_BACKUP_URL` moves them, to a directory or a bucket). `sudo
 telo-control-plane backup --output <file>` writes one while serving. A backup holds the
 encryption key when the control plane generated it, so whoever has the file has every
-secret; a key you supply is in none. Archives, prepared versions and application
+secret; a key you supply is in none, and neither is the one the Kubernetes chart keeps in
+[a Secret](kubernetes.md#the-encryption-key) beside a PostgreSQL. Archives, prepared versions and application
 volumes are in no backup: `telo deploy volumes list` prints where each volume lives.
 
 `sudo telo-control-plane restore --input <file>` brings a backup back. **What the

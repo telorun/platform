@@ -1,0 +1,57 @@
+{{- $routing := include "telo-control-plane.routing" . | fromJson }}
+{{- $name := include "telo-control-plane.name" . }}
+{{- range $suffix, $host := dict "" (include "telo-control-plane.host" .) "-studio" .Values.studio.host }}
+{{- if and $host (eq $routing.layer "gateway") }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $name }}{{ $suffix }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "telo-control-plane.labels" $ | nindent 4 }}
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: {{ $routing.gateway.name }}
+      namespace: {{ $routing.gateway.namespace | default $.Release.Namespace }}
+  hostnames: [{{ $host | quote }}]
+  rules:
+    - matches: [{ path: { type: PathPrefix, value: / } }]
+      backendRefs: [{ name: {{ $name }}, port: 80 }]
+{{- else if and $host (eq $routing.layer "ingress") }}
+{{- $certificate := include "telo-control-plane.certificate" (dict "root" $ "routing" $routing "host" $host) | fromJson }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $name }}{{ $suffix }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "telo-control-plane.labels" $ | nindent 4 }}
+  annotations:
+    # An ordinary Ingress: ingress-nginx's webhook refuses a second one of a host and path unless it says so, and the
+    # one an earlier agent made stays until this one answers.
+    nginx.ingress.kubernetes.io/canary: "false"
+    {{- with $certificate.issuer }}
+    cert-manager.io/cluster-issuer: {{ . | quote }}
+    {{- end }}
+spec:
+  {{- with $routing.class }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with $certificate.secret }}
+  tls:
+    - hosts: [{{ $host | quote }}]
+      secretName: {{ . }}
+  {{- end }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: {{ $name }}, port: { number: 80 } } }
+{{- end }}
+{{- end }}

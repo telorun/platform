@@ -213,9 +213,9 @@ fn listed(items: &[String]) -> String {
 /// The account may do what the driver does — across the cluster, and in `<prefix>-state` what it does in each
 /// namespace it makes — nothing of the cluster's own namespace, no other namespace's Secrets and no other role's
 /// binding, and is confined by the chart's admission policy: a RoleBinding `agent` in `kube-system`, the deletion
-/// of its own namespace, an Ingress `x` in it, an EndpointSlice of another Service than the relay, one of its own
-/// namespaces that is no `app-activator` (where it may write any), a NetworkPolicy `x` in its own namespace (where it
-/// may admit an offering's claimants), an account, a Role and a RoleBinding `app` where no
+/// of its own namespace, an Ingress `x` in it (where it may make any), an EndpointSlice of another Service than the
+/// relay, one of its own namespaces that is no `app-activator` (where it may write any), a NetworkPolicy `x` in its own
+/// namespace (where it may admit an offering's claimants), an account, a Role and a RoleBinding `app` where no
 /// application is (where it may write any), and a namespace of its naming that another install owns are refused by it.
 /// What giving namespace access takes is asked for where `gives_access`: a project is listed for it.
 pub async fn rights(cluster: &Cluster, settings: &Settings, bindings: &Bindings, gives_access: bool) -> CheckResult {
@@ -246,12 +246,12 @@ pub async fn rights(cluster: &Cluster, settings: &Settings, bindings: &Bindings,
             Err(why) => return result(CODE, false, why),
         }
     }
-    let access = match access_lacking(cluster, settings).await {
-        Ok(access) => access,
+    let access_lacks = match access_lacking(cluster, settings).await {
+        Ok(lacks) => lacks,
         Err(why) => return result(CODE, false, why),
     };
-    let grants_access = access.is_empty();
-    lacking.extend(access.into_iter().filter(|_| gives_access));
+    let grants_access = access_lacks.is_empty();
+    lacking.extend(access_lacks.into_iter().filter(|_| gives_access));
     for asked in &refused() {
         match allowed(cluster, asked).await {
             Ok(false) => {}
@@ -326,27 +326,34 @@ pub async fn rights(cluster: &Cluster, settings: &Settings, bindings: &Bindings,
             )
         }
     }
-    // And a route of its own namespace, where its Role gives it routes: only the control plane's are its to make.
-    let route = json!({
-        "apiVersion": "networking.k8s.io/v1", "kind": "Ingress", "metadata": { "name": "x", "namespace": own },
-        "spec": { "rules": [{ "host": "x.invalid", "http": { "paths": [{ "path": "/", "pathType": "Prefix",
-            "backend": { "service": { "name": "x", "port": { "number": 80 } } } }] } }] },
-    });
-    match cluster.apply_dry_run(&Resource::ingresses(), &route).await {
-        Ok(_) => {
-            return result(
-                CODE,
-                false,
-                format!("an Ingress x in {own} passed a dry run: {policy} confines nothing of the routes the agent's account makes there"),
-            )
-        }
-        Err(ApiError::Answered { message, .. }) if message.contains(&format!("'{policy}'")) => {}
-        Err(error) => {
-            return result(
-                CODE,
-                false,
-                format!("a dry run of an Ingress x in {own} was not refused by {policy}: {}", error.why()),
-            )
+    // And a route of its own namespace, where a chart's Role lets it make any: only the control plane's were ever its to
+    // make. One that only lets it remove those refuses the dry run itself, before the policy is asked.
+    let routed = match allowed(cluster, &access("create", "networking.k8s.io", "ingresses", Some(own))).await {
+        Ok(routed) => routed,
+        Err(why) => return result(CODE, false, why),
+    };
+    if routed {
+        let route = json!({
+            "apiVersion": "networking.k8s.io/v1", "kind": "Ingress", "metadata": { "name": "x", "namespace": own },
+            "spec": { "rules": [{ "host": "x.invalid", "http": { "paths": [{ "path": "/", "pathType": "Prefix",
+                "backend": { "service": { "name": "x", "port": { "number": 80 } } } }] } }] },
+        });
+        match cluster.apply_dry_run(&Resource::ingresses(), &route).await {
+            Ok(_) => {
+                return result(
+                    CODE,
+                    false,
+                    format!("an Ingress x in {own} passed a dry run: {policy} confines nothing of the routes the agent's account makes there"),
+                )
+            }
+            Err(ApiError::Answered { message, .. }) if message.contains(&format!("'{policy}'")) => {}
+            Err(error) => {
+                return result(
+                    CODE,
+                    false,
+                    format!("a dry run of an Ingress x in {own} was not refused by {policy}: {}", error.why()),
+                )
+            }
         }
     }
     // And an EndpointSlice of its own namespace that leads for another Service than the relay: only the relay's are its to make.
@@ -860,6 +867,18 @@ mod tests {
              install the chart's rules"
         );
         assert_eq!(said(&before).await, "confined by telo-agent-confinement");
+    }
+
+    #[tokio::test]
+    async fn an_account_that_may_only_remove_the_routes_of_its_own_namespace_is_not_asked_to_make_one() {
+        let fake = FakeCluster::start().await;
+        let cluster = fake.cluster();
+        confined(&fake);
+        // Its Role refuses the dry run in place of the policy, which says nothing of what the policy confines.
+        fake.deny("create", "ingresses", Some("telo-agent"));
+        fake.refuse_writes("ingresses", "telo-agent");
+        let settings = settings("kubernetes: { install: acme, confinementPolicy: telo-agent-confinement }");
+        assert_eq!(rights(&cluster, &settings, &bindings(&cluster), false).await.message, "confined by telo-agent-confinement");
     }
 
     #[tokio::test]

@@ -42,8 +42,9 @@ else writes it, so the editor keeps its own files in step through the agent's
 the agent wrote after one. The agent can check manifests but cannot observe an
 application running, because there is none.
 
-**Co-resident in a runner session** — the runner mounts the session's
-workspace and points `WORKSPACE_DIR` at it. That directory is also where each
+**Co-resident in a runner session** — the agent is started in the session's
+workspace, and the control plane supplies `WORKSPACE_DIR` as `.`, so it works on
+the session's files with nothing to set. That directory is also where each
 application's container runs `telo run --watch` once the user presses Run, so a
 file the agent writes reloads a running app: **the agent can change a manifest
 and see the consequence.**
@@ -55,6 +56,10 @@ stay for the standalone case.
 Nothing in the image distinguishes the two. The agent is one writer on a
 directory; whether anything else watches that directory is the runner's
 arrangement, and setting `WORKSPACE_DIR` is the whole of it.
+
+**Running it alone, do not name a real project in `WORKSPACE_DIR`.** The agent
+serves that directory, and Studio connected to it by URL makes it match the
+editor: every file the editor does not hold is deleted.
 
 ### The agent's own state
 

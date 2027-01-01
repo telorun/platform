@@ -48,6 +48,9 @@ impl std::fmt::Debug for SessionAgentConfig {
     }
 }
 
+/// The variable an agent is told its workspace by, and what it is given: it starts in the session's own.
+const WORKSPACE_VARIABLE: (&str, &str) = ("WORKSPACE_DIR", ".");
+
 const KEYS: [&str; 9] = [
     "name",
     "title",
@@ -163,6 +166,10 @@ fn read(text: &str, env: &impl Fn(&str) -> Option<String>) -> Result<SessionAgen
         }
         Some(_) => return Err("`secrets` must be a list".to_owned()),
     }
+    let (workspace, directory) = WORKSPACE_VARIABLE;
+    if !secrets.contains_key(workspace) && workspace != port_env && workspace != token_env {
+        environment.entry(workspace.to_owned()).or_insert_with(|| directory.to_owned());
+    }
     Ok(SessionAgentConfig {
         name,
         title: text("title")?,
@@ -200,7 +207,7 @@ impl SessionAgentConfig {
 mod tests {
     use super::*;
 
-    const FILE: &str = "name: assistant\ntitle: Telo assistant\ndescription: Edits this workspace's manifests from a chat.\nport: 8790\nportEnv: PORT\ntokenEnv: ASSISTANT_TOKEN\nsource: oci://ghcr.io/telorun/authoring-agent:0.12.0\nenv: { MODEL: claude-sonnet-5-5 }\nsecrets: [ANTHROPIC_API_KEY]\n";
+    const FILE: &str = "name: assistant\ntitle: Telo assistant\ndescription: Edits this workspace's manifests from a chat.\nport: 8790\nportEnv: PORT\ntokenEnv: AGENT_TOKEN\nsource: oci://ghcr.io/telorun/authoring-agent@0.51.1\nenv: { MODEL: claude-sonnet-5-5 }\nsecrets: [ANTHROPIC_API_KEY]\n";
 
     fn env(name: &str) -> Option<String> {
         (name == "TELO_CONTROL_PLANE_SESSION_AGENT_SECRET_ANTHROPIC_API_KEY")
@@ -229,12 +236,28 @@ mod tests {
             (FILE.replace("name: assistant", "name: Assistant"), "`name`"),
             (FILE.replace("portEnv: PORT\n", ""), "`portEnv` is required"),
             (FILE.replace("portEnv: PORT", "portEnv: 8-x"), "`portEnv`"),
-            (FILE.replace("portEnv: PORT", "portEnv: ASSISTANT_TOKEN"), "`portEnv`"),
+            (FILE.replace("portEnv: PORT", "portEnv: AGENT_TOKEN"), "`portEnv`"),
             (FILE.replace("MODEL:", "PORT: 1, MODEL:"), "`env` names PORT"),
             (FILE.replace("[ANTHROPIC_API_KEY]", "[PORT]"), "`portEnv`"),
         ] {
             let refused = read(&text, &env).unwrap_err();
             assert!(refused.contains(why), "{refused}");
+        }
+    }
+
+    #[test]
+    fn what_the_file_names_workspace_dir_for_is_kept() {
+        let clear = |text: String| {
+            let env = |_: &str| Some("given".to_owned());
+            read(&text, &env).unwrap().env.get("WORKSPACE_DIR").cloned()
+        };
+        assert_eq!(clear(FILE.replace("MODEL:", "WORKSPACE_DIR: packages/app, MODEL:")).as_deref(), Some("packages/app"));
+        for (named, by) in [
+            ("[ANTHROPIC_API_KEY]", "[ANTHROPIC_API_KEY, WORKSPACE_DIR]"),
+            ("portEnv: PORT", "portEnv: WORKSPACE_DIR"),
+            ("tokenEnv: AGENT_TOKEN", "tokenEnv: WORKSPACE_DIR"),
+        ] {
+            assert_eq!(clear(FILE.replace(named, by)), None, "{by}");
         }
     }
 }

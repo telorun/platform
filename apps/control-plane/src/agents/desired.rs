@@ -355,21 +355,7 @@ async fn head(
         }
     }
     if spoken.control_plane_hosts && target.local == 1 {
-        head["controlPlaneHosts"] = json!(control_plane_hosts(host));
+        head["controlPlaneHosts"] = json!(crate::local_target::control_plane_hosts(tx).await?);
     }
     Ok(head.to_string())
-}
-
-/// The hosts the control plane itself is answered at: its own address's, and its Studio's where that is another.
-fn control_plane_hosts(host: &Host) -> Vec<String> {
-    let host_of = |address: &str| {
-        let url = url::Url::parse(address).ok()?;
-        Some(match url.host()? {
-            url::Host::Domain(name) => name.to_ascii_lowercase(),
-            url::Host::Ipv4(address) => address.to_string(),
-            url::Host::Ipv6(address) => address.to_string(),
-        })
-    };
-    let studio = host.studio.url.as_deref().filter(|_| host.studio.enabled);
-    std::iter::once(host.address.as_str()).chain(studio).filter_map(host_of).collect()
 }

@@ -35,8 +35,8 @@ use crate::preparations::Preparations;
 use crate::update::Updates;
 use crate::version;
 
-/// This program, and what it can do with `driver`: one that scales no environment to zero, or lets no claimant reach
-/// an offering, says nothing of it.
+/// This program, and what it can do with `driver`: one that scales no environment to zero, lets no claimant reach an
+/// offering, or whose edge answers no host of the control plane, says nothing of it.
 pub fn software(driver: &dyn Driver) -> AgentSoftware {
     let mut features = [
         SESSIONS_FEATURE,
@@ -45,10 +45,10 @@ pub fn software(driver: &dyn Driver) -> AgentSoftware {
         EDGE_INTERMEDIATE_FEATURE,
         PUBLIC_LISTENER_FEATURE,
         DIAGNOSTIC_LOCATIONS_FEATURE,
-        CONTROL_PLANE_HOSTS_FEATURE,
     ]
         .map(str::to_owned)
         .to_vec();
+    features.extend(driver.answers_control_plane_hosts().then(|| CONTROL_PLANE_HOSTS_FEATURE.to_owned()));
     features.extend(driver.scales_to_zero().then(|| SCALE_TO_ZERO_FEATURE.to_owned()));
     features.extend(driver.offerings().is_some().then(|| NEED_CLAIMS_FEATURE.to_owned()));
     AgentSoftware { version: version().to_owned(), generation: GENERATION, features }

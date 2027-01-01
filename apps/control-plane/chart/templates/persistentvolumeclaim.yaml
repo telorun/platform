@@ -9,7 +9,7 @@ metadata:
   labels:
     {{- include "telo-control-plane.labels" . | nindent 4 }}
   annotations:
-    helm.sh/resource-policy: keep
+    {{- include "telo-control-plane.kept" . | nindent 4 }}
 spec:
   accessModes: [ReadWriteOnce]
   {{- with .Values.persistence.storageClass }}

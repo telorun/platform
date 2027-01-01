@@ -670,7 +670,7 @@ impl Program {
                 HttpClient::tcp(None, EgressPolicy::open()),
                 self.state.path(),
             )),
-            tls: telo_control_plane::outbound::database_tls(None)
+            tls: telo_control_plane::outbound::database_tls(None, None)
                 .unwrap_or_else(|refusal| panic!("{refusal}")),
             clock: None,
         };
@@ -689,6 +689,86 @@ impl Program {
 
 #[cfg(unix)]
 impl Drop for Program {
+    fn drop(&mut self) {
+        if let Ok(None) = self.child.try_wait() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+/// The built program running one command, its log read as it is written.
+#[cfg(unix)]
+pub struct Logged {
+    child: Child,
+    lines: tokio::sync::mpsc::UnboundedReceiver<Value>,
+    _state: tempfile::TempDir,
+}
+
+/// Starts one on a state directory of its own.
+#[cfg(unix)]
+pub fn started_program(command: &[&str], variables: Vec<(&'static str, String)>) -> Logged {
+    use std::io::BufRead;
+    let state = state_dir();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_telo-control-plane"))
+        .args(command)
+        .envs(variables)
+        .env("TELO_CONTROL_PLANE_STATE_DIR", state.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let log = std::io::BufReader::new(child.stdout.take().unwrap());
+    let (told, lines) = tokio::sync::mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        for line in log.lines() {
+            let line = serde_json::from_str(&line.unwrap()).unwrap();
+            // A test that heard enough reads no further.
+            let _ = told.send(line);
+        }
+    });
+    Logged { child, lines, _state: state }
+}
+
+#[cfg(unix)]
+impl Logged {
+    /// The next line that says `message`.
+    pub async fn until(&mut self, message: &str) -> Value {
+        let mut last = Value::Null;
+        let heard = async {
+            while let Some(line) = self.lines.recv().await {
+                if line["message"] == message {
+                    return Some(line);
+                }
+                last = line;
+            }
+            None
+        };
+        match tokio::time::timeout(Duration::from_secs(60), heard).await {
+            Ok(Some(line)) => line,
+            Ok(None) => panic!("the program ended before it said {message:?}; its last line: {last}"),
+            Err(_) => panic!("the program did not say {message:?}; its last line: {last}"),
+        }
+    }
+
+    /// Asks it to stop, and answers how it ended and what it printed on standard error.
+    pub fn stop(self) -> (std::process::ExitStatus, String) {
+        let pid = rustix::process::Pid::from_child(&self.child);
+        rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+        self.ended()
+    }
+
+    /// Waits for its end, and answers as [`Logged::stop`].
+    pub fn ended(mut self) -> (std::process::ExitStatus, String) {
+        use std::io::Read;
+        let mut errors = String::new();
+        self.child.stderr.take().unwrap().read_to_string(&mut errors).unwrap();
+        (self.child.wait().unwrap(), errors)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Logged {
     fn drop(&mut self) {
         if let Ok(None) = self.child.try_wait() {
             let _ = self.child.kill();

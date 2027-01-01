@@ -3,15 +3,15 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rustls::ClientConfig;
-
 use super::migrations::{migrate, schema_version, SCHEMA_VERSION};
 use super::move_store::{installation_of, live, move_store, Moved};
 use super::{private_directory, StateLock};
 use super::{Clock, PostgresOptions, PostgresStore, SqliteStore, Store};
 use crate::backups::{back_up, record_backup};
 use crate::blobs::Blobs;
+use crate::bounds::POSTGRES_WAIT;
 use crate::error::StartRefusal;
+use crate::outbound::DatabaseTls;
 use crate::sealing::encryption_keys::EncryptionKeys;
 
 pub struct StoreSettings {
@@ -19,7 +19,7 @@ pub struct StoreSettings {
     pub database_url: Option<String>,
     /// Where the store is put before its schema changes.
     pub backups: Arc<Blobs>,
-    pub tls: Arc<ClientConfig>,
+    pub tls: DatabaseTls,
     pub clock: Option<Clock>,
 }
 
@@ -40,7 +40,7 @@ pub fn sqlite_file(state_dir: &Path) -> PathBuf {
 }
 
 /// Opens it at this build's schema, or refuses to. A SQLite store of this machine is moved into an empty
-/// PostgreSQL that is named, when `keys` open it.
+/// PostgreSQL that is named, when `keys` open it. One that does not answer yet is waited for.
 pub async fn open_store(settings: &StoreSettings, keys: Option<&EncryptionKeys>) -> Result<OpenedStore, StartRefusal> {
     let file = sqlite_file(&settings.state_dir);
     let Some(url) = &settings.database_url else {
@@ -50,7 +50,7 @@ pub async fn open_store(settings: &StoreSettings, keys: Option<&EncryptionKeys>)
         migrated(&store, settings).await?;
         return Ok(OpenedStore { store, lock: Some(lock) });
     };
-    let store = postgres(settings, url, true)?;
+    let store = answering_postgres(settings, url, true).await?;
     if file.exists() {
         let lock = StateLock::acquire(&settings.state_dir)?;
         let sqlite = Store::sqlite(SqliteStore::open(&file)?, settings.clock.clone());
@@ -83,7 +83,7 @@ async fn migrated(store: &Store, settings: &StoreSettings) -> Result<(), StartRe
 pub async fn open_running_store(settings: &StoreSettings) -> Result<Store, StartRefusal> {
     let file = sqlite_file(&settings.state_dir);
     let store = match &settings.database_url {
-        Some(url) => postgres(settings, url, false)?,
+        Some(url) => postgres(settings, url)?,
         None if file.exists() => {
             let store = Store::sqlite(SqliteStore::open(&file)?, settings.clock.clone());
             live(installation_of(&store).await?.as_ref(), &settings.state_dir)?;
@@ -109,17 +109,18 @@ pub async fn open_running_store(settings: &StoreSettings) -> Result<Store, Start
 
 /// The store for another role of the program beside `serve` (the share relay), which never migrates: while the
 /// store is missing or behind this build's schema it waits, up to `wait`, for `serve` to bring it there, looking
-/// again every `look`; a newer schema, or the wait run out, refuses naming both.
+/// again every `look`; a newer schema, or the wait run out, refuses naming both. A PostgreSQL that does not answer
+/// yet is waited for first, and `wait` counts from its first answer.
 pub async fn open_store_at_schema(
     settings: &StoreSettings,
     wait: std::time::Duration,
     look: std::time::Duration,
 ) -> Result<Store, StartRefusal> {
-    let until = tokio::time::Instant::now() + wait;
+    let mut until = None;
     loop {
         let file = sqlite_file(&settings.state_dir);
         let store = match &settings.database_url {
-            Some(url) => Some(postgres(settings, url, false)?),
+            Some(url) => Some(answering_postgres(settings, url, false).await?),
             None if file.exists() => {
                 let store = Store::sqlite(SqliteStore::open(&file)?, settings.clock.clone());
                 live(installation_of(&store).await?.as_ref(), &settings.state_dir)?;
@@ -127,6 +128,7 @@ pub async fn open_store_at_schema(
             }
             None => None,
         };
+        let until = *until.get_or_insert_with(|| tokio::time::Instant::now() + wait);
         let found = match &store {
             Some(store) => schema_version(store).await?,
             None => None,
@@ -159,13 +161,23 @@ pub async fn open_store_at_schema(
     }
 }
 
-pub fn postgres(settings: &StoreSettings, url: &str, listen: bool) -> Result<Store, StartRefusal> {
-    private_directory(&settings.state_dir)
-        .map_err(|error| StartRefusal::other(format!("{} cannot be made: {error}", settings.state_dir.display())))?;
-    let options = PostgresOptions { url: url.to_owned(), tls: Arc::clone(&settings.tls) };
-    let mut store = PostgresStore::new(options)?;
+/// A PostgreSQL, asked nothing yet.
+pub fn postgres(settings: &StoreSettings, url: &str) -> Result<Store, StartRefusal> {
+    Ok(Store::postgres(unasked(settings, url)?, settings.clock.clone()))
+}
+
+/// A PostgreSQL once it answers, and where `listen` says so hearing its other replicas.
+async fn answering_postgres(settings: &StoreSettings, url: &str, listen: bool) -> Result<Store, StartRefusal> {
+    let mut store = unasked(settings, url)?;
+    store.answers_within(POSTGRES_WAIT).await?;
     if listen {
         store.listen();
     }
     Ok(Store::postgres(store, settings.clock.clone()))
+}
+
+fn unasked(settings: &StoreSettings, url: &str) -> Result<PostgresStore, StartRefusal> {
+    private_directory(&settings.state_dir)
+        .map_err(|error| StartRefusal::other(format!("{} cannot be made: {error}", settings.state_dir.display())))?;
+    Ok(PostgresStore::new(PostgresOptions { url: url.to_owned(), tls: settings.tls.clone() })?)
 }

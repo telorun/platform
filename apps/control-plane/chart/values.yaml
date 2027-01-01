@@ -32,16 +32,35 @@ image:
   pullPolicy: IfNotPresent
   pullSecrets: []
 
-# More than 1 only with database, and s3:// blobs.url and backups.url.
+# More than 1 only with a PostgreSQL, and s3:// blobs.url and backups.url.
 replicas: 1
 
+# A PostgreSQL, made by this chart (cnpg) or named (existingSecret); SQLite on the claim where neither.
 database:
-  # A Secret of this namespace holding the PostgreSQL URL (postgres://…); SQLite on the claim where unset.
+  # A PostgreSQL of the release's own, which the CloudNativePG operator of the cluster runs: its Cluster
+  # <release>-control-plane-db, kept by `helm uninstall`. The keys are the Cluster's. Its pods take
+  # nodeSelector, tolerations and image.pullSecrets below.
+  cnpg:
+    enabled: false
+    instances: 1
+    storage:
+      size: 10Gi
+      # The cluster's default class where unset.
+      storageClass: ""
+    # Tag and digest: the operator refuses a digest alone. Another major version upgrades the database in place,
+    # offline.
+    imageName: ghcr.io/cloudnative-pg/postgresql:18.7-standard-trixie@sha256:2c01920338218c98ca3187ab7a7af35e2398dce8cfda934c37defffbb602843c
+    resources: {}
+  # A Secret of this namespace holding the URL (postgres://…) of a PostgreSQL you run.
   existingSecret: ""
   existingSecretKey: url
+  # A Secret of this namespace holding the authorities its certificate is held to, where no public one vouches for it.
+  existingCaSecret: ""
+  existingCaSecretKey: ca.crt
 
 encryptionKey:
-  # A Secret of this namespace holding the encryption key; required with database.
+  # A Secret of this namespace holding the encryption key. Where unset: with a PostgreSQL the chart keeps one in
+  # <release>-control-plane-encryption-key (back it up: no backup holds it), otherwise it is a file on the claim.
   existingSecret: ""
   existingSecretKey: key
 
@@ -95,6 +114,28 @@ sessionAgent:
   definition: {}
   # A Secret whose keys are the secrets `definition.secrets` names.
   existingSecret: ""
+
+# How the control plane's host and studio.host are routed: routing, gateway and certificates, in the agent's words.
+# All unset, those of `agent` apply; any set, these alone do. Required without the agent: routing.mode none where
+# you route Service <release>-control-plane (port 80) yourself.
+routing:
+  # auto | ingress | gateway | none; auto where unset.
+  mode: ""
+  ingressClassName: ""
+  # A kubernetes.io/tls Secret of this namespace holding the certificate of both hosts.
+  ingressTlsSecret: ""
+
+gateway:
+  name: ""
+  # This namespace where unset.
+  namespace: ""
+
+# On Ingress; a Gateway's listener holds its own.
+certificates:
+  http01Issuer: ""
+  dns01Issuer: ""
+  internalIssuer: ""
+  external: false
 
 resources: {}
 nodeSelector: {}

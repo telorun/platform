@@ -1,6 +1,8 @@
 {{- $state := include "telo-control-plane.stateDir" . }}
 {{- $fileBacked := include "telo-control-plane.fileBacked" . }}
 {{- $studioUrl := include "telo-control-plane.studioUrl" . }}
+{{- $keepsKey := include "telo-control-plane.keepsKey" . }}
+{{- $databaseCa := include "telo-control-plane.databaseCa" . | fromJson }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -33,7 +35,7 @@ spec:
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 70
       {{- $pullSecrets := .Values.image.pullSecrets | default list }}
-      {{- if .Values.agent.enabled }}{{ $pullSecrets = concat $pullSecrets ((.Values.agent.image | default dict).pullSecrets | default list) }}{{ end }}
+      {{- if or .Values.agent.enabled $keepsKey }}{{ $pullSecrets = concat $pullSecrets ((.Values.agent.image | default dict).pullSecrets | default list) }}{{ end }}
       {{- with $pullSecrets | uniq }}
       imagePullSecrets:
         {{- range . }}
@@ -53,6 +55,13 @@ spec:
         fsGroup: 0
         seccompProfile:
           type: RuntimeDefault
+      {{- if $keepsKey }}
+      initContainers:
+        # Gives the chart's Secret the store's key where it holds none: the one a store on the claim made, else a new one.
+        - name: encryption-key
+          args: [encryption-key-secret, --file, {{ printf "%s/secrets/encryption-key" $state | quote }}, --secret, {{ include "telo-control-plane.keySecret" . | quote }}]
+          {{- include "telo-control-plane.agentCommand" . | nindent 10 }}
+      {{- end }}
       containers:
         - name: control-plane
           image: {{ include "telo-control-plane.image" . | quote }}
@@ -85,6 +94,12 @@ spec:
           {{- include "telo-control-plane.envFrom" (dict "root" .) | nindent 10 }}
           ports:
             - { name: http, containerPort: 8080, protocol: TCP }
+          # Nothing listens while it waits for its PostgreSQL (5 minutes at most) and then brings the store to its schema:
+          # 8 minutes for both.
+          startupProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 5
+            failureThreshold: 96
           readinessProbe:
             httpGet: { path: /healthz, port: http }
             periodSeconds: 5
@@ -92,6 +107,13 @@ spec:
             httpGet: { path: /healthz, port: http }
             periodSeconds: 20
             failureThreshold: 6
+          {{- if not $fileBacked }}
+          # Told to stop, it closes its listener at once, and the routing layer goes on leading requests to it until it
+          # has heard that the pod is going: it serves those seconds too. Within the grace period beside the 60 s of a stop.
+          lifecycle:
+            preStop:
+              sleep: { seconds: 5 }
+          {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -108,6 +130,9 @@ spec:
             {{- end }}
             {{- if .Values.terms.title }}
             - { name: terms, mountPath: /etc/telo-control-plane-terms, readOnly: true }
+            {{- end }}
+            {{- if $databaseCa }}
+            - { name: database-ca, mountPath: {{ include "telo-control-plane.databaseCaDir" . }}, readOnly: true }
             {{- end }}
         {{- if .Values.agent.enabled }}
         # The share relay of `telo run --share`, on the same store: the session routers lead share hosts to it.
@@ -132,22 +157,13 @@ spec:
               drop: [ALL]
           volumeMounts:
             - { name: state, mountPath: {{ $state }} }
+            {{- if $databaseCa }}
+            - { name: database-ca, mountPath: {{ include "telo-control-plane.databaseCaDir" . }}, readOnly: true }
+            {{- end }}
         # Carries the local agent's enrollment token from the state directory into its Secret.
         - name: enrollment
-          image: {{ include "telo-control-plane.agentImage" . | quote }}
-          imagePullPolicy: {{ ((.Values.agent.image | default dict).pullPolicy) | default "IfNotPresent" }}
           args: [enrollment-secret, --file, {{ printf "%s/run/enrollment-token" $state | quote }}, --secret, {{ include "telo-control-plane.enrollmentSecret" . | quote }}]
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: [ALL]
-          resources:
-            requests: { cpu: 5m, memory: 16Mi }
-            limits: { memory: 64Mi }
-          volumeMounts:
-            - { name: state, mountPath: {{ $state }}, readOnly: true }
-            - { name: account, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true }
+          {{- include "telo-control-plane.agentCommand" . | nindent 10 }}
         {{- end }}
       volumes:
         - name: state
@@ -167,8 +183,16 @@ spec:
           configMap:
             name: {{ include "telo-control-plane.name" . }}-terms
         {{- end }}
-        {{- if .Values.agent.enabled }}
-        # The account's token for the container `enrollment` alone.
+        {{- with $databaseCa }}
+        # The authority's certificate alone: the operator's Secret holds its private key beside it. A directory, so that
+        # a renewed one reaches the running pod.
+        - name: database-ca
+          secret:
+            secretName: {{ .name }}
+            items: [{ key: {{ .key }}, path: ca.crt }]
+        {{- end }}
+        {{- if or .Values.agent.enabled $keepsKey }}
+        # The account's token for the containers `enrollment` and `encryption-key` alone.
         - name: account
           projected:
             sources:

@@ -1,10 +1,11 @@
 //! The command's body: Unix only (Unix sockets, SIGTERM). No Node twin.
 
+use std::future::Future;
 use std::path::Path;
 use std::process::ExitCode;
 
 use telo_control_plane::bounds::{
-    BLOCKING_KEEP_ALIVE, BLOCKING_THREADS, RELAY_SCHEMA_LOOK, RELAY_SCHEMA_WAIT, THREAD_STACK_BYTES,
+    BLOCKING_KEEP_ALIVE, BLOCKING_STOP, BLOCKING_THREADS, RELAY_SCHEMA_LOOK, RELAY_SCHEMA_WAIT, THREAD_STACK_BYTES,
 };
 use telo_control_plane::commands::{self, TokenArguments};
 use telo_control_plane::config::Config;
@@ -18,7 +19,7 @@ use telo_control_plane::sign_in_commands::{self as sign_in, UserArguments};
 use telo_control_plane::start::{open, store_settings, tcp_listener, unix_listener, Replaced};
 use telo_control_plane::store::open::open_store_at_schema;
 use telo_control_plane::{log, VERSION};
-use tokio::signal::unix::{signal, SignalKind};
+use tokio::signal::unix::{signal, Signal, SignalKind};
 
 const USAGE: &str = "\
 Usage: telo-control-plane [command]
@@ -69,13 +70,13 @@ pub fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let command: Vec<&str> = arguments.iter().map(String::as_str).collect();
     let done = match command[..] {
-        [] | ["serve"] => run(serve(None)),
+        [] | ["serve"] => run_role(serve(None)),
         ["serve", "--port", port] => match port.parse() {
-            Ok(port) => run(serve(Some(port))),
+            Ok(port) => run_role(serve(Some(port))),
             Err(_) => Err(StartRefusal::other("--port must be a port")),
         },
         ["relay", ref given @ ..] => match relay_arguments(given) {
-            Some((listen, target)) => run(relay(listen, target)),
+            Some((listen, target)) => run_role(relay(listen, target)),
             None => return usage(),
         },
         ["sign-in"] => with_config(|config| run(commands::print_sign_in(&config))),
@@ -287,15 +288,60 @@ fn with_config(work: impl FnOnce(Config) -> Result<(), StartRefusal>) -> Result<
     work(config()?)
 }
 
-fn run(work: impl std::future::Future<Output = Result<(), StartRefusal>>) -> Result<(), StartRefusal> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
+fn run(work: impl Future<Output = Result<(), StartRefusal>>) -> Result<(), StartRefusal> {
+    runtime()?.block_on(work)
+}
+
+/// As [`run`], for what a signal stops: a file or a name still asked for then holds the stop up for
+/// [`BLOCKING_STOP`] at most.
+fn run_role(work: impl Future<Output = Result<(), StartRefusal>>) -> Result<(), StartRefusal> {
+    let runtime = runtime()?;
+    let done = runtime.block_on(work);
+    runtime.shutdown_timeout(BLOCKING_STOP);
+    done
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime, StartRefusal> {
+    tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .max_blocking_threads(BLOCKING_THREADS)
         .thread_stack_size(THREAD_STACK_BYTES)
         .thread_keep_alive(BLOCKING_KEEP_ALIVE)
         .build()
-        .map_err(|error| StartRefusal::other(format!("the runtime cannot be started: {error}")))?;
-    runtime.block_on(work)
+        .map_err(|error| StartRefusal::other(format!("the runtime cannot be started: {error}")))
+}
+
+/// SIGTERM and SIGINT, heard from when it is made: a container's first process is stopped by neither otherwise.
+struct StopSignals {
+    terminate: Signal,
+    interrupt: Signal,
+}
+
+impl StopSignals {
+    fn heard() -> Result<Self, StartRefusal> {
+        let of =
+            |kind| signal(kind).map_err(|error| StartRefusal::other(format!("signals cannot be listened to: {error}")));
+        Ok(Self { terminate: of(SignalKind::terminate())?, interrupt: of(SignalKind::interrupt())? })
+    }
+
+    async fn stop(&mut self) {
+        tokio::select! {
+            _ = self.terminate.recv() => {}
+            _ = self.interrupt.recv() => {}
+        }
+        tracing::info!("stopping");
+    }
+
+    /// What `opening` comes to; `None` where it was asked to stop before, which leaves it where it is.
+    async fn unless_stopped<T>(
+        &mut self,
+        opening: impl Future<Output = Result<T, StartRefusal>>,
+    ) -> Result<Option<T>, StartRefusal> {
+        tokio::select! {
+            opened = opening => opened.map(Some),
+            () = self.stop() => Ok(None),
+        }
+    }
 }
 
 fn config() -> Result<Config, StartRefusal> {
@@ -310,51 +356,35 @@ const DEFAULT_RELAY_PORT: u16 = 8095;
 async fn relay(listen: std::net::SocketAddr, target: Option<String>) -> Result<(), StartRefusal> {
     log::start();
     refuse_unspecified(listen)?;
+    let mut signals = StopSignals::heard()?;
     let config = config()?;
     let settings = store_settings(&config, None)?;
-    let store = open_store_at_schema(&settings, RELAY_SCHEMA_WAIT, RELAY_SCHEMA_LOOK).await?;
     let shares = ShareSettings {
         max_connected_per_owner: config.max_connected_shares_per_owner,
         max_bytes_per_second: config.max_share_bytes_per_second,
     };
     let options = RelayOptions { listen, target, timings: RelayTimings::default() };
-    let relay = open_relay(store, config.address.clone(), shares, options).await?;
-    let of =
-        |kind| signal(kind).map_err(|error| StartRefusal::other(format!("signals cannot be listened to: {error}")));
-    let (mut terminate, mut interrupt) = (of(SignalKind::terminate())?, of(SignalKind::interrupt())?);
+    let opening = async {
+        let store = open_store_at_schema(&settings, RELAY_SCHEMA_WAIT, RELAY_SCHEMA_LOOK).await?;
+        open_relay(store, config.address.clone(), shares, options).await
+    };
+    let Some(relay) = signals.unless_stopped(opening).await? else { return Ok(()) };
     tracing::info!(upstream = %relay.upstream(), version = VERSION, "relaying");
-    relay
-        .serve(async move {
-            tokio::select! {
-                _ = terminate.recv() => {}
-                _ = interrupt.recv() => {}
-            }
-            tracing::info!("stopping");
-        })
-        .await;
+    relay.serve(async move { signals.stop().await }).await;
     Ok(())
 }
 
 async fn serve(port: Option<u16>) -> Result<(), StartRefusal> {
     log::start();
+    let mut signals = StopSignals::heard()?;
     let config = config()?;
     let (port, socket, address) = (port.unwrap_or(config.port()), config.socket(), config.address.clone());
-    let control_plane = open(config, Replaced::default()).await?;
+    let opening = open(config, Replaced::default());
+    let Some(control_plane) = signals.unless_stopped(opening).await? else { return Ok(()) };
     let mut listeners = vec![tcp_listener(port).await?];
     listeners.extend(unix_listener(&socket).await?);
-    let of =
-        |kind| signal(kind).map_err(|error| StartRefusal::other(format!("signals cannot be listened to: {error}")));
-    let (mut terminate, mut interrupt) = (of(SignalKind::terminate())?, of(SignalKind::interrupt())?);
     tracing::info!(address, port, socket = %socket.display(), version = VERSION, "serving");
-    control_plane
-        .serve(listeners, async move {
-            tokio::select! {
-                _ = terminate.recv() => {}
-                _ = interrupt.recv() => {}
-            }
-            tracing::info!("stopping");
-        })
-        .await
+    control_plane.serve(listeners, async move { signals.stop().await }).await
 }
 
 #[cfg(test)]

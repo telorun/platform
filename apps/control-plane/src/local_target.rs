@@ -1,6 +1,7 @@
 //! The target of the machine the control plane runs on: made once, at the start that names it
 //! (`TELO_CONTROL_PLANE_LOCAL_TARGET`), and its agent's enrollment token kept valid in a file while it has no agent,
 //! the file emptied once it has one: an empty file says the token is spent, a missing one says nothing.
+//! Its agent is told the hosts the control plane is answered at from the store, where each start writes its own.
 //! No Node twin.
 
 use std::io;
@@ -18,11 +19,12 @@ use crate::host::Host;
 use crate::identity::audit::{audit, Audited};
 use crate::identity::caller::{system, Origin};
 use crate::identity::tokens::{hash_of_ours, issue_secret, TokenHost};
+use crate::model::desired_items::touch_target;
 use crate::model::rows::TargetRow;
 use crate::model::targets::set_base_domains;
 use crate::random::{new_id, new_own_id};
 use crate::store::records::{insert, select_one};
-use crate::store::{Store, Tx};
+use crate::store::{host_state, Store, Tx};
 use crate::{in_read, in_write, values};
 
 /// Below the state directory: the one place the machine's agent reads its enrollment token from.
@@ -118,6 +120,40 @@ pub async fn create_local_hosting_sessions(
 
 async fn local(tx: &Tx<'_>) -> Result<Option<TargetRow>, Failure> {
     select_one(tx, "WHERE local = 1", values![]).await
+}
+
+const CONTROL_PLANE_HOSTS: &str = "control_plane_hosts";
+
+/// Keeps the hosts this start is answered at, its address's and its Studio's where that is another, and where they
+/// are not those kept has the local target's agent told. What one is told is read from the store alone, so a
+/// replica started before tells it the same.
+pub async fn keep_control_plane_hosts(store: &Store, address: &str, studio: Option<&str>) -> Result<(), Failure> {
+    let hosts: Vec<String> = std::iter::once(address).chain(studio).filter_map(host_of).collect();
+    in_write!(store, tx => {
+        if host_state::read::<Vec<String>>(&tx, CONTROL_PLANE_HOSTS).await?.as_ref() == Some(&hosts) {
+            return Ok(());
+        }
+        host_state::write(&tx, CONTROL_PLANE_HOSTS, &hosts).await?;
+        if let Some(target) = local(&tx).await? {
+            touch_target(&tx, &target.id).await?;
+        }
+        Ok(())
+    })
+}
+
+/// The hosts the control plane is answered at, as the last start that changed them kept them.
+pub async fn control_plane_hosts(tx: &Tx<'_>) -> Result<Vec<String>, Failure> {
+    let kept = host_state::read(tx, CONTROL_PLANE_HOSTS).await?;
+    kept.ok_or_else(|| Failure::internal("the store holds no hosts of the control plane"))
+}
+
+fn host_of(address: &str) -> Option<String> {
+    let url = url::Url::parse(address).ok()?;
+    Some(match url.host()? {
+        url::Host::Domain(name) => name.to_ascii_lowercase(),
+        url::Host::Ipv4(address) => address.to_string(),
+        url::Host::Ipv6(address) => address.to_string(),
+    })
 }
 
 /// What the file should hold now.

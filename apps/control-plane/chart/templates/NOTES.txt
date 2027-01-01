@@ -1,15 +1,29 @@
 {{- $name := include "telo-control-plane.name" . -}}
 {{- $address := include "telo-control-plane.address" . -}}
+{{- $routing := include "telo-control-plane.routing" . | fromJson -}}
+{{- $hosts := list (include "telo-control-plane.host" .) .Values.studio.host | compact | join " and " -}}
+{{- $are := ternary "are" "is" (contains " and " $hosts) -}}
 The control plane answers at {{ $address }}.
-{{- if not .Values.agent.enabled }}
-Route Service {{ $name }} (port 80) to {{ $address }} yourself: this release runs no agent, so nothing here routes it.
+{{- if eq $routing.layer "none" }}
+Route {{ $hosts }} to Service {{ $name }}, port 80, yourself: {{ $routing.at }}routing.mode is none, so nothing here does.
+{{- else if eq $routing.layer "gateway" }}
+{{ $hosts }} {{ $are }} routed on the Gateway {{ $routing.gateway.namespace | default .Release.Namespace }}/{{ $routing.gateway.name }}:
+  kubectl -n {{ .Release.Namespace }} get httproute
 {{- else }}
-This cluster is its target `local` (apps at <label>.{{ .Values.baseDomain }}, the base domain you installed with); its agent routes {{ include "telo-control-plane.host" . }}{{ with .Values.studio.host }} and {{ . }}{{ end }} to the control plane.
+{{ $hosts }} {{ $are }} routed on Ingress{{ with $routing.class }}, class {{ . }}{{ end }}:
+  kubectl -n {{ .Release.Namespace }} get ingress
+{{- end }}
+{{- if .Values.agent.enabled }}
+This cluster is its target `local` (apps at <label>.{{ .Values.baseDomain }}, the base domain you installed with).
 {{- end }}
 {{- if .Values.studio.enabled }}
 Studio: {{ include "telo-control-plane.studioUrl" . | default (printf "%s/" $address) }}
 {{- else }}
-Studio is not served here. Connect Studio desktop to {{ $address }} (Add control plane…).
+Studio is not served here. Connect Studio desktop to {{ $address }} (Add server…).
+{{- end }}
+{{- if include "telo-control-plane.keepsKey" . }}
+
+Back up the Secret {{ include "telo-control-plane.keySecret" . }}: what the store holds is sealed by its key, and no backup of the control plane holds it.
 {{- end }}
 
 Sign in the first time with a single-use code, which makes the owner account:

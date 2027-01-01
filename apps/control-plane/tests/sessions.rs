@@ -879,7 +879,7 @@ async fn offering_an_agent(release: bool) -> (Running, tempfile::NamedTempFile) 
     let file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(
         file.path(),
-        "name: assistant\ntitle: Telo assistant\ndescription: Edits manifests.\nport: 8790\nportEnv: PORT\ntokenEnv: ASSISTANT_TOKEN\nsource: oci://ghcr.io/telorun/authoring-agent:0.12.0\n",
+        "name: assistant\ntitle: Telo assistant\ndescription: Edits manifests.\nport: 8790\nportEnv: PORT\ntokenEnv: AGENT_TOKEN\nsource: oci://ghcr.io/telorun/authoring-agent@0.51.1\n",
     )
     .unwrap();
     let mut options = Options::on(None);
@@ -914,7 +914,8 @@ async fn the_agent_is_an_optional_member_told_by_its_front_and_its_endpoint_ther
     step(&mut agent).await;
     let sent = item(&agent, &id);
     let first = sent.agent.clone().unwrap();
-    assert_eq!((first.port, first.port_env.as_str(), first.token_env.as_str()), (8790, "PORT", "ASSISTANT_TOKEN"));
+    assert_eq!((first.port, first.port_env.as_str(), first.token_env.as_str()), (8790, "PORT", "AGENT_TOKEN"));
+    assert_eq!(json!(first.env), json!({ "WORKSPACE_DIR": "." }), "it is given the session's workspace");
 
     let mut stream = Stream::open(&ana, &id, 0).await;
     agent.report().await.unwrap();

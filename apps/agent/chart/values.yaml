@@ -80,8 +80,7 @@ tolerations: []
 
 controlPlane:
   # The control plane of this cluster's own target, where it runs in the cluster:
-  # http://<service>.<release namespace>.svc:<port>. The agent reaches it there and
-  # routes the hosts the control plane says it is answered at to that Service.
+  # http://<service>.<release namespace>.svc:<port>, where the agent reaches it.
   # Rendered as a template. Empty for a control plane elsewhere.
   upstream: ""
 

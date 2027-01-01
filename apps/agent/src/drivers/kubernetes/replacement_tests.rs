@@ -7,17 +7,19 @@ use crate::config::Update;
 use crate::update::Updates;
 
 pub(crate) const OWN: &str = "telo-agent";
+const DEPLOYMENT: &str = "acme-agent";
 pub(crate) const IMAGE: &str = "registry.example.com/telo-agent@sha256:1111111111111111111111111111111111111111111111111111111111111111";
 const INDEX: &str = "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 const NEXT: &str = "registry.example.com/telo-agent@sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 
-/// The chart's Deployment of the agent, running `image`, and the agent's pod of it.
+/// The chart's Deployment of the agent, running `image`, and the agent's pod of it. Its name is the chart's to choose:
+/// neither the Helm release's nor the namespace's.
 pub(crate) fn installed(fake: &FakeCluster, image: &str) {
     let deployment = json!({
-        "metadata": { "name": "telo-agent" },
+        "metadata": { "name": DEPLOYMENT },
         "spec": {
             "replicas": 1,
-            "selector": { "matchLabels": { "app.kubernetes.io/instance": "telo-agent" } },
+            "selector": { "matchLabels": { "app.kubernetes.io/instance": "acme" } },
             "strategy": { "type": "RollingUpdate", "rollingUpdate": { "maxSurge": 1, "maxUnavailable": 0 } },
             "template": {
                 "metadata": { "annotations": { IMAGE_ANNOTATION: image, RELEASE_ANNOTATION: crate::version() } },
@@ -26,14 +28,14 @@ pub(crate) fn installed(fake: &FakeCluster, image: &str) {
         },
     });
     fake.put(&Resource::deployments(), Some(OWN), deployment);
-    let replica_set = json!({ "metadata": { "name": "telo-agent-5d4f", "ownerReferences": [{ "kind": "Deployment", "name": "telo-agent" }] } });
+    let replica_set = json!({ "metadata": { "name": "acme-agent-5d4f", "ownerReferences": [{ "kind": "Deployment", "name": DEPLOYMENT }] } });
     fake.put(&Resource::replica_sets(), Some(OWN), replica_set);
     let pod = json!({
         "metadata": {
-            "name": "telo-agent-5d4f-x1",
-            "labels": { "app.kubernetes.io/instance": "telo-agent" },
+            "name": "acme-agent-5d4f-x1",
+            "labels": { "app.kubernetes.io/instance": "acme" },
             "annotations": { IMAGE_ANNOTATION: image },
-            "ownerReferences": [{ "kind": "ReplicaSet", "name": "telo-agent-5d4f" }],
+            "ownerReferences": [{ "kind": "ReplicaSet", "name": "acme-agent-5d4f" }],
         },
         "status": { "phase": "Running", "conditions": [{ "type": "Ready", "status": "True" }] },
     });
@@ -42,15 +44,25 @@ pub(crate) fn installed(fake: &FakeCluster, image: &str) {
 
 /// The Deployment as the API server merges what the agent applied into the chart's.
 fn rolled_to(fake: &FakeCluster, image: &str) {
-    fake.edit(&Resource::deployments(), Some(OWN), "telo-agent", |deployment| {
+    fake.edit(&Resource::deployments(), Some(OWN), DEPLOYMENT, |deployment| {
         deployment["spec"]["template"]["spec"]["containers"][0]["image"] = json!(image);
         deployment["spec"]["template"]["metadata"]["annotations"][IMAGE_ANNOTATION] = json!(image);
     });
 }
 
 fn next_pod(fake: &FakeCluster, status: Value) {
+    pod_of(fake, DEPLOYMENT, "acme-agent-77aa", "acme-agent-77aa-y2", status);
+}
+
+/// A pod of the release running the next image, of Deployment `deployment`.
+fn pod_of(fake: &FakeCluster, deployment: &str, replica_set: &str, name: &str, status: Value) {
+    let owned = json!({ "metadata": { "name": replica_set, "ownerReferences": [{ "kind": "Deployment", "name": deployment }] } });
+    fake.put(&Resource::replica_sets(), Some(OWN), owned);
     let pod = json!({
-        "metadata": { "name": "telo-agent-77aa-y2", "labels": { "app.kubernetes.io/instance": "telo-agent" }, "annotations": { IMAGE_ANNOTATION: NEXT } },
+        "metadata": {
+            "name": name, "labels": { "app.kubernetes.io/instance": "acme" }, "annotations": { IMAGE_ANNOTATION: NEXT },
+            "ownerReferences": [{ "kind": "ReplicaSet", "name": replica_set }],
+        },
         "status": status,
     });
     fake.put(&Resource::pods(), Some(OWN), pod);
@@ -92,12 +104,12 @@ fn the_next_image_is_the_releases_index_in_the_repository_the_agent_is_pulled_fr
 async fn the_agent_moves_its_own_deployment_reads_how_the_next_release_stands_and_moves_it_back() {
     let fake = FakeCluster::start().await;
     installed(&fake, IMAGE);
-    let replacement = ClusterReplacement::new(fake.cluster(), OWN, "telo-agent-5d4f-x1", IMAGE);
+    let replacement = ClusterReplacement::new(fake.cluster(), OWN, "acme-agent-5d4f-x1", IMAGE);
     assert_eq!(replacement.successor().await.unwrap(), None);
     fake.clear_writes();
     replacement.start_successor(&session(&fake), &successor()).await.unwrap();
-    assert_eq!(fake.writes(), ["PATCH /apis/apps/v1/namespaces/telo-agent/deployments/telo-agent"]);
-    let applied = fake.object(&Resource::deployments(), Some(OWN), "telo-agent").unwrap();
+    assert_eq!(fake.writes(), ["PATCH /apis/apps/v1/namespaces/telo-agent/deployments/acme-agent"]);
+    let applied = fake.object(&Resource::deployments(), Some(OWN), DEPLOYMENT).unwrap();
     assert_eq!(applied["spec"]["template"]["spec"]["containers"][0]["image"], NEXT);
     assert_eq!(applied["spec"]["template"]["metadata"]["annotations"][RELEASE_ANNOTATION], "0.200.0");
     // As the API server keeps it, the chart's fields beside what was applied.
@@ -108,19 +120,23 @@ async fn the_agent_moves_its_own_deployment_reads_how_the_next_release_stands_an
         "reason": "ImagePullBackOff", "message": "Back-off pulling image \"registry.example.com/telo-agent@sha256:eee\"",
     } } }] });
     next_pod(&fake, waiting);
-    let said = "the next release's pod telo-agent-77aa-y2 waits: ImagePullBackOff (Back-off pulling image \
+    let said = "the next release's pod acme-agent-77aa-y2 waits: ImagePullBackOff (Back-off pulling image \
                 \"registry.example.com/telo-agent@sha256:eee\")";
     assert_eq!(replacement.successor().await.unwrap(), Some((true, said.into())));
+    // The Deployment an upgrade renamed this one from or to selects the same pods: one of its own says nothing here.
+    let ready = json!({ "phase": "Running", "conditions": [{ "type": "Ready", "status": "True" }] });
+    pod_of(&fake, "acme", "acme-66bb", "acme-66bb-z3", ready);
+    assert_eq!(replacement.successor().await.unwrap(), Some((true, said.into())));
     // A rollout past its deadline goes on no more.
-    fake.set_status(&Resource::deployments(), Some(OWN), "telo-agent", json!({ "conditions": [
+    fake.set_status(&Resource::deployments(), Some(OWN), DEPLOYMENT, json!({ "conditions": [
         { "type": "Progressing", "status": "False", "reason": "ProgressDeadlineExceeded" },
     ] }));
     assert_eq!(replacement.successor().await.unwrap(), Some((false, said.into())));
     // Given up, the image and the annotations are put back.
     fake.clear_writes();
     replacement.remove_successor().await.unwrap();
-    assert_eq!(fake.writes(), ["PATCH /apis/apps/v1/namespaces/telo-agent/deployments/telo-agent"]);
-    let back = fake.object(&Resource::deployments(), Some(OWN), "telo-agent").unwrap();
+    assert_eq!(fake.writes(), ["PATCH /apis/apps/v1/namespaces/telo-agent/deployments/acme-agent"]);
+    let back = fake.object(&Resource::deployments(), Some(OWN), DEPLOYMENT).unwrap();
     assert_eq!(back["spec"]["template"]["spec"]["containers"][0]["image"], IMAGE);
     assert_eq!(back["spec"]["template"]["metadata"]["annotations"][IMAGE_ANNOTATION], IMAGE);
     assert_eq!(back["spec"]["template"]["metadata"]["annotations"][RELEASE_ANNOTATION], crate::version());
@@ -129,14 +145,14 @@ async fn the_agent_moves_its_own_deployment_reads_how_the_next_release_stands_an
     rolled_to(&fake, NEXT);
     next_pod(&fake, json!({ "phase": "Running", "conditions": [{ "type": "Ready", "status": "True" }] }));
     let ready = replacement.successor().await.unwrap();
-    assert_eq!(ready, Some((true, "the next release's pod telo-agent-77aa-y2 is ready".into())));
+    assert_eq!(ready, Some((true, "the next release's pod acme-agent-77aa-y2 is ready".into())));
 }
 
 #[tokio::test]
 async fn an_agent_updated_by_hand_holds_and_moves_nothing() {
     let fake = FakeCluster::start().await;
     installed(&fake, IMAGE);
-    let replacement: Rc<dyn Replacement> = Rc::new(ClusterReplacement::new(fake.cluster(), OWN, "telo-agent-5d4f-x1", IMAGE));
+    let replacement: Rc<dyn Replacement> = Rc::new(ClusterReplacement::new(fake.cluster(), OWN, "acme-agent-5d4f-x1", IMAGE));
     let directory = tempfile::tempdir().unwrap();
     let state = crate::agent_state::AgentState::directory(directory.path());
     let ledger: Rc<dyn crate::ledger::Ledger> = Rc::new(crate::ledger::MemoryLedger::default());
@@ -179,14 +195,14 @@ async fn an_agent_installed_by_tag_is_put_back_by_the_digest_its_pod_runs() {
     let fake = FakeCluster::start().await;
     let tag = "registry.example.com/telo-agent:0.150.0";
     installed(&fake, tag);
-    let replacement = ClusterReplacement::new(fake.cluster(), OWN, "telo-agent-5d4f-x1", tag);
+    let replacement = ClusterReplacement::new(fake.cluster(), OWN, "acme-agent-5d4f-x1", tag);
     // A pod whose runtime names no digest: nothing moves, since nothing could be put back.
     fake.clear_writes();
     let refused = replacement.start_successor(&session(&fake), &successor()).await.unwrap_err();
     assert!(refused.contains("install the chart with image.digest set"), "{refused}");
     assert_eq!(fake.writes(), Vec::<String>::new());
     let image_id = "registry.example.com/telo-agent@sha256:1111111111111111111111111111111111111111111111111111111111111111";
-    fake.edit(&Resource::pods(), Some(OWN), "telo-agent-5d4f-x1", |pod| {
+    fake.edit(&Resource::pods(), Some(OWN), "acme-agent-5d4f-x1", |pod| {
         pod["status"]["containerStatuses"] = json!([{ "name": "agent", "imageID": image_id }]);
     });
     replacement.start_successor(&session(&fake), &successor()).await.unwrap();
@@ -195,7 +211,7 @@ async fn an_agent_installed_by_tag_is_put_back_by_the_digest_its_pod_runs() {
     rolled_to(&fake, NEXT);
     replacement.remove_successor().await.unwrap();
     // Put back by digest, which the confinement admits where the tag it was installed by is refused.
-    let back = fake.object(&Resource::deployments(), Some(OWN), "telo-agent").unwrap();
+    let back = fake.object(&Resource::deployments(), Some(OWN), DEPLOYMENT).unwrap();
     assert_eq!(back["spec"]["template"]["spec"]["containers"][0]["image"], IMAGE);
     assert_eq!(back["spec"]["template"]["metadata"]["annotations"][IMAGE_ANNOTATION], IMAGE);
     // And that is this agent's own image: no successor, and nothing more to put back.

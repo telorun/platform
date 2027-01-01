@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.51.2 - 2027-01-01
+### Fixed
+* The README warns that Studio, connected by URL, deletes the files of `WORKSPACE_DIR` the editor does not hold, and says a control plane supplies the variable.
+
 ## 0.51.1 - 2026-12-31
 ### Fixed
 * The image telorun/authoring-agent can be pulled at the current version again: 0.51.0 was released without one.

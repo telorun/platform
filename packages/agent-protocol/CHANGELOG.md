@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.1 - 2027-01-01
+### Fixed
+* The README says which agents list the feature `controlPlaneHosts`: those whose edge answers the control plane's hosts, so no agent in a cluster.
+
 ## 0.7.0 - 2026-12-30
 ### Added
 * Feature needClaims: desired need claims, their sealed values and need offerings in reports, and facts.suppliedNeeds.

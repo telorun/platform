@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.11.0 - 2027-01-01
+### Added
+* The agent in a cluster leaves its control plane's hosts to that chart, keeps the encryption key, and is named as the agent:
+
+  - Its Deployment, ConfigMap, Role and NetworkPolicy are `<release>-agent`, or the release's name where that ends in `agent`; the upgrade that renames it leaves no agent until the new pod runs.
+
+  - It makes no `control-plane-…` routes any more, and removes an earlier one once another programmed route leads its hosts to the same Service at a shared address or on the same Gateway.
+
+  - The target's detail `controlPlaneRoutes` is gone: read route health with `kubectl get httproute,ingress`.
+
+  - `telo-agent encryption-key-secret` gives an empty Secret the control plane's encryption key, and never changes one it holds.
+### Fixed
+* An agent updating itself in a cluster no longer takes a pod of another Deployment of its Helm release for its next release.
+
 ## 0.10.0 - 2026-12-30
 ### Added
 * Docker, systemd and Kubernetes targets and This computer host need offerings, and instances have a user name:

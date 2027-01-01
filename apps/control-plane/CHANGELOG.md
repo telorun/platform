@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.2 - 2027-01-01
+### Fixed
+* A control plane on PostgreSQL upgrades to a release that adds tables, instead of ending with `relation "need_offerings" does not exist` while it backs the store up.
+
 ## 0.10.1 - 2026-12-31
 ### Fixed
 * A module on the Auto telo version runs again in the Studio a control plane serves: it asks for the telo release it bundles, not X+unreleased.

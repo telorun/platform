@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DirectoryNotFoundError } from "../loader/adapters/directory-not-found";
 import { pathDirname, pathJoin } from "../loader/paths";
 import type { Workspace, WorkspaceAdapter } from "../model";
-import { useDeployControlPlanes, type DeployControlPlane } from "./control-planes";
+import type { DeployControlPlane } from "./control-planes";
 import {
   chooseDeployTelo,
   deployEnvironments,
@@ -46,6 +46,34 @@ export interface DeployContext {
 
 export const OTHER = "other";
 
+/** A Select's value may not be empty, and a stage may be called anything `OTHER` or another choice is. */
+const environmentKey = (stage: string | null): string => (stage === null ? "default" : `stage:${stage}`);
+
+/** The context by what it says: the editor makes another object at every render, and each effect here starts over at a
+ *  new one, which would end the progress of a deploy that is running. */
+function useSteadyContext(given: DeployContext | null): Omit<DeployContext, "workspace" | "editedTelo"> | null {
+  const latest = useRef(given);
+  useEffect(() => {
+    latest.current = given;
+  }, [given]);
+  const present = given !== null;
+  const { name, version, manifestPath } = given?.application ?? { name: "", version: undefined, manifestPath: "" };
+  const rootDir = given?.rootDir ?? "";
+  const storage = given?.storage ?? "browser";
+  return useMemo(
+    () =>
+      present
+        ? {
+            application: { name, manifestPath, ...(version !== undefined ? { version } : {}) },
+            rootDir,
+            storage,
+            adapter: () => latest.current?.adapter() ?? null,
+          }
+        : null,
+    [present, name, version, manifestPath, rootDir, storage],
+  );
+}
+
 export interface EnvironmentChoice extends DeployEnvironment {
   key: string;
 }
@@ -55,7 +83,17 @@ export type BuildState =
   | { status: "ready"; archive: WorkspaceSource; commit: WorkspaceCommit }
   | { status: "refused"; message: string };
 
-export type PlanState = { status: "idle" } | { status: "reading" } | { status: "ready"; plan: DeployPlan; isolated: boolean | null } | { status: "failed"; message: string; projects?: readonly Project[] };
+export type ReadPlan =
+  | { status: "ready"; plan: DeployPlan; isolated: boolean | null }
+  | { status: "failed"; message: string; projects?: readonly Project[] };
+
+/** `last` is what was read before the destination changed: shown until the next is read, never deployed. */
+export type PlanState = { status: "idle" } | { status: "reading"; last: ReadPlan | null } | ReadPlan;
+
+function lastRead(state: PlanState): ReadPlan | null {
+  if (state.status === "idle") return null;
+  return state.status === "reading" ? state.last : state;
+}
 
 export type RunState =
   | { status: "idle" }
@@ -87,8 +125,8 @@ async function fileExists(adapter: WorkspaceAdapter, path: string): Promise<bool
 
 const messageOf = (error: unknown): string => deployRefusalWords(error);
 
-export function useDeployDialog(context: DeployContext | null, open: boolean) {
-  const controlPlanes = useDeployControlPlanes();
+export function useDeployDialog(given: DeployContext | null, open: boolean, controlPlanes: readonly DeployControlPlane[]) {
+  const context = useSteadyContext(given);
   const [marker, setMarker] = useState<MarkerFile | null>(null);
   const [fatal, setFatal] = useState<string | null>(null);
   const [remoteStages, setRemoteStages] = useState<string[]>([]);
@@ -155,7 +193,7 @@ export function useDeployDialog(context: DeployContext | null, open: boolean) {
   }, [open, block, clientOf]);
 
   const environments = useMemo<EnvironmentChoice[]>(
-    () => deployEnvironments(block.settings, remoteStages).map((env) => ({ ...env, key: `${env.stage ?? ""}` })),
+    () => deployEnvironments(block.settings, remoteStages).map((env) => ({ ...env, key: environmentKey(env.stage) })),
     [block.settings, remoteStages],
   );
 
@@ -229,7 +267,7 @@ export function useDeployDialog(context: DeployContext | null, open: boolean) {
       return;
     }
     const control = new AbortController();
-    setPlanState({ status: "reading" });
+    setPlanState((prev) => ({ status: "reading", last: lastRead(prev) }));
     const adapter = context.adapter();
     const markerDir = pathDirname(marker.path);
     const wanted: DeployDestination = { stage: destination.env.stage, project: destination.project };
@@ -262,7 +300,7 @@ export function useDeployDialog(context: DeployContext | null, open: boolean) {
     return () => control.abort();
   }, [open, context, destinationClient, destination, appPath, marker, block.problems.length]);
 
-  const telo = context ? chooseDeployTelo(block.telo, appPath, context.editedTelo) : null;
+  const telo = given ? chooseDeployTelo(block.telo, appPath, given.editedTelo) : null;
 
   const blocker: string | null = useMemo(() => {
     if (block.problems.length > 0) return `telo-workspace.yaml cannot be read for deploying:\n${block.problems.join("\n")}`;
@@ -354,6 +392,7 @@ export function useDeployDialog(context: DeployContext | null, open: boolean) {
     setFrom,
     fromChoices,
     planState,
+    shownPlan: lastRead(planState),
     chooseProject: setChosenProject,
     telo,
     blocker,

@@ -67,12 +67,15 @@ encryptionKey:
 blobs:
   # file:///… or s3://bucket[/prefix][?endpoint=<url>&region=<region>]; the claim's blobs/ where unset.
   url: ""
-  # A Secret whose keys (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, …) the control plane is given as they are.
+  # A Secret whose keys (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, …) the control plane is given as they are, for the
+  # blobs alone.
   existingSecret: ""
 
 backups:
   # As blobs.url; the claim's backups/ where unset.
   url: ""
+  # A Secret with the same keys, for the backups alone; required with an s3:// url.
+  existingSecret: ""
 
 # The claim the state directory is on, while anything is kept in files.
 persistence:

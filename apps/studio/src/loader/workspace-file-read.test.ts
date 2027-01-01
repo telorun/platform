@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fileMapAdapter } from "../run/__tests__/file-map-adapter";
+import { fileMapAdapter } from "../test-support/file-map-adapter";
 import { workspaceFileRead } from "./workspace-file-read";
 
 describe("workspaceFileRead", () => {

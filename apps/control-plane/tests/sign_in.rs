@@ -458,14 +458,164 @@ async fn an_unlisted_origin_gets_no_redirect_and_no_token_and_removing_one_ends_
 
 /// A password account's link, used to set its password.
 async fn with_password(running: &Running, studio: &Studio<'_>, email: &str, role: &str, password: &str) -> String {
-    let arguments = UserArguments { email: email.to_owned(), role: Some(role.to_owned()), ..UserArguments::default() };
-    let invited = add_user(&running.host.store, &running.host.tokens, &arguments).await.unwrap().unwrap();
-    let invite = query(&Url::parse(&invited.link).unwrap(), "invite").unwrap();
+    let invite = invited(running, email, role).await;
     let set = studio
         .post("/sign-in", &[("invite", &invite), ("password", password), ("password_again", password)], &[])
         .await;
     assert_eq!(set.status, 200, "{}", page_text(&set));
     invite
+}
+
+/// A password account `users add` makes, and its set-password link's token.
+async fn invited(running: &Running, email: &str, role: &str) -> String {
+    let arguments = UserArguments { email: email.to_owned(), role: Some(role.to_owned()), ..UserArguments::default() };
+    add_user(&running.host.store, &running.host.tokens, &arguments).await.unwrap().unwrap().token
+}
+
+/// Where Studio opening a set-password link is sent: the page, with the authorization begun and the link's token.
+async fn begun_with(studio: &Studio<'_>, redirect: &str, invite: &str) -> Url {
+    let answer = studio.get(&studio.authorize_path(redirect, &[("invite", invite)]), &[]).await;
+    assert_eq!(answer.status, 303, "{}", page_text(&answer));
+    let at = Url::parse(&location(&answer)).unwrap();
+    assert_eq!((at.path(), query(&at, "invite").as_deref()), ("/sign-in", Some(invite)));
+    at
+}
+
+async fn page_at(studio: &Studio<'_>, at: &Url) -> Answered {
+    studio.get(&format!("{}?{}", at.path(), at.query().unwrap()), &[]).await
+}
+
+/// The set-password form sent, with the authorization `at` names.
+async fn password_set(studio: &Studio<'_>, at: &Url, password: &str, again: &str) -> Answered {
+    let (request, invite) = (query(at, "request").unwrap(), query(at, "invite").unwrap());
+    studio
+        .post(
+            "/sign-in",
+            &[("request", &request), ("invite", &invite), ("password", password), ("password_again", again)],
+            &[],
+        )
+        .await
+}
+
+/// Where **Open Studio** leads on a page; `None` where it has no such button.
+fn opens_studio(page: &str) -> Option<&str> {
+    let (_, rest) = page.split_once("<a class=\"button\" href=\"")?;
+    rest.split_once("\">Open Studio</a>").map(|(href, _)| href)
+}
+
+// codeql[rust/hard-coded-cryptographic-value] a test's password.
+const PASSWORD: &str = "correct horse battery staple";
+
+#[tokio::test]
+async fn a_set_password_link_opened_in_studio_sets_the_password_and_signs_in_as_that_account() {
+    for own_host in [None, Some("https://studio.example.org")] {
+        let mut options = Options::default();
+        options.variables.extend(own_host.map(|url| ("TELO_CONTROL_PLANE_STUDIO_URL", url.to_owned())));
+        let running = Running::start(options).await.unwrap();
+        let studio = Studio::new(&running);
+        let invite = invited(&running, "ana@example.com", "viewer").await;
+        let redirect = format!("{}/", own_host.unwrap_or(&running.address));
+        let at = begun_with(&studio, &redirect, &invite).await;
+        let shown = page_at(&studio, &at).await;
+        let page = page_text(&shown);
+        assert_eq!(shown.status, 200);
+        assert!(!shown.headers.contains_key("set-cookie"));
+        let words = "<p>Choose the password ana@example.com signs in with. You are then signed in to localhost as \
+                     ana@example.com; any other sign-in to it in this browser ends.</p>";
+        assert!(page.contains(words) && page.contains(">Set password and sign in</button>"), "{page}");
+        // codeql[rust/hard-coded-cryptographic-value] a test of the length rule.
+        for (password, again, why) in [(PASSWORD, "another", "The two passwords differ."), ("short", "short", "12")] {
+            let refused = password_set(&studio, &at, password, again).await;
+            let page = page_text(&refused);
+            assert_eq!(refused.status, 400, "{page}");
+            assert!(page.split("role=\"alert\">").nth(1).unwrap().split("</p>").next().unwrap().contains(why), "{page}");
+            for name in ["request", "invite"] {
+                let field = format!("name=\"{name}\" value=\"{}\"", query(&at, name).unwrap());
+                assert!(page.contains(&field), "{field}: {page}");
+            }
+        }
+        let answer = password_set(&studio, &at, PASSWORD, PASSWORD).await;
+        assert_eq!(answer.status, 303, "{}", page_text(&answer));
+        let back = Url::parse(&location(&answer)).unwrap();
+        assert!(back.as_str().starts_with(&redirect), "{back}");
+        assert_eq!(query(&back, "state").as_deref(), Some("s1"));
+        let issued = studio.exchange(&query(&back, "code").unwrap(), &redirect).await.ok();
+        let who = studio.call("access", &text(&issued, "access_token")).await.ok();
+        assert_eq!((&who["principal"]["name"], &who["role"]), (&json!("ana@example.com"), &json!("viewer")), "{who}");
+        // Single use, whichever authorization it comes with.
+        let again = begun_with(&studio, &redirect, &invite).await;
+        assert_eq!(password_set(&studio, &again, PASSWORD, PASSWORD).await.status, 410);
+        studio.signed_in(&[("email", "ana@example.com"), ("password", PASSWORD)]).await;
+    }
+}
+
+#[tokio::test]
+async fn a_set_password_link_whose_authorization_is_over_still_sets_the_password() {
+    let running = Running::sqlite().await;
+    let studio = Studio::new(&running);
+    let request = studio.begun(&studio.url("/")).await;
+    running.forward(10 * MINUTE);
+    let invite = invited(&running, "ana@example.com", "viewer").await;
+    running.forward(6 * MINUTE);
+    let at = Url::parse(&studio.url(&format!("/sign-in?{}", form(&[("request", &request), ("invite", &invite)])))).unwrap();
+    let page = page_text(&page_at(&studio, &at).await);
+    assert!(page.contains("<p>Choose the password ana@example.com signs in with.</p>"), "{page}");
+    assert!(page.contains(">Set password</button>"), "{page}");
+    let set = password_set(&studio, &at, PASSWORD, PASSWORD).await;
+    assert_eq!(set.status, 200);
+    assert!(page_text(&set).contains("<h1>Your password is set</h1>"), "{}", page_text(&set));
+    studio.signed_in(&[("email", "ana@example.com"), ("password", PASSWORD)]).await;
+}
+
+#[tokio::test]
+async fn the_page_of_a_set_password_and_of_a_used_link_open_studio_where_it_is_served() {
+    let own_host = ("TELO_CONTROL_PLANE_STUDIO_URL", "https://studio.example.org");
+    let off = ("TELO_CONTROL_PLANE_STUDIO_ENABLED", "false");
+    for (variable, embedded) in [(None, true), (Some(own_host), true), (Some(off), true), (None, false), (Some(own_host), false)] {
+        let mut options = Options { studio_embedded: Some(embedded), ..Options::default() };
+        options.variables.extend(variable.map(|(name, value)| (name, value.to_owned())));
+        let running = Running::start(options).await.unwrap();
+        let studio = Studio::new(&running);
+        let invite = invited(&running, "ana@example.com", "admin").await;
+        let fields = [("invite", invite.as_str()), ("password", PASSWORD), ("password_again", PASSWORD)];
+        let set = studio.post("/sign-in", &fields, &[]).await;
+        let used = studio.get(&format!("/sign-in?invite={invite}"), &[]).await;
+        assert_eq!((set.status, used.status), (200, 410));
+        let own = format!("{}/", running.address);
+        let expected = match variable {
+            _ if !embedded => None,
+            None => Some(own.as_str()),
+            Some(given) if given == own_host => Some("https://studio.example.org/"),
+            Some(_) => None,
+        };
+        let (set, used) = (page_text(&set), page_text(&used));
+        assert_eq!((opens_studio(&set), opens_studio(&used)), (expected, expected), "{set} {used}");
+        assert!(used.contains("If you just set it, sign in with it."), "{used}");
+        assert_eq!(set.contains("Studio desktop"), expected.is_none(), "{set}");
+    }
+}
+
+#[tokio::test]
+async fn a_set_password_link_of_another_control_plane_is_refused() {
+    let (running, other) = (Running::sqlite().await, Running::sqlite().await);
+    let studio = Studio::new(&running);
+    invited(&running, "ana@example.com", "viewer").await;
+    let foreign = invited(&other, "ana@example.com", "admin").await;
+    let at = begun_with(&studio, &studio.url("/"), &foreign).await;
+    assert_eq!(page_at(&studio, &at).await.status, 410);
+    assert_eq!(password_set(&studio, &at, PASSWORD, PASSWORD).await.status, 410);
+}
+
+#[tokio::test]
+async fn a_blocked_account_s_set_password_link_signs_nobody_in() {
+    let running = Running::sqlite().await;
+    let studio = Studio::new(&running);
+    let invite = invited(&running, "ana@example.com", "viewer").await;
+    block_user(&running.host.store, "ana@example.com").await.unwrap().unwrap();
+    let at = begun_with(&studio, &studio.url("/"), &invite).await;
+    let answer = password_set(&studio, &at, PASSWORD, PASSWORD).await;
+    assert_eq!((answer.status, location(&answer).as_str()), (403, ""));
+    assert!(page_text(&answer).contains("<p>Your account on localhost is blocked.</p>"), "{}", page_text(&answer));
 }
 
 #[tokio::test]
@@ -486,8 +636,7 @@ async fn an_invite_works_once_for_15_minutes_and_removing_the_user_ends_every_si
     };
     let invited = add_user(&running.host.store, &running.host.tokens, &late).await.unwrap().unwrap();
     running.forward(15 * MINUTE);
-    let link = invited.link.strip_prefix(&running.address).unwrap();
-    assert_eq!(studio.get(link, &[]).await.status, 410);
+    assert_eq!(studio.get(&format!("/sign-in?invite={}", invited.token), &[]).await.status, 410);
     let lines = listed_users(&running.host.store).await.unwrap();
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(
@@ -2091,6 +2240,28 @@ async fn a_password_an_earlier_release_set_on_a_provider_account_signs_in_only_o
 }
 
 #[tokio::test]
+async fn a_set_password_link_never_goes_to_the_provider_and_signs_no_provider_account_in() {
+    let provider = Provider::start().await;
+    let world = world(&[&provider], provider.hosts()).await;
+    let (studio, host) = (Studio::new(&world.running), &world.running.host);
+    world.add(Kind::Google, open(|_| {})).await.unwrap();
+    let tokens = studio_tokens(&studio, &provider, "Google", google("g-1", "ana@gmail.com", None)).await;
+    let id = text(&studio.call("access", &tokens.access).await.ok()["principal"], "id");
+    // The link of an earlier release's `users reset`; with no password account, a sign-in goes straight to Google.
+    let (invite, _) = telo_control_plane::in_write!(&host.store, tx => {
+        let account = account_by_id(&tx, &id).await?.unwrap();
+        telo_control_plane::identity::accounts::invite(&tx, &host.tokens, &account).await
+    })
+    .unwrap();
+    assert_ne!(authorized_to(&studio).await.path(), "/sign-in");
+    let at = begun_with(&studio, &studio.url("/"), &invite).await;
+    let page = page_text(&page_at(&studio, &at).await);
+    assert!(page.contains(">Set password</button>"), "{page}");
+    let set = password_set(&studio, &at, PASSWORD, PASSWORD).await;
+    assert_eq!((set.status, location(&set).as_str()), (200, ""), "{}", page_text(&set));
+}
+
+#[tokio::test]
 async fn users_add_tells_that_the_account_it_took_over_is_blocked() {
     let provider = Provider::start().await;
     let world = world(&[&provider], provider.hosts()).await;
@@ -2331,4 +2502,23 @@ async fn a_device_signed_in_with_terms_set_has_its_account_keep_the_version_the_
     let version = running.host.terms.as_ref().unwrap().version.clone();
     let owner = telo_control_plane::in_read!(&running.host.store, tx => telo_control_plane::identity::accounts::owner(&tx).await).unwrap();
     assert_eq!(owner.terms_version.as_deref(), Some(version.as_str()));
+}
+
+#[tokio::test]
+async fn a_set_password_link_that_signs_in_shows_the_terms_and_its_account_keeps_their_version() {
+    let (_directory, file) = terms_file("Store no secrets.");
+    let mut options = Options::default();
+    options.variables.push(("TELO_CONTROL_PLANE_TERMS_FILE", file.display().to_string()));
+    let running = Running::start(options).await.unwrap();
+    let studio = Studio::new(&running);
+    let invite = invited(&running, "ana@example.com", "viewer").await;
+    let at = begun_with(&studio, &studio.url("/"), &invite).await;
+    let page = page_text(&page_at(&studio, &at).await);
+    assert!(page.contains("By signing in you accept the Terms of localhost.") && page.contains("Store no secrets."), "{page}");
+    assert_eq!(password_set(&studio, &at, PASSWORD, PASSWORD).await.status, 303);
+    let account = telo_control_plane::in_read!(&running.host.store, tx => {
+        telo_control_plane::identity::accounts::account_by_email(&tx, "ana@example.com").await
+    });
+    let version = running.host.terms.as_ref().unwrap().version.clone();
+    assert_eq!(account.unwrap().unwrap().terms_version, Some(version));
 }

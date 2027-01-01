@@ -1,5 +1,5 @@
-import { DirectoryNotFoundError } from "../../loader/adapters/directory-not-found";
-import type { DirEntry, WorkspaceAdapter } from "../../model";
+import { DirectoryNotFoundError } from "../loader/adapters/directory-not-found";
+import type { DirEntry, WorkspaceAdapter } from "../model";
 
 /** A workspace held in a map of absolute paths to text, for tests. A path in
  *  `unreadable` is listed but its read fails, as a file without read

@@ -1,0 +1,4 @@
+units:
+  apps/agent: Fixed
+body: In a cluster, a deployment whose app keeps exiting says the last lines the app
+  wrote, which went with its pods before.

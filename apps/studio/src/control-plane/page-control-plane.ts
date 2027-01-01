@@ -50,14 +50,26 @@ async function named(text: unknown, source: string, fetchImpl: typeof fetch): Pr
 /** The sign-in code a control plane hands over in the fragment
  *  (`#sign-in-code=tsc_…`), and the fragment left once it is taken out. */
 export function signInCodeOf(hash: string): { code: string; rest: string } | null {
+  const taken = takenFromFragment(hash, "sign-in-code");
+  return taken && { code: taken.value, rest: taken.rest };
+}
+
+/** The token of a set-password link (`#set-password=tin_…`), and the fragment
+ *  left once it is taken out. */
+export function setPasswordTokenOf(hash: string): { token: string; rest: string } | null {
+  const taken = takenFromFragment(hash, "set-password");
+  return taken && { token: taken.value, rest: taken.rest };
+}
+
+function takenFromFragment(hash: string, name: string): { value: string; rest: string } | null {
   const fragment = hash.startsWith("#") ? hash.slice(1) : hash;
   if (fragment === "") return null;
   const params = new URLSearchParams(fragment);
-  const code = params.get("sign-in-code");
-  if (!code) return null;
-  params.delete("sign-in-code");
+  const value = params.get(name);
+  if (!value) return null;
+  params.delete(name);
   const rest = params.toString();
-  return { code, rest: rest === "" ? "" : `#${rest}` };
+  return { value, rest: rest === "" ? "" : `#${rest}` };
 }
 
 const REDIRECT_PARAMS = ["code", "state", "iss", "error", "error_description", "error_uri"] as const;

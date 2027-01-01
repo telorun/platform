@@ -848,9 +848,18 @@ fn pod_log(state: &Arc<Mutex<State>>, path: &str, query: &BTreeMap<String, Strin
     };
     let key = (namespace.clone(), pod.clone());
     let mut state = state.lock().unwrap();
-    let there = state.objects.contains_key(&("v1".to_owned(), "pods".to_owned(), Some(namespace), pod));
-    if !there {
+    let Some(object) = state.objects.get(&("v1".to_owned(), "pods".to_owned(), Some(namespace), pod)) else {
         return Response::builder().status(StatusCode::NOT_FOUND).body(Body::empty()).unwrap();
+    };
+    let app = &object["status"]["containerStatuses"][0];
+    let (ended, again) = (app["lastState"]["terminated"].is_object(), app["state"]["running"].is_object());
+    let previous = query.get("previous").map(String::as_str) == Some("true");
+    if previous && !ended {
+        return Response::builder().status(StatusCode::BAD_REQUEST).body(Body::empty()).unwrap();
+    }
+    if !previous && ended && again && query.get("follow").is_none() {
+        // What a test wrote is the run's that ended; the one there now wrote nothing yet.
+        return Response::builder().status(StatusCode::OK).body(Body::empty()).unwrap();
     }
     let since = query.get("sinceTime").cloned().unwrap_or_default();
     let mut lines: Vec<String> = state.logs.get(&key).cloned().unwrap_or_default();

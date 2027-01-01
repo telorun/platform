@@ -265,7 +265,10 @@ connection, so a cluster of a thousand environments holds a few dozen connection
   selects, within the configuration's `limits` and the target's settings. A version is
   rolled out only where there is room for all of its instances and one more beside them.
 - **Output** comes from the cluster's pod log API, and only while a pod is there: a pod
-  that was removed takes its output with it. The API gives stdout and stderr together, so
+  that was removed takes its output with it. An app that exits before it is healthy has its
+  pods removed with the failed rollout, so the last lines it wrote (20 at most, 1000
+  characters, its secret values left out) are kept as the deployment's `error.detail`:
+  `telo deploy` prints them and Studio shows them under the failed deployment. The API gives stdout and stderr together, so
   every line is shown as stdout, at the time the cluster read it.
 - **Health**: a pod is ready once `/readyz` answers; whether the main port accepts
   connections is not part of it, as it is on a machine.
@@ -831,8 +834,8 @@ plane a PostgreSQL of its own instead: `--set database.cnpg.enabled=true` (see
 | `database.existingSecret`, `.existingSecretKey` | A Secret holding the URL of a PostgreSQL you run (under `url` unless the key says otherwise). |
 | `database.existingCaSecret`, `.existingCaSecretKey` | A Secret holding the authorities that PostgreSQL's certificate is verified by, where no public one vouches for it (under `ca.crt`). |
 | `encryptionKey.existingSecret`, `.existingSecretKey` | A Secret holding the encryption key (under `key`). Where unset, the chart keeps one beside a PostgreSQL: see [The encryption key](#the-encryption-key). |
-| `blobs.url`, `blobs.existingSecret` | Where content is kept (`s3://…`), and a Secret whose keys (`AWS_ACCESS_KEY_ID`, …) the control plane is given as they are; the share relay is given them only while `backups.url` is on `s3://`, and never the session agent's Secret. |
-| `backups.url` | Where backups go. |
+| `blobs.url`, `blobs.existingSecret` | Where content is kept (`s3://…`), and a Secret whose keys (`AWS_ACCESS_KEY_ID`, …) the control plane is given as they are, for the content alone; the share relay is given neither them nor the session agent's Secret. |
+| `backups.url`, `backups.existingSecret` | Where backups go, and a Secret with the same keys for the backups alone, which an `s3://` URL requires. The control plane and the share relay are given it as `TELO_CONTROL_PLANE_BACKUP_AWS_…`. |
 | `persistence.storageClass`, `.size` | The claim `<release>-control-plane-state` (`10Gi`), made while the store, blobs or backups are in files, and kept by `helm uninstall`. |
 | `name` | What people see the control plane called (`TELO_CONTROL_PLANE_NAME`); its host where left out. |
 | `trustedProxies` | The proxies whose `X-Forwarded-For` is believed: the routing layer's data plane. |
@@ -981,6 +984,7 @@ It refuses at render, naming what to set:
   or `routing.mode`;
 - a host on Ingress with no certificate;
 - `replicas` above 1 without a PostgreSQL and `s3://` blobs and backups;
+- an `s3://` `backups.url` without `backups.existingSecret`;
 - `database.cnpg.enabled` beside `database.existingSecret` or `database.existingCaSecret`, or
   with a release name above 33 characters; `database.existingCaSecret` without `database.existingSecret`;
 - `agent.update: automatic`; an `agent.enrollment.token`; and what `telo-agent` refuses.
@@ -1015,6 +1019,19 @@ a schema change is refused `schema_newer`; the way back is `restore` from that b
 `helm upgrade --reuse-values` leaves out the defaults of values newer than the installed chart,
 so setting `database.cnpg.enabled` beside it is refused: use `--reset-then-reuse-values`, or give
 your values with `-f`.
+
+Whether an upgrade interrupts the control plane depends on where it keeps its state:
+
+| Store | Blobs and backups | An upgrade |
+| --- | --- | --- |
+| PostgreSQL | both `blobs.url` and `backups.url` on `s3://` | Rolls (`RollingUpdate`): a new pod is ready before an earlier one stops, with one replica too. |
+| PostgreSQL | either one on the claim | Stops the pod, then starts the new one (`Recreate`): the claim is one pod's at a time. |
+| SQLite | anywhere | The same: `Recreate`. |
+
+So a PostgreSQL alone does not make upgrades roll; to have them, move blobs and backups to
+`s3://` as well (see [Its database](#its-database)). The upgrade that moves them may itself
+interrupt the control plane. Deployed applications keep running in every case. A stream or a
+`telo run --share` tunnel held by a pod that is replaced is closed, and its client connects again.
 
 **Uninstalling** keeps the state claim, the database (the Cluster
 `<release>-control-plane-db`, which goes on running), the encryption key's Secret and everything

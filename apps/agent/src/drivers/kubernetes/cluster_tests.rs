@@ -392,7 +392,7 @@ async fn a_real_clusters_capacity_rollout_status_and_pod_output_are_read() {
             .await;
             let pods = cluster.list(&Resource::pods(), Some(&namespace), "app=a").await.unwrap();
             let pod = pods.items[0]["metadata"]["name"].as_str().unwrap().to_owned();
-            let asked = LogAsked { container: "a", follow: false, since: None, tail: None };
+            let asked = LogAsked { container: "a", follow: false, previous: false, since: None, tail: None };
             let log = cluster.pod_log(&namespace, &pod, &asked).await.unwrap().read_to_end(1024 * 1024).await.unwrap();
             let log = String::from_utf8(log.to_vec()).unwrap();
             assert!(log.trim_end().ends_with(" ready"), "{log}");

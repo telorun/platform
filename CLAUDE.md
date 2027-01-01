@@ -14,6 +14,10 @@ submodule of `telorun/telo`.
 
 A path a guide names that does not exist here is Telo's: read it under `telo/`.
 
+## Core goal
+
+**The platform provisions apps; it never runs them. Once an app is deployed, nothing may break it except an upgrade of that app itself, and it needs nothing of the platform to run.** With the control plane and the agent upgraded, stopped, unreachable or uninstalled, for any length of time, it keeps running, comes back after a crash or a reboot, and answers at its addresses with valid certificates. Its host keeps it running, and whatever the platform leaves beside it. Only changing an app may need the platform. The platform being down is acceptable; a deployed app being down is an incident. The one exception is This computer, whose apps stop with the program that runs them. This holds for every design, change and review here: one that makes a running app depend on the platform, or lets a platform upgrade break it or require redeploying it, is wrong, whatever else it gains.
+
 ## `telo/`
 
 - **A change Telo needs may be developed in `telo/`**: on a branch cut from `origin/main`, under Telo's guides, for its own pull request to `telorun/telo`. A platform commit never stages that branch's `telo` commit; before pushing the platform, return `telo/` to the pin, rebuild and test.

@@ -15,7 +15,7 @@ use crate::error::Failure;
 use crate::identity::client_address::TrustedProxies;
 use crate::identity::dpop::Nonces;
 use crate::identity::issuer_keys::IssuerKeys;
-use crate::identity::origins::FixedOrigins;
+use crate::identity::origins::{origin_of, FixedOrigins};
 use crate::identity::tokens::TokenHost;
 use crate::mirror::Mirror;
 use crate::sealing::data_keys::DataKeys;
@@ -113,6 +113,8 @@ pub struct ShareSettings {
 pub struct StudioSettings {
     /// Off, every path of it answers the page saying how Studio desktop connects.
     pub enabled: bool,
+    /// Whether this build holds it.
+    pub embedded: bool,
     /// The origin it is served at where that is another than the control plane's own; at the control plane's own
     /// host every path of it is then redirected there.
     pub url: Option<String>,
@@ -123,6 +125,14 @@ impl StudioSettings {
     pub fn host(&self) -> Option<String> {
         let url = url::Url::parse(self.url.as_deref()?).ok()?;
         url.host_str().map(str::to_ascii_lowercase)
+    }
+
+    /// The origin Studio is opened at for a control plane at `address`; `None` where none is served.
+    pub fn origin(&self, address: &str) -> Option<String> {
+        if !self.enabled || !self.embedded {
+            return None;
+        }
+        self.url.clone().or_else(|| origin_of(address))
     }
 }
 

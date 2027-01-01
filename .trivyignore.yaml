@@ -110,15 +110,15 @@ vulnerabilities:
   - id: CVE-2026-97044
     statement: "Upstream image: Go 1.27.3 and golang.org/x/net v0.60.0 compiled into the pinned docker.io/library/caddy 2.11.9 binary; a long invalid hostname costs CPU in IDNA conversion. Reachable without authentication where the edge terminates TLS: one handshake with a 60 KB server name costs seconds of CPU. Accepted risk: denial of service of the edge, which every environment of the machine shares; no data is exposed. No caddy release is built with Go >= 1.27.5 and x/net >= 0.64.0 yet. Ends when caddy releases one and Renovate moves the pin."
     paths: [usr/bin/caddy]
-    expired_at: 2027-01-02
+    expired_at: 2027-01-16
   - id: CVE-2026-97047
     statement: "Upstream image: Go 1.27.3 and golang.org/x/net v0.60.0 compiled into the pinned docker.io/library/caddy 2.11.9 binary; a backend sending very many trailers costs the edge CPU. Reachable by any deployed app. Accepted risk: denial of service of the edge, which every environment of the machine shares; no data is exposed. No caddy release is built with Go >= 1.27.5 and x/net >= 0.64.0 yet. Ends when caddy releases one and Renovate moves the pin."
     paths: [usr/bin/caddy]
-    expired_at: 2027-01-02
+    expired_at: 2027-01-16
   - id: CVE-2026-97048
     statement: "Upstream image: Go 1.27.3 compiled into the pinned docker.io/library/caddy 2.11.9 binary; a crafted Content-Type header causes excessive allocation when parsed, and the reverse proxy parses the one a backend answers with. Reachable by any deployed app. Accepted risk: denial of service of the edge, which every environment of the machine shares; no data is exposed. No caddy release is built with Go >= 1.27.5 yet. Ends when caddy releases one and Renovate moves the pin."
     paths: [usr/bin/caddy]
-    expired_at: 2027-01-02
+    expired_at: 2027-01-16
   - id: CVE-2026-97049
     statement: "Upstream image: Go 1.27.3 compiled into the pinned docker.io/library/caddy 2.11.9 binary; the flaw is in mime/multipart memory retention, and the edge's reverse proxy streams request bodies without parsing them. No caddy release is built with Go >= 1.27.5 yet. Ends when caddy releases one and Renovate moves the pin."
     paths: [usr/bin/caddy]

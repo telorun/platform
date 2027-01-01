@@ -93,7 +93,8 @@ These are never a reason to pick an option, never a tie-breaker, and never a rea
   minors on purpose (`maxBump: minor`). An option is never kept because it avoids a break, and
   never rejected because it causes one. This is about the one-time break; what an external party
   must keep doing afterwards counts (above) — so does a deployed peer that must keep speaking
-  across an upgrade (an agent and its control plane, a front and its agent).
+  across an upgrade (an agent and its control plane, a front and its agent). Ignoring
+  compatibility never excuses breaking a deployed app: only that app's own upgrade may do that.
 - "we only need it for X". Assume every transport-neutral concept gets reused.
 - the shape of the current implementation. Existing code shows the direction the codebase has
   taken. It is not a constraint, and if it is the wrong shape, the decision says so.
@@ -108,6 +109,8 @@ An option is disqualified, whatever it saves, if it does any of the following:
 - it treats the symptom instead of the cause
 - it lets a user meet at run or deploy time an error `telo check` could report, or it defers a
   static check to a follow-up
+- it makes a running app depend on the control plane or the agent, or lets an upgrade of either
+  break it or require redeploying it (`CLAUDE.md`, Core goal)
 - it lets a user workload reach another's, the agent's or the host's state, lets one account reach
   another's records, or puts a credential in the clear, in a log or where its owner did not send it
 - it special-cases one consumer, transport, driver or kind where a generic primitive belongs
@@ -155,8 +158,9 @@ An option is disqualified, whatever it saves, if it does any of the following:
    point. Convergence never overrides the goals below; a widely adopted pattern that fails one of
    them still loses.
 3. **Rank against the goals, in this order:**
-   1. Static analysis of manifests, isolation of user workloads and accounts, and credentials kept
-      where they belong. These are non-negotiable and override everything below them.
+   1. Deployed apps that need nothing of the platform to run and that nothing but their own
+      upgrade can break, static analysis of manifests, isolation of user workloads and accounts, and credentials kept where they belong.
+      These are non-negotiable and override everything below them.
    2. Boundaries and dependency direction.
    3. What external parties must do: fewest steps, components, required settings and concepts, on
       first use and on every later one. The smallest real case (one person, one machine, one app)

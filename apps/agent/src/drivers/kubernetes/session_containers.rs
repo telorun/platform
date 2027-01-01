@@ -401,7 +401,7 @@ impl SessionContainers for PodContainers {
             if matches!(state_of(&pod), ContainerState::Created) {
                 return Ok(Body::empty());
             }
-            let asked = LogAsked { container: CONTAINER, follow, since: None, tail };
+            let asked = LogAsked { container: CONTAINER, follow, previous: false, since: None, tail };
             let mut output = self.cluster.pod_log(&self.namespace, id, &asked).await.map_err(of_container)?;
             let (mut sender, body) = Body::channel(None);
             tokio::spawn(async move {

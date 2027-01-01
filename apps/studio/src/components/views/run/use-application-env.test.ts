@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { createWorkspaceChanges } from "../../../loader/observed-workspace-adapter";
-import { fileMapAdapter } from "../../../run/__tests__/file-map-adapter";
+import { fileMapAdapter } from "../../../test-support/file-map-adapter";
 import { useApplicationEnv } from "./use-application-env";
 
 const MANIFEST = "/ws/apps/shop/telo.yaml";

@@ -6,19 +6,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use serde_json::Value;
-use telo_agent_protocol::{LogEndCode, LogGapReason, LogInstanceState, LogStream};
+use telo_agent_protocol::{LogEndCode, LogGapReason, LogInstanceState, LogStream, Redactor};
 use tokio::sync::mpsc::{self, Sender};
 use tokio::task::{spawn_local, JoinHandle};
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 use super::api::{LogAsked, Resource};
 use super::driver::Kubernetes;
 use super::objects::{APP, WORKLOAD, WORKLOAD_LABEL};
 use super::pods::{container, deployment_of, name_of};
 use super::MACHINE_LABEL;
-use crate::bounds::{OUTPUT_LINES, OUTPUT_LINE_BYTES, POD_OUTPUT_LOOK};
+use crate::bounds::{LAST_LINES, LAST_WITHIN, OUTPUT_LINES, OUTPUT_LINE_BYTES, POD_OUTPUT_LOOK};
 use crate::driver::{Output, OutputRequest};
 use crate::instants::{instant, now, parse};
+use crate::log_lines::LastWords;
 
 pub fn open(driver: Rc<Kubernetes>, request: OutputRequest) -> mpsc::Receiver<Output> {
     let (sender, receiver) = mpsc::channel(OUTPUT_LINES);
@@ -96,7 +97,7 @@ async fn read(driver: &Rc<Kubernetes>, request: &OutputRequest, sender: &Sender<
     let mut known: BTreeMap<String, u64> = BTreeMap::new();
     for pod in &first {
         known.insert(pod.name.clone(), pod.run);
-        let asked = Asked { follow: false, since: request.since.clone(), until: until.clone(), tail: request.tail };
+        let asked = Asked { follow: false, previous: false, since: request.since.clone(), until: until.clone(), tail: request.tail };
         if !copy(driver, pod, &asked, sender).await {
             return;
         }
@@ -159,9 +160,52 @@ async fn read(driver: &Rc<Kubernetes>, request: &OutputRequest, sender: &Sender<
     }
 }
 
+/// The end of what the container of `pod` that ended wrote, without its secrets; `None` where it wrote nothing or its
+/// log is not had in time.
+pub async fn last_words(driver: &Kubernetes, namespace: &str, pod: &Value, redactor: &Redactor) -> Option<String> {
+    // Started again since, its log is the next run's.
+    let previous = !container(pod, APP, false)?["state"]["terminated"].is_object();
+    let pod = pod_of(namespace, pod);
+    let reading = async {
+        let said = last_lines(driver, &pod, previous, redactor).await;
+        if previous {
+            return said;
+        }
+        // It may have started again as it was read.
+        match driver.cluster.read(&Resource::pods(), Some(namespace), &pod.name).await {
+            Ok(Some(now_there)) if pod_of(namespace, &now_there).run > pod.run => last_lines(driver, &pod, true, redactor).await,
+            _ => said,
+        }
+    };
+    timeout(LAST_WITHIN, reading).await.unwrap_or_else(|_| {
+        tracing::info!(pod = pod.name, "a pod's last output was not had in time");
+        None
+    })
+}
+
+async fn last_lines(driver: &Kubernetes, pod: &Pod, previous: bool, redactor: &Redactor) -> Option<String> {
+    let asked = Asked { follow: false, previous, since: None, until: None, tail: Some(LAST_LINES) };
+    let (sender, mut receiver) = mpsc::channel(OUTPUT_LINES);
+    let mut words = LastWords::default();
+    let reading = async {
+        copy(driver, pod, &asked, &sender).await;
+        drop(sender);
+    };
+    let keeping = async {
+        while let Some(output) = receiver.recv().await {
+            if let Output::Line { bytes, .. } = output {
+                words.push(&bytes, redactor);
+            }
+        }
+    };
+    tokio::join!(reading, keeping);
+    words.text()
+}
+
 /// What of a container's log is copied.
 struct Asked {
     follow: bool,
+    previous: bool,
     since: Option<String>,
     until: Option<String>,
     tail: Option<u64>,
@@ -170,7 +214,7 @@ struct Asked {
 fn follow(driver: &Rc<Kubernetes>, pod: Pod, since: Option<String>, sender: &Sender<Output>, readers: &mut Readers) {
     let (driver, sender, name) = (Rc::clone(driver), sender.clone(), pod.name.clone());
     let reader = spawn_local(async move {
-        let asked = Asked { follow: true, since, until: None, tail: None };
+        let asked = Asked { follow: true, previous: false, since, until: None, tail: None };
         copy(&driver, &pod, &asked, &sender).await;
     });
     if let Some(before) = readers.0.insert(name, reader) {
@@ -189,7 +233,7 @@ fn split_line(line: &[u8]) -> Option<(i64, &[u8])> {
 async fn copy(driver: &Kubernetes, pod: &Pod, asked: &Asked, sender: &Sender<Output>) -> bool {
     let gap = |reason| Output::Gap { instance: Some(pod.name.clone()), reason, dropped: None };
     let until = asked.until.as_deref().and_then(parse);
-    let log = LogAsked { container: APP, follow: asked.follow, since: asked.since.as_deref(), tail: asked.tail };
+    let log = LogAsked { container: APP, follow: asked.follow, previous: asked.previous, since: asked.since.as_deref(), tail: asked.tail };
     let mut body = match driver.cluster.pod_log(&pod.namespace, &pod.name, &log).await {
         Ok(body) => body,
         Err(error) => {

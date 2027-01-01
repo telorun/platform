@@ -5,6 +5,7 @@ use telorun_deploy_protocol::shapes::Role;
 
 use crate::config::Config;
 use crate::error::{Failure, StartRefusal};
+use crate::host::StudioSettings;
 use crate::bounds::MAINTENANCE_BATCH;
 use crate::identity::accounts::{
     account_by_email, account_by_id, add_account, address_is_theirs, block_account, display_name, grant_of, invite, list_accounts,
@@ -21,6 +22,7 @@ use crate::start::{store_settings, token_host};
 use crate::store::open::open_running_store;
 use crate::store::records::select;
 use crate::store::{Store, Tx};
+use crate::studio;
 use crate::{in_read, in_write, values};
 
 /// An account as `users add` names it.
@@ -34,17 +36,24 @@ pub struct UserArguments {
     pub stages: Vec<String>,
 }
 
-/// A set-password link, single use.
+/// An account whose set-password link was made, single use.
 pub struct Invited {
     pub email: String,
-    pub link: String,
+    /// The link's token.
+    pub token: String,
     pub expires_at: i64,
     /// What was said of the account before its link: where `users add` took over one a provider's sign-in made.
     pub said: Option<String>,
 }
 
-fn link_of(host: &TokenHost, token: &str) -> String {
-    format!("{}{SIGN_IN_PAGE_PATH}?invite={token}", host.address)
+/// The set-password link of `token`: Studio, which signs its person in, where it is on and the build holds it
+/// (`embedded`), else the page itself. In Studio's link the token is in the fragment, which no server is sent.
+fn link_of(config: &Config, embedded: bool, token: &str) -> String {
+    let studio = StudioSettings { enabled: config.studio_enabled, embedded, url: config.studio_url.clone() };
+    match studio.origin(&config.address) {
+        Some(origin) => format!("{origin}/#set-password={token}"),
+        None => format!("{}{SIGN_IN_PAGE_PATH}?invite={token}", config.address),
+    }
 }
 
 /// The project ids named, by id or slug; `Err` naming one that is none.
@@ -120,7 +129,7 @@ pub async fn add_user(
             Err(why) => return Ok(Err(why)),
         };
         let (token, expires_at) = invite(&tx, host, &account).await?;
-        Ok(Ok(Invited { email: email.clone(), link: link_of(host, &token), expires_at, said }))
+        Ok(Ok(Invited { email: email.clone(), token, expires_at, said }))
     })
 }
 
@@ -178,7 +187,7 @@ pub async fn reset_user(store: &Store, host: &TokenHost, named: &str) -> Result<
             return Ok(Err(why));
         }
         let (token, expires_at) = invite(&tx, host, &account).await?;
-        Ok(Ok(Invited { email: account.name(), link: link_of(host, &token), expires_at, said: None }))
+        Ok(Ok(Invited { email: account.name(), token, expires_at, said: None }))
     })
 }
 
@@ -331,12 +340,12 @@ pub(crate) async fn keys_of(config: &Config, store: &Store) -> Result<DataKeys, 
     Ok(DataKeys::new(encryption))
 }
 
-fn print_invite(invited: &Invited) {
+fn print_invite(config: &Config, invited: &Invited) {
     if let Some(said) = &invited.said {
         println!("{said}");
     }
     println!("Set-password link for {}, single use, valid 15 minutes:", invited.email);
-    println!("  {}", invited.link);
+    println!("  {}", link_of(config, studio::embedded(), &invited.token));
     eprintln!("It works until {}.", instant(invited.expires_at));
 }
 
@@ -344,7 +353,7 @@ pub async fn users_add(config: &Config, arguments: UserArguments) -> Result<(), 
     let Opened { store, host } = opened(config).await?;
     let added = add_user(&store, &host, &arguments).await;
     store.close().await;
-    print_invite(&added?.map_err(StartRefusal::other)?);
+    print_invite(config, &added?.map_err(StartRefusal::other)?);
     Ok(())
 }
 
@@ -362,7 +371,7 @@ pub async fn users_reset(config: &Config, named: &str) -> Result<(), StartRefusa
     let Opened { store, host } = opened(config).await?;
     let reset = reset_user(&store, &host, named).await;
     store.close().await;
-    print_invite(&reset?.map_err(StartRefusal::other)?);
+    print_invite(config, &reset?.map_err(StartRefusal::other)?);
     Ok(())
 }
 
@@ -488,5 +497,30 @@ mod origin_tests {
     fn the_list_shows_its_own_studio_after_itself() {
         let lines = origin_lines("https://cp.example.com", Some("https://studio.example.org"), &[]);
         assert_eq!(lines[..2], ["https://cp.example.com       (this control plane)", "https://studio.example.org   (this control plane's Studio)"]);
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::link_of;
+    use crate::config::Config;
+
+    #[test]
+    fn a_set_password_link_opens_studio_where_it_is_served_and_the_page_elsewhere() {
+        let state = std::env::temp_dir().display().to_string();
+        let link = |more: &[(&str, &str)], embedded: bool| {
+            let config = Config::from_env(|name| match name {
+                "TELO_CONTROL_PLANE_STATE_DIR" => Some(state.clone()),
+                "TELO_CONTROL_PLANE_PUBLIC_URL" => Some("https://example.com/telo".to_owned()),
+                _ => more.iter().find(|(known, _)| *known == name).map(|(_, value)| (*value).to_owned()),
+            });
+            link_of(&config.map_err(|error| error.0).unwrap(), embedded, "tin_x")
+        };
+        let own_host = ("TELO_CONTROL_PLANE_STUDIO_URL", "https://studio.example.org");
+        let page = "https://example.com/telo/sign-in?invite=tin_x";
+        assert_eq!(link(&[], true), "https://example.com/#set-password=tin_x");
+        assert_eq!(link(&[own_host], true), "https://studio.example.org/#set-password=tin_x");
+        assert_eq!(link(&[("TELO_CONTROL_PLANE_STUDIO_ENABLED", "false")], true), page);
+        assert_eq!(link(&[], false), page);
     }
 }

@@ -62,6 +62,9 @@
 {{- end }}
 {{- end }}
 {{- end }}
+{{- if and (hasPrefix "s3://" .Values.backups.url) (not .Values.backups.existingSecret) }}
+{{- fail "backups.url is on s3://, and backups.existingSecret is unset: name the Secret of the backups' own credentials (blobs.existingSecret is for the blobs alone)." }}
+{{- end }}
 {{- if and (gt (int .Values.replicas) 1) (include "telo-control-plane.fileBacked" .) }}
 {{- fail "replicas above 1 need database.cnpg.enabled or database.existingSecret, and blobs.url and backups.url on s3://: replicas share nothing of a claim." }}
 {{- end }}

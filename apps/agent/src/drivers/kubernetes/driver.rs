@@ -1177,7 +1177,7 @@ impl Kubernetes {
         Ok(Prepared { closure: stored, contract: Some(closure.contract) })
     }
 
-    async fn redactor_of(&self, environment_id: &str, deployment_id: &str) -> Option<Redactor> {
+    pub(super) async fn redactor_of(&self, environment_id: &str, deployment_id: &str) -> Option<Redactor> {
         let session = self.session().ok()?;
         let run: ClusterRun = read_document(&*self.ledger, Kind::Run, environment_id).await.ok()??;
         let Some(inputs) = &run.version(deployment_id)?.deployment.inputs else {

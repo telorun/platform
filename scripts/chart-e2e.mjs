@@ -373,7 +373,7 @@ function configurations() {
         database: { existingSecret: "telo-database", existingSecretKey: "database-url" },
         encryptionKey: { existingSecret: "telo-encryption", existingSecretKey: "encryption-key" },
         blobs: { url: "s3://telo/blobs?endpoint=http://minio.telo.svc:9000&region=us-east-1", existingSecret: "telo-blobs" },
-        backups: { url: "s3://telo/backups?endpoint=http://minio.telo.svc:9000&region=us-east-1" },
+        backups: { url: "s3://telo/backups?endpoint=http://minio.telo.svc:9000&region=us-east-1", existingSecret: "telo-backups" },
         packageUpstream: "https://registry.npmjs.org/",
         nodeSelector: { "kubernetes.io/os": "linux" },
         tolerations: [{ operator: "Exists", effect: "NoSchedule" }],
@@ -392,7 +392,7 @@ function configurations() {
         kubectl(["-n", "telo", "create", "secret", "docker-registry", PULL_SECRET, "--docker-server=kind-registry:5000", "--docker-username=e2e", "--docker-password=e2e"]);
         secret("telo", "telo-database", { "database-url": "postgres://telo:telo@postgres.telo.svc:5432/telo" });
         secret("telo", "telo-encryption", { "encryption-key": randomBytes(32).toString("base64url") });
-        secret("telo", "telo-blobs", { AWS_ACCESS_KEY_ID: "telo-e2e", AWS_SECRET_ACCESS_KEY: "telo-e2e-secret-key" });
+        for (const name of ["telo-blobs", "telo-backups"]) secret("telo", name, { AWS_ACCESS_KEY_ID: "telo-e2e", AWS_SECRET_ACCESS_KEY: "telo-e2e-secret-key" });
         applyBackingServices();
         selfSignedSecret("gateway-system", TLS_SECRET);
         selfSignedSecret("gateway-system", STUDIO_TLS_SECRET, [STUDIO_HOST]);
@@ -510,7 +510,7 @@ function configurations() {
           },
         },
         blobs: { url: "s3://telo/blobs" },
-        backups: { url: "s3://telo/backups" },
+        backups: { url: "s3://telo/backups", existingSecret: "telo-backups" },
         gateway: { name: "public", namespace: "gateway-system" },
         nodeSelector: { pool: "system" },
         tolerations: [{ key: "dedicated", value: "system", effect: "NoSchedule" }],
@@ -599,7 +599,8 @@ const CONTROL_PLANE_REFUSALS = [
   { name: "an IP address for the control plane", set: ["controlPlane.host=10.0.0.1"], says: "an IP address" },
   { name: "an IP address for Studio", set: ["studio.host=10.0.0.2"], says: "an IP address" },
   { name: "replicas on SQLite", set: ["replicas=2"], says: "replicas above 1 need" },
-  { name: "replicas on file blobs", set: ["replicas=2", "database.existingSecret=d", "encryptionKey.existingSecret=k", "backups.url=s3://b"], says: "replicas above 1 need" },
+  { name: "replicas on file blobs", set: ["replicas=2", "database.existingSecret=d", "encryptionKey.existingSecret=k", "backups.url=s3://b", "backups.existingSecret=b"], says: "replicas above 1 need" },
+  { name: "backups on S3 by the blobs' credentials", set: ["blobs.url=s3://b", "blobs.existingSecret=b", "backups.url=s3://b"], says: "backups.existingSecret is unset" },
   { name: "a database made and one named", set: ["database.cnpg.enabled=true", "database.existingSecret=d"], says: "unset one of them" },
   { name: "a database made and another's authority", set: ["database.cnpg.enabled=true", "database.existingCaSecret=c"], says: "unset one of them" },
   { name: "an authority of no database", set: ["database.existingCaSecret=c"], says: "database.existingSecret names none" },
@@ -870,6 +871,10 @@ function assertControlPlaneRights(configuration, objects) {
     const env = (variable) => container.env.find((entry) => entry.name === `TELO_CONTROL_PLANE_${variable}`);
     if (!isDeepStrictEqual(env("DATABASE_URL")?.valueFrom.secretKeyRef, url)) problems.push(`container ${container.name} reads the store's URL from ${JSON.stringify(env("DATABASE_URL"))}`);
     if (!isDeepStrictEqual(env("ENCRYPTION_KEY")?.valueFrom.secretKeyRef, key)) problems.push(`container ${container.name} reads the key from ${JSON.stringify(env("ENCRYPTION_KEY"))}`);
+    // The blobs' credentials are never the relay's, and the backups' never stand in for them.
+    const given = (container.envFrom ?? []).filter((source) => source.prefix !== "TELO_CONTROL_PLANE_SESSION_AGENT_SECRET_").map((source) => `${source.prefix ?? ""}<${source.secretRef.name}`);
+    const wanted = [...(values.blobs?.existingSecret && container.name !== "relay" ? [`<${values.blobs.existingSecret}`] : []), ...(values.backups?.existingSecret ? [`TELO_CONTROL_PLANE_BACKUP_<${values.backups.existingSecret}`] : [])];
+    if (!isDeepStrictEqual(given, wanted)) problems.push(`container ${container.name} is given the credentials ${given.join()}, not ${wanted.join()}`);
     const [mount, ...others] = mounts(container, "database-ca");
     if (env("DATABASE_CA_FILE")?.value !== (authority && `${mount?.mountPath}/ca.crt`) || others.length > 0 || mount?.subPath) problems.push(`container ${container.name} is not given the database's authority as a directory it is told of`);
     if (container.name === "relay" && (container.startupProbe ?? container.livenessProbe ?? container.readinessProbe)) problems.push("the share relay is probed, and may wait 10 minutes for its store");
@@ -2590,7 +2595,9 @@ async function importReleases(versions, images) {
 async function checkSelfUpdate({ release }, images) {
   if (!images.nextControlPlane || !images.brokenControlPlane) throw new Error("--next-control-plane-image and --broken-control-plane-image are needed for the self-update");
   if (!images.nextAgent || !images.brokenAgent || !images.nextVersion || !images.brokenVersion) throw new Error("--next-agent-image, --broken-agent-image, --next-version and --broken-version are needed for the self-update");
-  const annotation = (name) => kubectl(["-n", release, "get", "deploy", agentNameOf(release), "-o", `jsonpath={.spec.template.metadata.annotations.deploy\\.telo\\.run/${name}}`]).trim();
+  // All of one read: an update between two would show one release beside the other's image.
+  const annotations = () => JSON.parse(kubectl(["-n", release, "get", "deploy", agentNameOf(release), "-o", "jsonpath={.spec.template.metadata.annotations}"]));
+  const annotation = (name) => annotations()[`deploy.telo.run/${name}`] ?? "";
   const moveControlPlane = (image) => {
     kubectl(["-n", CONTROL_PLANE_NAMESPACE, "set", "image", `deploy/${CONTROL_PLANE_DEPLOYMENT}`, `control-plane=${image}`]);
     kubectl(["-n", CONTROL_PLANE_NAMESPACE, "rollout", "status", `deploy/${CONTROL_PLANE_DEPLOYMENT}`, "--timeout=180s"], { stdio: ["pipe", "inherit", "inherit"] });
@@ -2602,10 +2609,10 @@ async function checkSelfUpdate({ release }, images) {
   if (!annotation("image").endsWith(`:${images.agentTag}`)) throw new Error(`the agent is not installed by its tag: ${annotation("image")}`);
   moveControlPlane(images.brokenControlPlane);
   const digestOfFirst = new RegExp(`^${images.agentRepositoryRef}@sha256:[0-9a-f]{64}$`);
-  await until("the agent installed by tag puts the unpullable release back, by digest", 600, () => ({
-    ok: annotation("release") === first && digestOfFirst.test(annotation("image")),
-    detail: `release ${annotation("release")}, image ${annotation("image")}`,
-  }));
+  await until("the agent installed by tag puts the unpullable release back, by digest", 600, () => {
+    const { "deploy.telo.run/release": shown, "deploy.telo.run/image": image } = annotations();
+    return { ok: shown === first && digestOfFirst.test(image), detail: `release ${shown}, image ${image}` };
+  });
   kubectl(["-n", release, "rollout", "status", `deploy/${agentNameOf(release)}`, "--timeout=180s"], { stdio: ["pipe", "inherit", "inherit"] });
   moveControlPlane(images.nextControlPlane);
   await until("the agent moves its own Deployment to the next release", 420, () => ({ ok: annotation("release") !== first, detail: `still ${first}` }));
@@ -2669,7 +2676,7 @@ async function verifyStack(configuration, plane, images) {
   await untilServed(plane, route);
   if (stack === "sqlite") await verifySqlite(configuration, plane, images);
   else if (stack === "cnpg") await verifyCnpg(configuration, plane, images);
-  else if (stack === "postgres") await verifyPostgres(configuration, plane);
+  else if (stack === "postgres") await verifyPostgres(configuration, plane, images);
   else if (stack === "no-studio") await verifyNoStudio(configuration, plane);
   else throw new Error(`no checks for the stack ${stack}`);
 }
@@ -2963,7 +2970,7 @@ async function checkIpv6Relay(plane, client) {
   console.log(`the relay of ${pod} serves at [${podIp}]:8095, and a visitor reached a shared run through it`);
 }
 
-async function verifyPostgres(configuration, plane) {
+async function verifyPostgres(configuration, plane, images) {
   const prefix = "telo";
   const studio = `https://${plane.studioHost}`;
   await until("both replicas of the control plane are ready", 240, () => ({ ok: readyReplicas(plane) === 2, detail: `${readyReplicas(plane)} ready` }));
@@ -2982,6 +2989,7 @@ async function verifyPostgres(configuration, plane) {
     name: configuration.name, plane, target: "local", prefix, route: "gateway", maxSessions: 1, mode: "app", client,
     during: (session) => checkReplicaKill(plane, studio, session),
   });
+  await checkRollingUpgrade(configuration, plane, images);
 }
 
 /** A session front admits Studio's origin and no other; and a replica killed mid-session loses nothing. */
@@ -3070,6 +3078,47 @@ done
 
 const answered = (round) => round.every((line) => line.endsWith(" 200"));
 
+/** What is polled of a control plane: each of its hosts, at a path that answers 200. */
+const hostsAsked = (plane) => [{ host: plane.host, path: "/healthz" }, ...(plane.studioHost ? [{ host: plane.studioHost, path: "/config.json" }] : [])];
+
+/** The routing layer's address inside the cluster. */
+function routingLayerAddress(route) {
+  const [namespace, service] = route === "gateway" ? [ENVOY_GATEWAY.namespace, gatewayDataPlaneService()] : ["ingress-nginx", "ingress-nginx-controller"];
+  return kubectl(["-n", namespace, "get", "service", service, "-o", "jsonpath={.spec.clusterIP}"]).trim();
+}
+
+/**
+ * With its store in PostgreSQL and its blobs and backups on S3, a `helm upgrade` that replaces every pod of the control
+ * plane leaves no request unanswered: each round is a 200 of every host, until the last earlier pod is gone.
+ */
+async function checkRollingUpgrade(configuration, plane, images) {
+  const earlier = podsOf(plane).map(([name]) => name);
+  const polling = startPolling(routingLayerAddress(configuration.expect.route), hostsAsked(plane));
+  const steady = (after) => {
+    const since = polling.rounds().slice(after);
+    return { ok: since.length >= 10 && since.slice(-10).every(answered), detail: since.slice(-10).flat().join("; ") };
+  };
+  await until("the control plane's hosts are answered before the upgrade", 60, () => steady(0));
+  const begun = polling.rounds().length;
+  // Any change of the pod template replaces the pods, as another image does.
+  applyRelease("upgrade", configuration, plane, images, ["resources.requests.cpu=60m"]);
+  kubectl(["-n", plane.namespace, "rollout", "status", `deploy/${plane.deployment}`, "--timeout=240s"], { stdio: ["pipe", "inherit", "inherit"] });
+  await until("every earlier pod of the control plane is gone", 120, () => {
+    const left = podsOf(plane).map(([name]) => name).filter((name) => earlier.includes(name));
+    return { ok: left.length === 0, detail: left.join() };
+  });
+  const replaced = polling.rounds().length;
+  await until("the control plane's hosts are answered after the upgrade", 60, () => {
+    const { length } = polling.rounds();
+    return { ok: length >= replaced + 10, detail: `${length - replaced} rounds since` };
+  });
+  const rounds = polling.rounds().slice(begun);
+  polling.stop();
+  const unanswered = rounds.filter((round) => !answered(round));
+  if (unanswered.length > 0) throw new Error(`a rolling upgrade left the control plane's hosts unanswered:\n  ${unanswered.flat().join("\n  ")}`);
+  console.log(`helm upgrade replaced ${earlier.join()} and every one of ${rounds.length} rounds of requests was answered`);
+}
+
 /**
  * The published chart installed with its published images, and upgraded to this tree's. Its agent routed the hosts and
  * was named as the release: the chart's own routes take over, the earlier agent's go and so does its Deployment, one
@@ -3084,6 +3133,8 @@ async function upgradeFromPublished(configuration, plane, images, env) {
   // Its own images.
   delete values.image;
   delete values.agent.image;
+  // Its values schema has no such key: its backups took the blobs' credentials.
+  delete values.backups?.existingSecret;
   const published = join(work, `${name}-published.json`);
   writeFileSync(published, JSON.stringify(values, null, 2));
   const chart = downloadChart(PUBLISHED_CHART.chart, PUBLISHED_CHART.version);
@@ -3091,9 +3142,8 @@ async function upgradeFromPublished(configuration, plane, images, env) {
 
   const kind = route === "gateway" ? "httproutes" : "ingresses";
   const earlierRoutes = () => kubectl(["-n", namespace, "get", kind, "-l", "deploy.telo.run/scope=control-plane", "-o", "name"]).split("\n").filter(Boolean);
-  const asked = [{ host: plane.host, path: "/healthz" }, ...(plane.studioHost ? [{ host: plane.studioHost, path: "/config.json" }] : [])];
-  const [layerNamespace, layer] = route === "gateway" ? [ENVOY_GATEWAY.namespace, gatewayDataPlaneService()] : ["ingress-nginx", "ingress-nginx-controller"];
-  const polling = startPolling(kubectl(["-n", layerNamespace, "get", "service", layer, "-o", "jsonpath={.spec.clusterIP}"]).trim(), asked);
+  const asked = hostsAsked(plane);
+  const polling = startPolling(routingLayerAddress(route), asked);
   // The last rounds, so many that what a layer does a moment after a change is among them.
   const steady = (after) => {
     const since = polling.rounds().slice(after);

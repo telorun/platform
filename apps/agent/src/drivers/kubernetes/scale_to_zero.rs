@@ -20,7 +20,7 @@ use tokio::time::{timeout, Instant};
 use super::api::Resource;
 use super::connection_counter::{idle_seconds, status_port};
 use super::driver::Gate;
-use super::environments::{alone, no_room, pod_failure, unenforced, ClusterEnvironment, ClusterRun, Counted, Failure, Next};
+use super::environments::{alone, no_room, unenforced, ClusterEnvironment, ClusterRun, Counted, Failure, Next};
 use super::objects::{activator_slice, scope_of_label, ACTIVATOR_SLICE, APP};
 use super::pods::{deployment_of, name_of, ready};
 use crate::bounds::{ACTIVATOR_DIAL_WITHIN, ACTIVATOR_LINGERS, HEALTHY_FOR, IDLE_SHORT_OF, WAKE_PAUSE};
@@ -184,8 +184,8 @@ impl ClusterEnvironment {
     pub(super) async fn note_waking(&self, run: &mut ClusterRun, serving: &Version) -> Result<Option<Duration>, String> {
         // Until its pods are known, none of them is known not to be ready.
         let Some(waking) = run.waking.clone().filter(|_| self.knows_pods()) else { return Ok(None) };
-        let mine = |pod: &&Value| lives(pod) && runs(pod, &serving.deployment);
-        let failed = self.pods().iter().filter(mine).find_map(pod_failure);
+        let mine = |pod: &Value| lives(pod) && runs(pod, &serving.deployment);
+        let failed = self.failed_pod(&self.namespace(run), &serving.deployment.id, mine, waking.failure.as_ref()).await;
         // One that is ready in time has as long to be healthy.
         let settling = if self.serving_ready(&Some(serving.clone())) { HEALTHY_FOR } else { Duration::ZERO };
         let within = Duration::from_secs(serving.deployment.timeouts.start_seconds) + settling;
@@ -239,7 +239,7 @@ impl ClusterEnvironment {
         Ok(())
     }
 
-    fn namespace(&self, run: &ClusterRun) -> String {
+    pub(super) fn namespace(&self, run: &ClusterRun) -> String {
         self.driver.settings.app_namespace(run.label.as_deref().unwrap_or_default())
     }
 
@@ -567,7 +567,9 @@ impl ClusterEnvironment {
             return Ok(Next::Now);
         }
         self.want(run, serving, admitted, None).await?;
-        let failed = self.pods().iter().filter(|pod| lives(pod) && runs(pod, &serving.deployment)).find_map(pod_failure);
+        let mine = |pod: &Value| lives(pod) && runs(pod, &serving.deployment);
+        let told = run.waking.as_ref().and_then(|waking| waking.failure.as_ref());
+        let failed = self.failed_pod(&self.namespace(run), &serving.deployment.id, mine, told).await;
         match failed {
             Some(failure) => Err(Failure::Final(failure)),
             None => Ok(next),

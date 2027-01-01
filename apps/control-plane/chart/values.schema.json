@@ -73,7 +73,7 @@
     "backups": {
       "type": "object",
       "additionalProperties": false,
-      "properties": { "url": { "$ref": "#/definitions/location" } }
+      "properties": { "url": { "$ref": "#/definitions/location" }, "existingSecret": { "type": "string" } }
     },
     "persistence": {
       "type": "object",

@@ -91,7 +91,7 @@ to projects or stages. Make one on the machine, and send the person the link it 
 ```sh
 $ sudo telo-control-plane users add ana@example.com --role deployer --project shop
 Set-password link for ana@example.com, single use, valid 15 minutes:
-  https://telo.apps.example.com/sign-in?invite=tin_eyJhZGRyZXNzIjoiaHR0cHM6Ly90ZWxvLmFwcHMuZXhhbXBsZS5jb20iLCJzZWNyZXQiOiJSazdXcTJadDlMYzRYbjFCdjhNc1FwM1R5NlVhMEllNU9qMktoN0dmNERkIn0
+  https://telo.apps.example.com/#set-password=tin_eyJhZGRyZXNzIjoiaHR0cHM6Ly90ZWxvLmFwcHMuZXhhbXBsZS5jb20iLCJzZWNyZXQiOiJSazdXcTJadDlMYzRYbjFCdjhNc1FwM1R5NlVhMEllNU9qMktoN0dmNERkIn0
 $ sudo telo-control-plane users list
 acc_5Tq1Zr8m  owner            admin     all projects    sign-in code
 acc_7Hd2Kp4x  ana@example.com   deployer  projects: shop  password set
@@ -100,6 +100,10 @@ $ sudo telo-control-plane users reset bo@example.com
 $ sudo telo-control-plane users remove bo@example.com
 Removed bo@example.com; their sessions are deleted and their tokens revoked.
 ```
+
+The link opens Studio, where the person chooses a password and is signed in. Any other sign-in
+to this control plane in that browser ends. Without Studio, the page sets the password and the
+person signs in with it.
 
 `users reset` and `users remove` take an email or an id, as `users block` and `users unblock`
 do (see [Blocking](#blocking-someone)). `users reset` refuses an account a provider's sign-in
@@ -286,7 +290,7 @@ provider's sign-in made makes it an account of `users add`:
 $ sudo telo-control-plane users add ana@acme.com --role admin
 ana@acme.com signs in through Google already; it now has the role admin.
 Set-password link for ana@acme.com, single use, valid 15 minutes:
-  https://telo.apps.acme.com/sign-in?invite=tin_eyJhZGRyZXNzIjoiaHR0cHM6Ly90ZWxvLmFwcHMuYWNtZS5jb20iLCJzZWNyZXQiOiJSazdXcTJadDlMYzRYbjFCdjhNc1FwM1R5NlVhMEllNU9qMktoN0dmNERkIn0
+  https://telo.apps.acme.com/#set-password=tin_eyJhZGRyZXNzIjoiaHR0cHM6Ly90ZWxvLmFwcHMuYWNtZS5jb20iLCJzZWNyZXQiOiJSazdXcTJadDlMYzRYbjFCdjhNc1FwM1R5NlVhMEllNU9qMktoN0dmNERkIn0
 ```
 
 It keeps its id, sessions and provider sign-in, has the role given, and neither the
@@ -1107,7 +1111,8 @@ says otherwise.
 
 The store is backed up once a day, and before a new release changes its schema; the
 newest seven of each are kept under `/var/lib/telo-control-plane/backups`
-(`TELO_CONTROL_PLANE_BACKUP_URL` moves them, to a directory or a bucket). `sudo
+(`TELO_CONTROL_PLANE_BACKUP_URL` moves them, to a directory or a bucket with
+[credentials of its own](environment-variables.md#a-control-plane)). `sudo
 telo-control-plane backup --output <file>` writes one while serving. A backup holds the
 encryption key when the control plane generated it, so whoever has the file has every
 secret; a key you supply is in none, and neither is the one the Kubernetes chart keeps in

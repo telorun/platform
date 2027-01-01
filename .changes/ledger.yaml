@@ -3,14 +3,14 @@
 # `release verify` reconciles it against the registries.
 units:
   apps/agent:
-    version: 0.10.1
+    version: 0.10.2
     layers:
       cargo:
-        .: sha256-evUFXOlyZ7jOkdi1JPA1NqsJCsfnjpPotMYK29BRDII
+        .: sha256-LPJcj29_K0OahntfZf1voeIg7qLS6wnjAvHhJQls08I
       docker:
-        .: sha256-TYuhfrr4nYQNKgGID4XKcDPiCj1zbuKQxryM1U-12m8
+        .: sha256-Arl_Ak95ydyV58mdpTsPrcCKE9lo5sGnN_D5AxC-61Q
       helm:
-        chart: sha256-tZCpay4CzIsp6PFnCmihs1fAfXaaO_dCq629EscxGJw
+        chart: sha256-hEKpKXuqthGGIDxN8NMhjfqkLo1hCePeBbR7SkRr37Y
       payload: sha256-g4uYZMVBcRX0CRd-nEiFB396JsqHOgSV0RizddPq8vY
   apps/authoring-agent:
     version: 0.51.1
@@ -27,15 +27,15 @@ units:
           manifest: sha256-xy4xWm7tMy2x4SaDPCQmTIND4w0ew7DCuivHqrhOuII
           sbom: sha256-KVtT-Nlb8JRlIpXTyF7NT4I25S4UMBi65fwbNcA1iSA
   apps/control-plane:
-    version: 0.10.1
+    version: 0.10.2
     layers:
       cargo:
-        .: sha256-0DlEQGwuXlwEnh2TWRRfvo22eNHZYp27a4GyrQ9LMW0
+        .: sha256-dBmwT3Ve2aU40SvXQ3vcux9DOnB7zGlQCAdfpK_Xfqg
       docker:
-        .: sha256-ttmvH6dSoVUbwqStEVg3O3L_eNuy75ScG6Hu4d8NL3A
+        .: sha256-FwRywmZ5vIKHDeCC6kP11gGrkmGKQ7Zfl6m2PAUJKbo
       helm:
-        chart: sha256-GhCE_jk6wcqmw0FYpunso7OdGTzDE9qdXSreyNrC8ZE
-      payload: sha256-HdKItDpZmG0yxM9fxDZ1ForAQtdhC3U1jP1goG255Sc
+        chart: sha256--gQmj9CRNnejGVx5SHWOZ2UeZkOJEhXBqyt7F5wYOhM
+      payload: sha256-cD4Hkzr7WRr2anTqpOn_rIrVHHMtcE_TjzEJwUbRfPI
   apps/studio:
     version: 0.52.1
     layers:
@@ -44,11 +44,11 @@ units:
       helm:
         chart: sha256-Mv1iaXAQ2Gf-fgixUvdawZE0f38nAonoxpRTOmvewVg
   apps/studio-server:
-    version: 0.8.1
+    version: 0.8.2
     layers:
       cargo:
-        .: sha256-Jow8cryvMQ6karmaDip6_mWajgIZospGOlqFNOW75aE
-      payload: sha256-OkPbUC83P3lZeM4rM5gn9HozvG4lfJJBQh_uQEVY-eI
+        .: sha256-pJREvtR2nxye_U87e94iprppub-Id8oS5Y8Oj7ediFY
+      payload: sha256-47pxooDoZqqRFngKrH9O4CatNgJrssDU0ev7Xmkdz6g
   packages/agent-protocol:
     version: 0.7.0
     layers:

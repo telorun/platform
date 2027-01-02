@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.52.2 - 2027-01-01
+### Security
+* Studio's desktop app on Linux uses zbus 5.19.3, which fixes RUSTSEC-2026-0752, a deadlock in D-Bus services.
+
 ## 0.52.1 - 2026-12-31
 ### Fixed
 * A module on the Auto telo version runs again: Studio's released builds ask for the telo release they bundle, not X+unreleased, which left the session unavailable.

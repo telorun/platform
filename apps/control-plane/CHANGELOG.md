@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.11.0 - 2027-01-01
+### Added
+* The chart makes the PostgreSQL of a control plane, keeps its encryption key and routes its hosts:
+
+  - `database.cnpg.enabled=true` makes a CloudNativePG `Cluster`, which `helm uninstall` keeps.
+
+  - `TELO_CONTROL_PLANE_DATABASE_CA_FILE` (`database.existingCaSecret`) names the only authorities trusted for a PostgreSQL behind a private one, read again for every connection.
+
+  - With a PostgreSQL, `encryptionKey.existingSecret` is optional: the chart keeps a key in the Secret `<release>-control-plane-encryption-key`.
+
+  - `routing`, `gateway` and `certificates` say how the hosts are routed; where all are unset, those of `agent` apply.
+
+  - Breaking: an install with `agent.enabled=false` and no routing adds one value, such as `routing.mode=none`.
+
+  - Breaking: a host routed on Ingress with no certificate for it is refused, naming the values to set.
+### Fixed
+* Session agents, a slow database, a changed Studio host and an upgrade of several replicas no longer need a hand:
+  - A session's agent works on the session's files without `WORKSPACE_DIR` in the session agent file; a value set there still wins.
+  - `serve` and `relay` wait up to 5 minutes for a PostgreSQL that does not answer yet, instead of ending at once.
+  - A new host in `TELO_CONTROL_PLANE_PUBLIC_URL` or `TELO_CONTROL_PLANE_STUDIO_URL` reaches the machine's own agent at the next start.
+  - With several replicas in a cluster, a rollout no longer answers 503 while a replica stops.
+
 ## 0.10.2 - 2027-01-01
 ### Fixed
 * A control plane on PostgreSQL upgrades to a release that adds tables, instead of ending with `relation "need_offerings" does not exist` while it backs the store up.

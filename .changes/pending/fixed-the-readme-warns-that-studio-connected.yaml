@@ -1,5 +1,0 @@
-units:
-  apps/authoring-agent: Fixed
-body: The README warns that Studio, connected by URL, deletes the files of
-  `WORKSPACE_DIR` the editor does not hold, and says a control plane supplies the
-  variable.

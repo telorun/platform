@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.0 - 2027-01-02
+### Fixed
+* In a cluster, a deployment whose app keeps exiting says the last lines the app wrote, which went with its pods before.
+
 ## 0.11.0 - 2027-01-01
 ### Added
 * The agent in a cluster leaves its control plane's hosts to that chart, keeps the encryption key, and is named as the agent:

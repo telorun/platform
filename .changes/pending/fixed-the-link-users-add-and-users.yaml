@@ -1,5 +1,0 @@
-units:
-  apps/control-plane: Fixed
-body: The link `users add` and `users reset` print opens Studio, where the person
-  chooses a password and is signed in; where no Studio is served, its page sets the
-  password alone.

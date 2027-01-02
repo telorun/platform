@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.52.3 - 2027-01-02
+### Fixed
+* Deploy to…, a deployment's logs and a set-password link no longer end where nothing more can be done:
+
+  - A workspace that deploys to its default stage opens **Deploy to…** again.
+  - **Logs** opens in browsers where it ended in "is not a function", and scrolls its own box alone.
+  - An app that exits shows the last lines it wrote.
+  - A running deploy's progress stays on screen until it ends.
+  - The dialog no longer jumps in height as you type a stage.
+  - A set-password link opens Studio and signs you in; a new sign-in or sign-in code replaces the one the browser held.
+
 ## 0.52.2 - 2027-01-01
 ### Security
 * Studio's desktop app on Linux uses zbus 5.19.3, which fixes RUSTSEC-2026-0752, a deadlock in D-Bus services.

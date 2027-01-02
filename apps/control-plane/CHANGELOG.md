@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.12.0 - 2027-01-02
+### Added
+* Backups in a bucket have credentials of their own, apart from the blobs':
+  - `backups.existingSecret` names their Secret in the chart, and the share relay no longer gets the blobs' credentials.
+  - Breaking: an `s3://` `backups.url` without `backups.existingSecret` is refused; `blobs.existingSecret` no longer covers backups.
+  - Breaking: outside the chart, set `TELO_CONTROL_PLANE_BACKUP_AWS_ACCESS_KEY_ID` and `TELO_CONTROL_PLANE_BACKUP_AWS_SECRET_ACCESS_KEY`; `AWS_*` is for blobs alone.
+### Fixed
+* The link `users add` and `users reset` print opens Studio, where the person chooses a password and is signed in; where no Studio is served, its page sets the password alone.
+
 ## 0.11.0 - 2027-01-01
 ### Added
 * The chart makes the PostgreSQL of a control plane, keeps its encryption key and routes its hosts:

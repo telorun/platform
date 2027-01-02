@@ -340,10 +340,13 @@ public `Telo` server (`cp.telo.run`) is for trying things out.
 **Sign In** in the top bar signs in to the open workspace's server, through its own
 page (a password, its identity provider, or a sign-in code), and the account
 menu signs out. A sign-in code opened from a terminal
-(`http://127.0.0.1:7600/sign-in?code=tsc_…`) signs the page in with no further
-click. The page keeps a key that no script can read and the sign-in bound to
-it; clearing the site's data removes both. Every session belongs to your
-account on that control plane.
+(`http://127.0.0.1:7600/sign-in?code=tsc_…`) signs the page in as the server's
+owner with no further click. A set-password link from whoever runs the server opens
+Studio, where you choose your password and are signed in. Either takes the place of
+a sign-in the browser already holds, which ends; if it does not complete, the one
+held stays and the account menu says why. The page keeps a key that no script can
+read and the sign-in bound to it; clearing the site's data removes both. Every
+session belongs to your account on that control plane.
 
 ### Control planes on the desktop
 
@@ -515,7 +518,8 @@ the module is edited against.
 When the build fails, the deployment ends as `preparation_failed`: the dialog
 lists the diagnostics, and the **Deployments** history lists them under the
 failed deployment, each one that names a file of the workspace opening it at
-its line.
+its line. When the app exits before it is healthy (`rollout_failed`), both show the
+last lines it wrote, since its instances, and their logs, are gone by then.
 
 The **Deployments** tab shows what runs in each environment of the marker:
 health, instances and address, **Resume** for a suspended one, **Roll back** to

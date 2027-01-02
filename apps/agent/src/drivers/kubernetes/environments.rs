@@ -35,6 +35,7 @@ use super::objects::{
 };
 use super::namespace_access::{Access, ROOT_CA};
 use super::offerings::{namespace_peers, ClaimedPort};
+use super::pod_output::last_words;
 use super::pods::{container, deployment_of, instance_of, unschedulable, Pods};
 use super::routing::{health, object_routing, verdict, CertificateSource, Protocol, RoutedPort};
 use super::scale_to_zero::Sleeping;
@@ -735,6 +736,10 @@ impl ClusterEnvironment {
             false => self.lead_back(environment, run, &rolling).await?,
         };
         self.want(run, &rolling, wanted, serving.as_ref()).await?;
+        let of_it = |pod: &Value| deployment_of(pod) == Some(rolling.deployment.id.as_str());
+        if let Some(failure) = self.failed_pod(&self.namespace(run), &rolling.deployment.id, of_it, None).await {
+            return Err(Failure::Final(failure));
+        }
         match self.progress(run, &rolling, wanted) {
             Progress::Healthy => {
                 run.switch(now());
@@ -1042,17 +1047,37 @@ impl ClusterEnvironment {
         Ok(variables.into_iter().collect())
     }
 
-    /// How the rollout of `version` stands, by its workload's status and its pods.
+    /// Why one of the pods of a deployment that `of_it` picks failed, with the end of what its app wrote: the pod goes with
+    /// its version, and its log with it. `told` is the failure known already, which is not read again.
+    pub(super) async fn failed_pod(
+        &self,
+        namespace: &str,
+        deployment_id: &str,
+        of_it: impl Fn(&Value) -> bool,
+        told: Option<&Outcome>,
+    ) -> Option<Outcome> {
+        let pods = self.pods();
+        let (pod, failure) = pods.iter().filter(|pod| of_it(pod)).find_map(|pod| Some((pod, pod_failure(pod)?)))?;
+        if failure.code != OutcomeCode::RolloutFailed.as_str() {
+            return Some(failure);
+        }
+        if let Some(told) = told.filter(|told| told.code == failure.code && told.message == failure.message) {
+            return Some(told.clone());
+        }
+        // What it wrote is told without its secrets, or not at all.
+        let Some(redactor) = self.driver.redactor_of(&self.id, deployment_id).await else { return Some(failure) };
+        let said = match app_ended(pod).and_then(said_of) {
+            // Before it is cut, so that no part of a secret is left at the end.
+            Some(said) => Some(redactor.redact(said).to_string()),
+            None => last_words(&self.driver, namespace, pod, &redactor).await,
+        };
+        Some(outcome(OutcomeCode::RolloutFailed, failure.message, said))
+    }
+
+    /// How the rollout of `version` stands, by its workload's status; none of its pods failed.
     fn progress(&self, run: &ClusterRun, version: &Version, wanted: u32) -> Progress {
         let deployment = &version.deployment;
         let namespace = self.driver.settings.app_namespace(run.label.as_deref().unwrap_or_default());
-        let mine: Vec<Value> =
-            self.pods().into_iter().filter(|pod| deployment_of(pod) == Some(deployment.id.as_str())).collect();
-        for pod in &mine {
-            if let Some(failed) = pod_failure(pod) {
-                return Progress::Failed(failed);
-            }
-        }
         let resource = if alone(deployment) { Resource::stateful_sets() } else { Resource::deployments() };
         let Some(shown) = self.driver.applier.shown(&resource, Some(&namespace), APP) else { return Progress::Pending };
         let status = &shown.status;
@@ -1268,7 +1293,18 @@ fn routed_ports(
     (routed, refused)
 }
 
-/// Why a pod of a version that rolls out ends the rollout, where it does.
+/// How the app's container of a pod ended last, where it did.
+fn app_ended(pod: &Value) -> Option<&Value> {
+    let app = container(pod, APP, false)?;
+    [&app["state"]["terminated"], &app["lastState"]["terminated"]].into_iter().find(|ended| ended.is_object())
+}
+
+/// What an app left for its pod's status as it ended, its secrets in it.
+fn said_of(ended: &Value) -> Option<&str> {
+    ended["message"].as_str().map(str::trim).filter(|said| !said.is_empty())
+}
+
+/// Why a pod of a version that rolls out ends the rollout, where it does; of an app that ended, without what it said.
 pub(super) fn pod_failure(pod: &Value) -> Option<Outcome> {
     if let Some(closure) = container(pod, "closure", true) {
         let ended = [&closure["state"]["terminated"], &closure["lastState"]["terminated"]];
@@ -1286,13 +1322,12 @@ pub(super) fn pod_failure(pod: &Value) -> Option<Outcome> {
         let detail = format!("{reason}: {said}");
         return Some(outcome(OutcomeCode::InstanceStartFailed, "An instance could not be started.", Some(detail)));
     }
-    let ended = [&app["state"]["terminated"], &app["lastState"]["terminated"]].into_iter().find(|ended| ended.is_object())?;
+    let ended = app_ended(pod)?;
     let message = match (ended["reason"].as_str(), ended["exitCode"].as_i64()) {
         (Some("OOMKilled"), _) => "The app's instances run out of the memory they are given.".to_owned(),
         (_, Some(0)) => "The app finished by itself before it was healthy; a deployed app keeps running.".to_owned(),
         (_, Some(code)) => format!("The app's instances keep exiting (exit code {code})."),
         _ => "The app's instances keep exiting.".to_owned(),
     };
-    let said = ended["message"].as_str().map(str::trim).filter(|said| !said.is_empty()).map(str::to_owned);
-    Some(outcome(OutcomeCode::RolloutFailed, message, said))
+    Some(outcome(OutcomeCode::RolloutFailed, message, None))
 }

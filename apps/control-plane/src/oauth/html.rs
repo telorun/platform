@@ -26,13 +26,13 @@ input{width:100%;height:2rem;padding:.25rem .625rem;font:inherit;font-size:.875r
 background:transparent;border:1px solid var(--input);border-radius:var(--radius);outline:none;\
 transition:border-color .15s,box-shadow .15s}\
 input:focus-visible{border-color:var(--ring);box-shadow:0 0 0 3px color-mix(in oklch,var(--ring) 50%,transparent)}\
-button{display:inline-flex;align-items:center;justify-content:center;height:2rem;margin:1rem .5rem 0 0;\
-padding:0 .625rem;font:inherit;font-size:.875rem;font-weight:500;white-space:nowrap;cursor:pointer;\
+button,a.button{display:inline-flex;align-items:center;justify-content:center;height:2rem;margin:1rem .5rem 0 0;\
+padding:0 .625rem;font:inherit;font-size:.875rem;font-weight:500;white-space:nowrap;text-decoration:none;cursor:pointer;\
 border:1px solid transparent;border-radius:var(--radius);background:var(--primary);color:var(--primary-foreground);\
 transition:background .15s}\
-button:hover{background:color-mix(in oklch,var(--primary) 80%,transparent)}\
-button:focus-visible{outline:none;border-color:var(--ring);box-shadow:0 0 0 3px color-mix(in oklch,var(--ring) 50%,transparent)}\
-button:active{transform:translateY(1px)}\
+button:hover,a.button:hover{background:color-mix(in oklch,var(--primary) 80%,transparent)}\
+button:focus-visible,a.button:focus-visible{outline:none;border-color:var(--ring);box-shadow:0 0 0 3px color-mix(in oklch,var(--ring) 50%,transparent)}\
+button:active,a.button:active{transform:translateY(1px)}\
 button.other{background:var(--secondary);color:var(--secondary-foreground)}\
 button.other:hover{background:color-mix(in oklch,var(--secondary) 80%,transparent)}\
 form+form{margin-top:1.25rem;padding-top:.25rem;border-top:1px solid var(--border)}\
@@ -85,6 +85,11 @@ pub fn page(status: u16, title: &str, body: &str) -> Outgoing {
 /// A paragraph of text.
 pub fn text(text: &str) -> String {
     format!("<p>{}</p>", escape(text))
+}
+
+/// A link to `href` that looks like a form's first button.
+pub fn link_button(href: &str, label: &str) -> String {
+    format!("<a class=\"button\" href=\"{}\">{}</a>", escape(href), escape(label))
 }
 
 /// Hard-wrapped text as Studio's terms dialog reads it (`runner-terms-reflow.ts`): blank lines part paragraphs, a line

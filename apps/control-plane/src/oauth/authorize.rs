@@ -124,11 +124,18 @@ pub async fn authorize(host: &Host, query: Vec<(String, String)>) -> Result<Outg
         }
         Err(failure) => return Err(failure),
     };
-    if let Some(provider) = goes_straight_to(host).await? {
-        return identity_begin(host, &row, &provider, false).await;
+    // A set-password link's token: its page asks for the password, so the request never goes to a provider.
+    let invite = fields.get("invite");
+    if invite.is_none() {
+        if let Some(provider) = goes_straight_to(host).await? {
+            return identity_begin(host, &row, &provider, false).await;
+        }
     }
     let mut sign_in = Url::parse(&endpoint(host, SIGN_IN_PAGE_PATH))
         .map_err(|_| Failure::internal("the sign-in page is not a URL"))?;
     sign_in.query_pairs_mut().append_pair("request", &row.id);
+    if let Some(invite) = invite {
+        sign_in.query_pairs_mut().append_pair("invite", invite);
+    }
     Ok(Outgoing::empty(303).header(LOCATION, String::from(sign_in)))
 }

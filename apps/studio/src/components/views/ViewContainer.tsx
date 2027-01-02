@@ -193,6 +193,7 @@ export function ViewContainer({ activeView, onChangeView, viewProps }: ViewConta
         open={deployOpen && viewProps.deploy !== null}
         onOpenChange={setDeployOpen}
         onOpenDeployments={() => onChangeView("deployments")}
+        hosts={deployHosts}
       />
 
       {appPath && (

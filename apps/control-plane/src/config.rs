@@ -120,15 +120,17 @@ impl Config {
             return Err(ConfigError(format!("{PREFIX}DATABASE_CA_FILE is set without {PREFIX}DATABASE_URL")));
         }
         let public_url = read("PUBLIC_URL").unwrap_or_else(|| format!("http://localhost:{PORT}"));
-        let location =
-            |name: &str| read(name).map(|url| read_blob_location(&format!("{PREFIX}{name}"), &url, &env)).transpose();
+        let location = |name: &str, aws: &str| {
+            read(name).map(|url| read_blob_location(&format!("{PREFIX}{name}"), aws, &url, &env)).transpose()
+        };
         Ok(Self {
             address: normalize_address(&public_url)
                 .map_err(|error| ConfigError(format!("{PREFIX}PUBLIC_URL: {error}")))?,
             database_url,
             database_ca_file,
-            blobs: location("BLOB_URL")?.unwrap_or_else(|| BlobLocation::Directory(state_dir.join("blobs"))),
-            backups: location("BACKUP_URL")?.unwrap_or_else(|| BlobLocation::Directory(state_dir.join("backups"))),
+            blobs: location("BLOB_URL", "")?.unwrap_or_else(|| BlobLocation::Directory(state_dir.join("blobs"))),
+            backups: location("BACKUP_URL", &format!("{PREFIX}BACKUP_"))?
+                .unwrap_or_else(|| BlobLocation::Directory(state_dir.join("backups"))),
             encryption_key,
             encryption_key_file,
             cache_max_bytes: read("CACHE_MAX_BYTES").map(|text| bytes(&text)).transpose()?.unwrap_or(MIRROR_BYTES),
@@ -392,6 +394,40 @@ mod tests {
         assert!(
             matches!(config.blobs, BlobLocation::Directory(path) if path == Path::new("/var/lib/telo-control-plane/blobs"))
         );
+    }
+
+    #[test]
+    fn blobs_and_backups_in_buckets_take_credentials_of_their_own_and_never_the_other_s() {
+        let blobs = [
+            ("TELO_CONTROL_PLANE_BLOB_URL", "s3://blobs"),
+            ("AWS_ACCESS_KEY_ID", "blob-key"),
+            ("AWS_SECRET_ACCESS_KEY", "blob-secret"),
+            ("AWS_REGION", "eu-1"),
+            ("AWS_ENDPOINT_URL", "https://blobs.example.com"),
+        ];
+        let backups = [
+            ("TELO_CONTROL_PLANE_BACKUP_URL", "s3://backups"),
+            ("TELO_CONTROL_PLANE_BACKUP_AWS_ACCESS_KEY_ID", "backup-key"),
+            ("TELO_CONTROL_PLANE_BACKUP_AWS_SECRET_ACCESS_KEY", "backup-secret"),
+        ];
+        let read = config(&[&blobs[..], &backups[..]].concat()).unwrap();
+        let (BlobLocation::S3(of_blobs), BlobLocation::S3(of_backups)) = (read.blobs, read.backups) else {
+            panic!("both are buckets")
+        };
+        assert_eq!(
+            (of_blobs.credentials.access_key_id.as_str(), of_blobs.credentials.secret_access_key.as_str()),
+            ("blob-key", "blob-secret")
+        );
+        assert_eq!(
+            (of_backups.credentials.access_key_id.as_str(), of_backups.credentials.secret_access_key.as_str()),
+            ("backup-key", "backup-secret")
+        );
+        assert_eq!((of_backups.region.as_str(), of_backups.endpoint), ("us-east-1", None));
+
+        let Err(refused) = config(&[&blobs[..], &backups[..1]].concat()) else { panic!("backups took the blobs' key") };
+        assert!(refused.0.contains("TELO_CONTROL_PLANE_BACKUP_AWS_ACCESS_KEY_ID"), "{}", refused.0);
+        let Err(refused) = config(&[&blobs[..1], &backups[..]].concat()) else { panic!("blobs took the backups' key") };
+        assert!(refused.0.contains("set AWS_ACCESS_KEY_ID"), "{}", refused.0);
     }
 
     #[test]

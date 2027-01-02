@@ -16,14 +16,26 @@ const DATABASE_VERSION = 1;
 interface SignInRecord extends DpopKeyPair {
   address: string;
   refreshToken: string | null;
+  /** The refresh token is the control plane's owner's, which a sign-in code alone tells. */
+  owner?: boolean;
+}
+
+/** A sign-in another took the place of. */
+export interface ReplacedSignIn {
+  refreshToken: string;
+  /** Known to be the owner's. */
+  owner: boolean;
 }
 
 export interface SignInStore {
   /** The address's key, made and kept on first use. */
   key(address: string): Promise<DpopKey>;
   refreshToken(address: string): Promise<string | null>;
-  /** Keeps the refresh token beside the key it is bound to. */
-  setRefreshToken(address: string, token: string | null): Promise<void>;
+  /** Keeps the refresh token, `owner` where it is known to be the owner's, beside the key it is bound to, and answers
+   *  the sign-in it replaced. */
+  setRefreshToken(address: string, token: string, owner?: boolean): Promise<ReplacedSignIn | null>;
+  /** Forgets `token`; false, and nothing forgotten, where it is not the one kept. */
+  dropRefreshToken(address: string, token: string): Promise<boolean>;
   /** Deletes the key and the refresh token. */
   forget(address: string): Promise<void>;
 }
@@ -105,9 +117,23 @@ export function indexedDbSignInStore(factory: () => IDBFactory = () => globalThi
     async refreshToken(address) {
       return (await read(address))?.refreshToken ?? null;
     },
-    async setRefreshToken(address, token) {
-      const kept = await update(address, (existing) => (existing ? { ...existing, refreshToken: token } : null));
-      if (!kept && token !== null) throw new Error("Studio has no sign-in key for this server to keep the sign-in with.");
+    async setRefreshToken(address, token, owner = false) {
+      let replaced: ReplacedSignIn | null = null;
+      const kept = await update(address, (existing) => {
+        const before = existing?.refreshToken ?? null;
+        replaced = before === null ? null : { refreshToken: before, owner: existing?.owner === true };
+        return existing ? { ...existing, refreshToken: token, owner } : null;
+      });
+      if (!kept) throw new Error("Studio has no sign-in key for this server to keep the sign-in with.");
+      return replaced;
+    },
+    async dropRefreshToken(address, token) {
+      let dropped = false;
+      await update(address, (existing) => {
+        dropped = existing?.refreshToken === token;
+        return existing && dropped ? { ...existing, refreshToken: null } : (existing ?? null);
+      });
+      return dropped;
     },
     async forget(address) {
       keys.delete(address);

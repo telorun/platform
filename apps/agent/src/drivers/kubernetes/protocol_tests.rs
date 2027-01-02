@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use serde_json::{json, Value};
 use telo_agent_protocol::{
+    Inputs, Redactor,
     AbsentEnvironment, Deployment, DeploymentProgress, Desired, DesiredEnvironment, HostAddress, PresentEnvironment, RouteAddress,
     RouteUse, RoutingState, VolumeAccess, VolumeMount,
 };
@@ -13,9 +14,11 @@ use tokio::task::LocalSet;
 use super::api::Resource;
 use super::driver_tests::{
     agent, agent_of, closure_declaring, deployment, desired, healthy, parts, running, take, until, view, volume, world, writes, World,
-    APPLICATIONS, ENVIRONMENT, NEXT_IMAGE, VOLUME,
+    APPLICATIONS, ENVIRONMENT, NEXT_IMAGE, ROLE, VOLUME,
 };
+use super::environments::pod_failure;
 use super::objects::DEPLOYMENT_ANNOTATION;
+use super::pod_output::last_words;
 use super::preparation::tests::AGENT_IMAGE;
 use super::routing::Layer;
 use super::scale_to_zero_tests::workload;
@@ -195,6 +198,72 @@ async fn a_deployment_whose_port_speaks_grpc_turns_its_host_refused_on_a_gateway
             let why = "a Gateway routes http ports alone, and this one is grpc: set routing.mode ingress";
             assert_eq!((refused.routing, refused.message.as_deref()), (RoutingState::Refused, Some(why)));
             assert!(world.fake.names(&routes, Some(APPLICATIONS)).is_empty());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_rollout_whose_app_exits_says_the_end_of_what_it_wrote_before_its_pod_goes() {
+    let world = world(true).await;
+    *world.workloads.status.borrow_mut() = Rc::new(|_| json!({ "phase": "Pending" }));
+    LocalSet::new()
+        .run_until(async {
+            let (driver, context) = agent(&world, AGENT_IMAGE).await;
+            take(&driver, &context, &desired(1, Some(speaking(&world, FIRST, "1.0.0", "http")), false)).await;
+            let pods = || world.fake.names(&Resource::pods(), Some(APPLICATIONS));
+            until("its pods made", || !pods().is_empty()).await;
+            for pod in pods() {
+                world.fake.log(APPLICATIONS, &pod, "2026-12-07T10:00:01Z", "starting");
+                world.fake.log(APPLICATIONS, &pod, "2026-12-07T10:00:02Z", "Error: DATABASE_URL is not set");
+            }
+            // As a cluster has it: started again already, and nothing of the output is in the status.
+            *world.workloads.status.borrow_mut() = Rc::new(|_| {
+                json!({
+                    "phase": "Running",
+                    "containerStatuses": [{ "name": "app", "restartCount": 1, "state": { "running": { "startedAt": "2026-12-07T10:00:03Z" } },
+                        "lastState": { "terminated": { "exitCode": 1, "reason": "Error" } } }],
+                })
+            });
+            let failed = || view(&driver).deployment.filter(|last| last.status == DeploymentProgress::Failed);
+            until("the version failed", || failed().is_some()).await;
+            let outcome = failed().unwrap().outcome.unwrap();
+            assert_eq!(outcome.message, "The app's instances keep exiting (exit code 1).");
+            assert_eq!(outcome.detail.as_deref(), Some("starting\nError: DATABASE_URL is not set"));
+            until("its namespace gone", || world.fake.object(&Resource::namespaces(), None, APPLICATIONS).is_none()).await;
+        })
+        .await;
+}
+
+#[test]
+fn why_an_app_ended_says_nothing_it_wrote_which_may_hold_a_secret() {
+    let ended = json!({ "terminated": { "exitCode": 1, "message": "cannot sign in with hunter2hunter2" } });
+    let failure = pod_failure(&json!({ "status": { "containerStatuses": [{ "name": "app", "state": ended }] } })).unwrap();
+    assert_eq!((failure.code.as_str(), failure.detail), ("rollout_failed", None));
+}
+
+#[tokio::test]
+async fn the_last_output_of_an_app_that_starts_again_as_it_is_read_is_the_ended_run_s() {
+    let world = world(true).await;
+    LocalSet::new()
+        .run_until(async {
+            let (driver, _context) = agent(&world, AGENT_IMAGE).await;
+            let pod = |run: u64, state: Value, last: Value| {
+                json!({
+                    "metadata": { "name": "app-1", "namespace": APPLICATIONS },
+                    "status": { "containerStatuses": [{ "name": "app", "restartCount": run, "state": state, "lastState": last }] },
+                })
+            };
+            let ended = json!({ "terminated": { "exitCode": 1 } });
+            world.fake.put(&Resource::namespaces(), None, json!({ "metadata": { "name": APPLICATIONS } }));
+            let binding = json!({ "metadata": { "name": "agent" }, "roleRef": { "name": ROLE } });
+            world.fake.put(&Resource::role_bindings(), Some(APPLICATIONS), binding);
+            let again = pod(1, json!({ "running": { "startedAt": "2026-12-07T10:00:03Z" } }), ended.clone());
+            world.fake.put(&Resource::pods(), Some(APPLICATIONS), again);
+            world.fake.log(APPLICATIONS, "app-1", "2026-12-07T10:00:02Z", "Error: DATABASE_URL is not set");
+            let redactor = Redactor::new(&Inputs { values: Default::default() });
+            // What its watch had shown: ended, and not started again yet.
+            let said = last_words(&driver, APPLICATIONS, &pod(0, ended, json!({})), &redactor).await;
+            assert_eq!(said.as_deref(), Some("Error: DATABASE_URL is not set"));
         })
         .await;
 }

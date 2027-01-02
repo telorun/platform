@@ -764,17 +764,18 @@ fn an_agent_that_comes_again_past_start_seconds_counts_them_from_when_it_took_th
         let mut bench = quick(169);
         let running = bench.start(Faults::default()).await;
         let mut first = deployment("1", false);
-        first.timeouts.start_seconds = 1;
+        first.timeouts.start_seconds = 3;
         sleeping(&mut bench, &running, &first).await;
         bench.world.does.borrow_mut().insert(first.id.clone(), Does::Nothing);
         bench.ask(&running, |wanted| wanted.scale_to_zero = false).await;
         bench.until(&running, "it starts", starting(&first)).await;
         drop(running);
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        tokio::time::sleep(Duration::from_millis(3500)).await;
+        let again = Instant::now();
         let running = bench.start(Faults::default()).await;
-        let view = bench.until(&running, "it is taken up", |view| !view.instances.is_empty()).await;
-        assert_eq!(code_of(&view), None);
         bench.until(&running, "it is late", |view| code_of(view) == Some("rollout_timeout")).await;
+        // Counted from before the agent was gone, it is late at once.
+        assert!(again.elapsed() >= Duration::from_millis(2900), "late after {:?}", again.elapsed());
     });
 }
 

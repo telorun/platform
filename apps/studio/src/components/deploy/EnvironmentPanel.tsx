@@ -13,6 +13,7 @@ import { pathJoin } from "../../loader/paths";
 import { useDiagnosticsContext } from "../diagnostics/DiagnosticsContext";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { ErrorDetail } from "./ErrorDetail";
 import { NeedClaimsSection } from "./NeedClaimsSection";
 import { NeedsPanel } from "./NeedsPanel";
 import { ScaleToZeroControl } from "./ScaleToZeroControl";
@@ -197,6 +198,7 @@ function HistoryPanel({ view, rootDir }: { view: EnvironmentView; rootDir?: stri
           )}
           {deployment.runtime && <span className="text-muted-foreground">telo {deployment.runtime.telo}</span>}
           {deployment.error && <span className="text-destructive">{deployment.error.message} ({deployment.error.code})</span>}
+          {deployment.error && <ErrorDetail error={deployment.error} />}
           {deployment.error?.code === "preparation_failed" && (
             <ul className="w-full space-y-0.5 pl-3" aria-label="Build diagnostics">
               {locateDiagnostics(deployment.error).map((diagnostic, index) => (
@@ -214,7 +216,7 @@ function LogsPanel({ view }: { view: EnvironmentView }) {
   const { client } = view.controlPlane;
   const [lines, setLines] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const end = useRef<HTMLDivElement | null>(null);
+  const box = useRef<HTMLPreElement | null>(null);
   useEffect(() => {
     if (!client.supports("logs")) {
       setError("This server serves no logs.");
@@ -236,12 +238,14 @@ function LogsPanel({ view }: { view: EnvironmentView }) {
     });
     return () => control.abort();
   }, [client, view.environment.id]);
-  useEffect(() => end.current?.scrollIntoView?.({ block: "end" }), [lines]);
+  // The log's own box scrolls, never the page.
+  useEffect(() => {
+    if (box.current) box.current.scrollTop = box.current.scrollHeight;
+  }, [lines]);
   if (error) return <Failure message={error} />;
   return (
-    <pre className="mt-2 max-h-64 overflow-auto rounded bg-muted p-2 text-xs" aria-label="Logs">
+    <pre ref={box} className="mt-2 max-h-64 overflow-auto rounded bg-muted p-2 text-xs" aria-label="Logs">
       {lines.length === 0 ? "No output yet." : lines.join("\n")}
-      <div ref={end} />
     </pre>
   );
 }

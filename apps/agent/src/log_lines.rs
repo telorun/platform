@@ -1,13 +1,36 @@
 //! One line of an instance's output, as it leaves the machine: what it is, without its secrets, within the
 //! bounds of one. No Node twin.
 
+use std::collections::VecDeque;
+
 use serde_json::{Map, Value};
 use telo_agent_protocol::bounds::LOG_LINE_BYTES;
 use telo_agent_protocol::{
     LogContent, LogEntry, LogLine, LogRecord, LogStream, LogText, PresentLogTail, Redactor,
 };
 
+use crate::bounds::LAST_CHARACTERS;
 use crate::instants::this_instant;
+
+/// The end of what an instance wrote, for why it ended: without its secrets, and within what an outcome's detail holds.
+#[derive(Default)]
+pub struct LastWords(VecDeque<String>);
+
+impl LastWords {
+    pub fn push(&mut self, bytes: &[u8], redactor: &Redactor) {
+        let line = redactor.redact(&String::from_utf8_lossy(bytes));
+        self.0.push_back(line.chars().take(LAST_CHARACTERS).collect());
+        while self.0.iter().map(|line| line.chars().count() + 1).sum::<usize>() > LAST_CHARACTERS + 1 {
+            self.0.pop_front();
+        }
+    }
+
+    /// `None` where it wrote nothing.
+    pub fn text(self) -> Option<String> {
+        let said = Vec::from(self.0).join("\n").trim().to_owned();
+        (!said.is_empty()).then_some(said)
+    }
+}
 
 /// A line as it was read.
 pub struct Line {
@@ -142,6 +165,21 @@ mod tests {
             Some(LogEntry::Line(line)) => Some(line),
             _ => None,
         }
+    }
+
+    #[test]
+    fn last_words_are_the_latest_lines_within_a_detail_s_bound_without_secrets() {
+        let secret = Input { value: "hunter2hunter2".into(), secret: true };
+        let redactor = Redactor::new(&Inputs { values: BTreeMap::from([("S".to_owned(), secret)]) });
+        let mut words = LastWords::default();
+        assert_eq!(LastWords::default().text(), None);
+        words.push("x".repeat(LAST_CHARACTERS).as_bytes(), &redactor);
+        words.push(b"connecting with hunter2hunter2", &redactor);
+        words.push(b"Error: refused", &redactor);
+        assert_eq!(words.text().as_deref(), Some("connecting with [redacted]\nError: refused"));
+        let mut long = LastWords::default();
+        long.push("y".repeat(LAST_CHARACTERS * 2).as_bytes(), &redactor);
+        assert_eq!(long.text().map(|text| text.len()), Some(LAST_CHARACTERS));
     }
 
     #[test]

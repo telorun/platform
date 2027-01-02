@@ -122,6 +122,8 @@ pub struct Options {
     /// Registries of the test's own standing in for others: each one's name and the origin asked.
     pub registry_stand_ins: Vec<(String, String)>,
     pub resolver: Option<Resolver>,
+    /// Whether the build is taken to hold Studio; a test's own holds none.
+    pub studio_embedded: Option<bool>,
     pub faults: Faults,
     /// Where it listens, for one that stands in for another.
     pub port: Option<u16>,
@@ -195,6 +197,7 @@ impl Running {
             releases: Some(Arc::new(NoReleases)),
             issuer_egress: options.issuer_egress,
             provider_hosts: options.provider_hosts,
+            studio_embedded: options.studio_embedded,
             // Registries and sources of the test's own, and nothing beyond this machine.
             mirror_egress: Some(EgressPolicy::admitting(|address| address.is_loopback())),
             registry_stand_ins: options.registry_stand_ins,

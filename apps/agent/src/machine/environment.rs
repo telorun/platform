@@ -5,7 +5,7 @@
 mod relay;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::rc::Rc;
 use std::time::Duration;
@@ -34,7 +34,7 @@ use super::tree::give;
 use super::owners::Workload;
 use super::Machine;
 use crate::bounds::{
-    FETCH_WITHIN, FIRST_RESTART, LAST_CHARACTERS, LAST_LINES, LAST_WITHIN, LONGEST_RESTART, RECONCILE,
+    FETCH_WITHIN, FIRST_RESTART, LAST_LINES, LAST_WITHIN, LONGEST_RESTART, RECONCILE,
     LOOPBACK_SLOTS, RESTARTS_FORGOTTEN, ROUTE_PAUSE, ROUTE_WITHIN,
 };
 use crate::control_plane::Backoff;
@@ -42,6 +42,7 @@ use crate::driver::{outcome, EnvironmentView, OfferingView};
 use crate::files::{blocking, private_directory, remove_tree};
 use crate::instants::{instant, left, now};
 use crate::ledger::{read_document, write_document, Kind, LedgerError};
+use crate::log_lines::LastWords;
 use crate::random::random_hex;
 use crate::scale_to_zero::sleep::{Sleep, Standing, Turn};
 use crate::scale_to_zero::{start_failure, Asleep, Waking};
@@ -1180,22 +1181,17 @@ impl Environment {
     async fn last_said(&self, id: &str, deployment_id: &str) -> Option<String> {
         let redactor = self.machine.redactor_of(&self.id, deployment_id).await?;
         let range = OutputRange { tail: Some(LAST_LINES), ..OutputRange::default() };
-        let mut lines = VecDeque::new();
+        let mut words = LastWords::default();
         let read = async {
             let mut output = self.machine.instances.output(id, &range).await.ok()?;
             while let Some(line) = output.recv().await {
                 let RawOutput::Line { bytes, .. } = line else { continue };
-                let line = redactor.redact(&String::from_utf8_lossy(&bytes));
-                lines.push_back(line.chars().take(LAST_CHARACTERS).collect::<String>());
+                words.push(&bytes, &redactor);
             }
             Some(())
         };
         timeout(LAST_WITHIN, read).await.ok()??;
-        while lines.iter().map(|line| line.chars().count() + 1).sum::<usize>() > LAST_CHARACTERS {
-            lines.pop_front();
-        }
-        let said = Vec::from(lines).join("\n").trim().to_owned();
-        (!said.is_empty()).then_some(said)
+        words.text()
     }
 
     /// Waits for one instance to be healthy, and starts it where it is not.

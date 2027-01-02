@@ -5,8 +5,9 @@ description: Read-only code review for staged changes or current branch.
 
 Perform a read-only code review for staged changes or the current branch. Do NOT modify any files.
 
-Determine whether the implementation is sound, sustainable long-term, and aligned with Telo's core goals as the platform serves them (`telo/CLAUDE.md`):
+Determine whether the implementation is sound, sustainable long-term, and aligned with Telo's core goals as the platform serves them (`telo/CLAUDE.md`), and with the platform's own core goal (`CLAUDE.md`), listed first:
 
+- **Deployed apps need no platform** — once deployed, an app is broken by nothing but its own upgrade, and runs, recovers and answers with the control plane and the agent gone (`CLAUDE.md`, Core goal). A change that makes a running app depend on the platform, or by which a platform upgrade breaks it or requires redeploying it, is ALWAYS a top-priority blocking finding, even when the plan sanctions it.
 - **Polyglot architecture** — the platform runs and edits Telo applications whose controllers and runtimes are in any language, not just Node.js
 - **Visual editing** — manifests must remain visually editable in Studio; solutions must not break declarative structure or introduce constructs that can't be represented visually
 - **Performance** — the paths a change touches (session start, deploy and rollout, request routing, the editor) must stay fast; solutions must not introduce unnecessary overhead
@@ -19,7 +20,7 @@ Focus on:
 - encapsulation and modularity
 - cohesion and coupling
 - dependency inversion violations — flag a class that constructs its own concrete dependencies instead of depending on the abstraction and receiving them (constructor injection / factory). Watch for boolean flags whose only purpose is to switch hardcoded constructions on/off: the decision of *which* concretions exist is a composition-root concern and must not leak into the class. The fix is one injection seam (plus an exported factory for the common default set), not a growing list of toggles.
-- adherence to Telo's core goals
+- adherence to Telo's core goals and the platform's own
 - check dependency direction and the ports each package guide names: `packages/*` must not know any program under `apps/`; a program reaches another only through its protocol (`packages/agent-protocol`, Telo's `runner-protocol` and `deploy-protocol`) or, linked as a library, its public API — never its internals.
 - check that Studio and the platform's code never hardcode knowledge of a specific Telo kind or module, nor make kind name heuristics (an alias checked by name, a resource name suffix) — resource-specific behaviour comes from `x-telo-*` annotations, read generically.
 - check if implementation can become a threat for static analysis.
@@ -30,7 +31,7 @@ Focus on:
 - check if the change depends on unreleased Telo behaviour, or stages a `telo/` commit other than the pinned release commit.
 - check if the change is larger than the feature: fixes to pre-existing issues the feature only passes through, the same fix applied to sibling components, tests proving a behaviour another test already proves, or tests of machinery another package owns. Recommend removal, not more coverage.
 
-Ignore any deviations from the implementation plan or spec, as long as the implementation is sound and meets the core goals. EXCEPTION: never ignore a gap in static analysis — see the Static analysis goal above. A missing/deferred static check is always a blocking finding even if the plan sanctioned it.
+Ignore any deviations from the implementation plan or spec, as long as the implementation is sound and meets the core goals. EXCEPTIONS: never ignore a running app made to depend on the platform, or a platform upgrade that can break one — see the first goal above — or a gap in static analysis — see the Static analysis goal above. A missing/deferred static check is always a blocking finding even if the plan sanctioned it.
 
 Detect if implementer was struggling with making the implementation natural/simple and decided to hack around.
 

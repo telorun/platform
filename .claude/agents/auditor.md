@@ -81,7 +81,9 @@ Then judge, in this order:
    its own concrete dependencies instead of receiving them, and boolean flags whose only job is
    to switch hardcoded constructions, which is a composition-root concern leaking inward. A step
    that a kill or restart would not resume as the same step again, in a rollout, an engine step, a
-   session or a request.
+   session or a request. Anything that makes a running app depend on the control plane
+   or the agent, or by which an upgrade of either breaks it or requires redeploying it, is
+   blocking, even when a stated decision chose it (`CLAUDE.md`, Core goal).
 3. **Boundaries.** `telo/` is Telo's: a platform change edits it only as the root `CLAUDE.md`
    allows, and never depends on unreleased Telo behaviour. The control plane and the agent
    depend on neither kernel nor analyzer; the session supervisor knows `telo run` and the kernel's

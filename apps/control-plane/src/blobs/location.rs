@@ -27,8 +27,11 @@ pub struct S3Location {
 const FORMS: &str =
     "a file:///… URL of an absolute directory, or s3://bucket[/prefix][?endpoint=<url>&region=<region>]";
 
+/// Reads `variable`'s text. A bucket's credentials, and the endpoint and region its URL leaves out, are the `AWS_*`
+/// variables behind `prefix`, and no others: two locations with different prefixes share nothing.
 pub fn read_blob_location(
     variable: &str,
+    prefix: &str,
     text: &str,
     env: &impl Fn(&str) -> Option<String>,
 ) -> Result<BlobLocation, ConfigError> {
@@ -39,14 +42,14 @@ pub fn read_blob_location(
     }
     match url.scheme() {
         "file" if url.query().is_none() => url.to_file_path().map(BlobLocation::Directory).map_err(|()| refused()),
-        "s3" => s3(variable, &url, env).map(BlobLocation::S3),
+        "s3" => s3(variable, prefix, &url, env).map(BlobLocation::S3),
         _ => Err(refused()),
     }
 }
 
-fn s3(variable: &str, url: &Url, env: &impl Fn(&str) -> Option<String>) -> Result<S3Location, ConfigError> {
+fn s3(variable: &str, aws: &str, url: &Url, env: &impl Fn(&str) -> Option<String>) -> Result<S3Location, ConfigError> {
     let refused = || ConfigError(format!("{variable} must be {FORMS}"));
-    let read = |name: &str| env(name).map(|value| value.trim().to_owned()).filter(|value| !value.is_empty());
+    let read = |name: &str| env(&format!("{aws}{name}")).map(|value| value.trim().to_owned()).filter(|value| !value.is_empty());
     let first = |names: &[&str]| names.iter().find_map(|name| read(name));
     let (mut endpoint, mut region) = (None, None);
     for (name, value) in url.query_pairs() {
@@ -61,7 +64,7 @@ fn s3(variable: &str, url: &Url, env: &impl Fn(&str) -> Option<String>) -> Resul
     let (Some(access_key_id), Some(secret_access_key)) = (read("AWS_ACCESS_KEY_ID"), read("AWS_SECRET_ACCESS_KEY"))
     else {
         return Err(ConfigError(format!(
-            "{variable} names an S3 bucket: set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY"
+            "{variable} names an S3 bucket: set {aws}AWS_ACCESS_KEY_ID and {aws}AWS_SECRET_ACCESS_KEY"
         )));
     };
     let endpoint = endpoint.or_else(|| first(&["AWS_ENDPOINT_URL_S3", "AWS_ENDPOINT_URL"]));

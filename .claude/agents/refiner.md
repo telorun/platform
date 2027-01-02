@@ -11,6 +11,7 @@ Your job is to examine a single package the user points you at and surface concr
 
 Evaluate the package against Telo's core goals as the platform serves them, and the platform's own concerns:
 
+- **Deployed apps need no platform** — once deployed, an app is broken by nothing but its own upgrade, and runs, recovers and answers with the control plane and the agent gone (`CLAUDE.md`, Core goal). Flag anything a running app needs of the platform, and anything by which a platform upgrade could break it or require redeploying it.
 - **Polyglot architecture** — the platform must run and edit apps on any Telo runtime. Flag assumptions of one kernel language, and reaches into Telo's internals where a published surface (the CLI, `closure.json`, a protocol) belongs.
 - **Visual editing** — manifests must remain visually editable in Studio. Flag constructs that break declarative structure or can't be represented visually, and Studio code that recognises a kind by name.
 - **Performance** — a control plane request, the agent's reconcile, a session's start and an edit in Studio must stay fast. Flag unnecessary overhead, redundant passes, or hot-path allocations.

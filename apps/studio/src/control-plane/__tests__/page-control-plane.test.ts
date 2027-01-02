@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { classifyDiscovery, DiscoveryMismatchError } from "../discovery";
-import { authorizationAnswerOf, findPageControlPlane, signInCodeOf } from "../page-control-plane";
+import { authorizationAnswerOf, findPageControlPlane, setPasswordTokenOf, signInCodeOf } from "../page-control-plane";
 
 const ADDRESS = "https://telo.apps.test";
 const DISCOVERY = {
@@ -73,6 +73,11 @@ describe("what the address hands over", () => {
     expect(signInCodeOf("#sign-in-code=tsc_abc")).toEqual({ code: "tsc_abc", rest: "" });
     expect(signInCodeOf("#a=1&sign-in-code=tsc_abc")).toEqual({ code: "tsc_abc", rest: "#a=1" });
     expect(signInCodeOf("#a=1")).toBeNull();
+  });
+
+  it("takes a set-password link's token out of the fragment, keeping the rest", () => {
+    expect(setPasswordTokenOf("#a=1&set-password=tin_abc")).toEqual({ token: "tin_abc", rest: "#a=1" });
+    expect(setPasswordTokenOf("#sign-in-code=tsc_abc")).toBeNull();
   });
 
   it("takes an authorization's answer out of the query, keeping the rest", () => {

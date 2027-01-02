@@ -526,6 +526,9 @@ impl Cluster {
             if asked.follow {
                 query.append_pair("follow", "true");
             }
+            if asked.previous {
+                query.append_pair("previous", "true");
+            }
             if let Some(since) = asked.since {
                 query.append_pair("sinceTime", since);
             }
@@ -543,6 +546,8 @@ impl Cluster {
 pub struct LogAsked<'a> {
     pub container: &'a str,
     pub follow: bool,
+    /// Of the container's run before the one there now.
+    pub previous: bool,
     /// RFC 3339.
     pub since: Option<&'a str>,
     pub tail: Option<u64>,

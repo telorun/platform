@@ -280,8 +280,12 @@ Copy this section verbatim into every reviewer prompt.
 > problem it causes. A name is never an issue — it goes in the inventory.
 >
 > Then determine whether the proposed plan is sound, sustainable long-term, and aligned with Telo's
-> core goals as the platform serves them:
+> core goals as the platform serves them, and with the platform's own core goal, listed first:
 >
+> - **Deployed apps need no platform** — once deployed, an app is broken by nothing but its own
+>   upgrade, and runs, recovers and answers with the control plane and the agent gone
+>   (`CLAUDE.md`, Core goal); a plan that makes a running app depend on the platform, or under
+>   which a platform upgrade breaks it or requires redeploying it, is wrong whatever else it gains
 > - **Polyglot architecture** — the platform runs and edits Telo applications whose controllers
 >   and runtimes are in any language, not just Node.js
 > - **Visual editing** — Telo manifests must remain visually editable in Studio; the plan must not
@@ -302,7 +306,7 @@ Copy this section verbatim into every reviewer prompt.
 > - whether `JS.Script` is being used where a new resource kind would be a better fit
 > - scope creep, missing steps, unstated assumptions, and risks
 > - open decisions the plan still carries
-> - adherence to Telo's core goals
+> - adherence to Telo's core goals and the platform's own
 > - whether the plan contains redundant text that doesn't add value for implementers
 > - proportionality: mechanisms out of proportion to the Problem section, each named with the
 >   decision it stems from and a simpler alternative
@@ -321,7 +325,8 @@ Copy this section verbatim into every reviewer prompt.
 > - minor implementation details that don't affect the overall soundness of the plan
 > - gaps that can be easily filled in during implementation without affecting the overall design
 > - backwards compatibility issues - the platform is pre-1.0, breaking changes ship as minors and
->   are expected and desired
+>   are expected and desired; a platform upgrade that breaks a deployed app, or a
+>   running app that depends on the platform, is not one of these and is always an issue
 > - failures that need misuse, malice, a bypassed rule, a bug in a third-party tool, or a race
 >   between two manual steps
 >

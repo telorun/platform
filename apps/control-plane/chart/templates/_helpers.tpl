@@ -156,17 +156,22 @@ argocd.argoproj.io/sync-options: Prune=false,Delete=false
 {{- end }}
 {{- end -}}
 
-{{/* What `serve` and `relay` take whole from Secrets. The relay needs the blob store's credentials only for the
-     S3 backups it opens, and none of the session agent's secrets. */}}
+{{/* What `serve` and `relay` take whole from Secrets. The blobs' credentials are for the blobs alone and the
+     backups' for the backups alone. The relay opens the backups, never the blobs, and is given none of the session
+     agent's secrets. */}}
 {{- define "telo-control-plane.envFrom" -}}
 {{- $values := .root.Values -}}
-{{- $blobs := $values.blobs.existingSecret -}}
-{{- if .relay }}{{ $blobs = and (hasPrefix "s3://" $values.backups.url) $values.blobs.existingSecret }}{{ end -}}
+{{- $blobs := and (not .relay) $values.blobs.existingSecret -}}
+{{- $backups := $values.backups.existingSecret -}}
 {{- $agent := and (not .relay) $values.sessionAgent.existingSecret -}}
-{{- if or $blobs $agent }}
+{{- if or $blobs $backups $agent }}
 envFrom:
   {{- with $blobs }}
   - secretRef: { name: {{ . }} }
+  {{- end }}
+  {{- with $backups }}
+  - prefix: TELO_CONTROL_PLANE_BACKUP_
+    secretRef: { name: {{ . }} }
   {{- end }}
   {{- with $agent }}
   - prefix: TELO_CONTROL_PLANE_SESSION_AGENT_SECRET_

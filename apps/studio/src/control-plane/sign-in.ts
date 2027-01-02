@@ -24,6 +24,7 @@ import { tokenAddress } from "./token-address";
  */
 
 const REFRESH_PREFIX = "trt_";
+const SET_PASSWORD_PREFIX = "tin_";
 /** A first token this close to expiry is not handed out. */
 const RENEWAL_MS = 60_000;
 
@@ -42,6 +43,14 @@ export interface SignInEnvironment {
   origin: string;
   navigate(url: string): void;
   pending: { read(): PendingSignIn | null; write(value: PendingSignIn | null): void };
+}
+
+/** A sign-in completed. */
+export interface CompletedSignIn {
+  /** The one held before whose place it took, and whether that is known to be the owner's. */
+  replaced: { owner: boolean } | null;
+  /** Why the one held before could not be ended at the control plane. */
+  problem: string | null;
 }
 
 /** No sign-in is held for the control plane: the user signs in first. */
@@ -83,17 +92,40 @@ export class ControlPlaneSignIn {
   /** Leave for the control plane's sign-in page; it comes back to Studio's
    *  origin with a code (`completeRedirect`). */
   async begin(): Promise<void> {
-    const { url, pending } = await this.authorization();
+    this.leave(await this.authorization());
+  }
+
+  /**
+   * Leave for the page where a set-password link's person chooses the password,
+   * which then answers as any sign-in does. Where no sign-in can start here (no
+   * storage, say), the page is opened on its own and sets the password alone.
+   */
+  async beginSetPassword(token: string): Promise<void> {
+    if (tokenAddress(token, SET_PASSWORD_PREFIX) !== this.address) {
+      throw new Error(`The set-password link is not one of ${this.controlPlane.name} (${this.address}).`);
+    }
+    try {
+      const { url, pending } = await this.authorization();
+      const withInvite = new URL(url);
+      withInvite.searchParams.set("invite", token);
+      this.leave({ url: withInvite.toString(), pending });
+    } catch (err) {
+      console.warn(`Studio could not start a sign-in to ${this.controlPlane.name}; its page sets the password alone:`, err);
+      this.env.navigate(`${this.address}/sign-in?${new URLSearchParams({ invite: token }).toString()}`);
+    }
+  }
+
+  private leave({ url, pending }: { url: string; pending: PendingSignIn }): void {
     this.env.pending.write(pending);
     this.env.navigate(url);
   }
 
-  /** The authorization's answer on Studio's own address: false when the query
-   *  holds none of this page's sign-ins. */
-  async completeRedirect(query: URLSearchParams): Promise<boolean> {
+  /** The authorization's answer on Studio's own address, a sign-in held
+   *  replaced by it: null when the query holds none of this page's sign-ins. */
+  async completeRedirect(query: URLSearchParams): Promise<CompletedSignIn | null> {
     const pending = this.env.pending.read();
     const state = query.get("state");
-    if (!pending || pending.address !== this.address || state === null || state !== pending.state) return false;
+    if (!pending || pending.address !== this.address || state === null || state !== pending.state) return null;
     this.env.pending.write(null);
     const issuer = query.get("iss");
     if (issuer !== null && issuer !== this.controlPlane.oauth.issuer) {
@@ -105,8 +137,7 @@ export class ControlPlaneSignIn {
     }
     const code = query.get("code");
     if (code === null) throw new Error(`${this.controlPlane.name} answered the sign-in with no code.`);
-    await this.exchange(code, pending);
-    return true;
+    return this.exchange(code, pending);
   }
 
   /**
@@ -114,10 +145,11 @@ export class ControlPlaneSignIn {
    * (`#sign-in-code=tsc_…`, where the control plane's `/sign-in?code=` sends
    * it): an authorization is started in the background, the code is posted to
    * the sign-in page it lands on, and the code the authorization answers is
-   * redeemed — so the owner of a fresh install is signed in with no click.
+   * redeemed — so the owner of a fresh install is signed in with no click, in
+   * place of any sign-in held.
    * Studio must be served at the control plane's own origin for this.
    */
-  async redeemSignInCode(signInCode: string): Promise<void> {
+  async redeemSignInCode(signInCode: string): Promise<CompletedSignIn> {
     if (new URL(this.address).origin !== this.env.origin) {
       throw new Error("A sign-in code is redeemed only by the Studio its server serves.");
     }
@@ -140,14 +172,14 @@ export class ControlPlaneSignIn {
     const landed = new URL(posted.url);
     if (landed.searchParams.get("state") !== pending.state || landed.searchParams.get("code") === null) {
       throw new Error(
-        `${this.controlPlane.name} did not take the sign-in code: it is used or over. Print another with \`telo-studio-server sign-in\`, or sign in with your password.`,
+        `${this.controlPlane.name} did not take the sign-in code: it is used or over. Sign in with your password, or print another where the server runs.`,
       );
     }
     const issuer = landed.searchParams.get("iss");
     if (issuer !== null && issuer !== this.controlPlane.oauth.issuer) {
       throw new Error(`The sign-in answer came from ${issuer}, not ${this.controlPlane.oauth.issuer}.`);
     }
-    await this.exchange(landed.searchParams.get("code")!, pending);
+    return this.exchange(landed.searchParams.get("code")!, pending, true);
   }
 
   /** An access token whose audience is `resource`, held by the caller in
@@ -162,7 +194,7 @@ export class ControlPlaneSignIn {
     if (refreshToken === null) throw new SignInRequiredError(this.controlPlane.name);
     if (tokenAddress(refreshToken, REFRESH_PREFIX) !== this.address) {
       // Never sent to a host it does not name.
-      await this.store.setRefreshToken(this.address, null);
+      await this.store.dropRefreshToken(this.address, refreshToken);
       this.changed();
       throw new SignInRequiredError(this.controlPlane.name);
     }
@@ -177,7 +209,8 @@ export class ControlPlaneSignIn {
       );
     } catch (err) {
       if (err instanceof OAuthError && (err.error === "invalid_grant" || err.error === "invalid_dpop_proof")) {
-        await this.store.setRefreshToken(this.address, null);
+        // Ended because another tab's sign-in took its place: that one goes on.
+        if (!(await this.store.dropRefreshToken(this.address, refreshToken))) return this.token(resource);
         this.changed();
         throw new Error(`Your sign-in to ${this.controlPlane.name} has ended (${err.message}). Sign in again.`);
       }
@@ -229,7 +262,9 @@ export class ControlPlaneSignIn {
     return { url: url.toString(), pending: { address: this.address, state, verifier: pkce.verifier, redirectUri } };
   }
 
-  private async exchange(code: string, pending: PendingSignIn): Promise<void> {
+  /** The sign-in held before is ended only once the new one is kept, so a
+   *  failure leaves it as it was. Both are bound to the page's one key. */
+  private async exchange(code: string, pending: PendingSignIn, owner = false): Promise<CompletedSignIn> {
     const resource = this.controlPlane.oauth.resource;
     const answer = await tokenRequest(
       await this.authorizationServer(),
@@ -241,12 +276,25 @@ export class ControlPlaneSignIn {
     if (!answer.refreshToken || tokenAddress(answer.refreshToken, REFRESH_PREFIX) !== this.address) {
       throw new Error(`${this.controlPlane.name} answered the sign-in with no refresh token of its own.`);
     }
-    await this.store.setRefreshToken(this.address, answer.refreshToken);
+    const before = await this.store.setRefreshToken(this.address, answer.refreshToken, owner);
     this.firstToken = {
       resource,
       token: { accessToken: answer.accessToken, expiresAt: this.env.now() + answer.expiresIn * 1000 },
     };
     this.changed();
+    if (before === null) return { replaced: null, problem: null };
+    return { replaced: { owner: before.owner }, problem: await this.endReplaced(before.refreshToken) };
+  }
+
+  private async endReplaced(refreshToken: string): Promise<string | null> {
+    if (tokenAddress(refreshToken, REFRESH_PREFIX) !== this.address) return null;
+    try {
+      await revokeToken(await this.authorizationServer(), refreshToken, this.env.fetch);
+      return null;
+    } catch (err) {
+      const why = err instanceof Error ? err.message : String(err);
+      return `You are signed in to ${this.controlPlane.name}, but the sign-in this browser held before could not be ended: ${why}`;
+    }
   }
 
   private changed(): void {

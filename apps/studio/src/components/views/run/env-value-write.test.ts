@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { resolveApplicationEnv } from "../../../run/application-env";
-import { fileMapAdapter } from "../../../run/__tests__/file-map-adapter";
+import { fileMapAdapter } from "../../../test-support/file-map-adapter";
 import { writeEnvValue } from "./env-value-write";
 
 const ROOT = "/ws";

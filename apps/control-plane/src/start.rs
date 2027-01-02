@@ -71,6 +71,8 @@ pub struct Replaced {
     /// Registries a test stands in for: each one's name, and the origin asked in its place.
     pub registry_stand_ins: Vec<(String, String)>,
     pub resolver: Option<Resolver>,
+    /// Whether the build is taken to hold Studio, which a test's does not.
+    pub studio_embedded: Option<bool>,
     pub faults: Faults,
 }
 
@@ -250,7 +252,11 @@ pub async fn open(config: Config, replaced: Replaced) -> Result<ControlPlane, St
             max_bytes_per_second: config.max_share_bytes_per_second,
         },
         deployments: config.deployments_enabled,
-        studio: StudioSettings { enabled: config.studio_enabled, url: config.studio_url },
+        studio: StudioSettings {
+            enabled: config.studio_enabled,
+            embedded: replaced.studio_embedded.unwrap_or_else(crate::studio::embedded),
+            url: config.studio_url,
+        },
         stopping: watch::channel(false).0,
         state_dir: config.state_dir,
         name,

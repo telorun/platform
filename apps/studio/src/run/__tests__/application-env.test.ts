@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { envFileProblems, resolveApplicationEnv } from "../application-env";
-import { fileMapAdapter } from "./file-map-adapter";
+import { fileMapAdapter } from "../../test-support/file-map-adapter";
 
 const MANIFEST = "/home/u/ws/apps/shop/telo.yaml";
 

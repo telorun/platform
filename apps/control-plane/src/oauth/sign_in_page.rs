@@ -1,12 +1,13 @@
 //! The sign-in page and the identity provider's callback: a password, a sign-in code or the identity provider
 //! completes an authorization request; a device's user code is verified once its person signed in; a set-password
-//! link sets a password. Everything a later form needs travels in the form, never in a cookie. No Node twin.
+//! link sets a password and answers the authorization it came with. Everything a later form needs travels in the
+//! form, never in a cookie. No Node twin.
 
 use telorun_deploy_protocol::{decode_base64url, encode_base64url, TokenKind};
 use telorun_http_transport::http::header::LOCATION;
 
 use super::authorize::redirected;
-use super::html::{error, escape, fold, form, page, prose, provider_buttons, text, Field, ProviderButton};
+use super::html::{error, escape, fold, form, link_button, page, prose, provider_buttons, text, Field, ProviderButton};
 use super::provider_icons::icon_of;
 use super::{endpoint, form as read_form, header_name, Fields, CLIENT_ID, SIGN_IN_PAGE_PATH};
 use crate::bounds::{PASSWORD_ITERATIONS, SECOND};
@@ -56,7 +57,7 @@ pub async fn shown(host: &Host, query: Vec<(String, String)>) -> Result<Outgoing
         return Ok(page(400, "Sign in", &text("The sign-in address is malformed.")));
     };
     if let Some(invite) = fields.get("invite") {
-        return invite_page(host, invite, None).await;
+        return invite_page(host, invite, fields.get("request"), None).await;
     }
     if let Some(id) = fields.get("request") {
         let request = in_read!(&host.store, tx => request_by_id(&tx, id).await)?;
@@ -82,6 +83,7 @@ pub async fn posted(host: &Host, incoming: Incoming) -> Result<Outgoing, Failure
         return set_password(
             host,
             invite,
+            fields.get("request"),
             // codeql[rust/hard-coded-cryptographic-value] an absent field is the empty password, which `refused_password` refuses.
             fields.get("password").unwrap_or(""),
             fields.get("password_again").unwrap_or(""),
@@ -141,18 +143,23 @@ fn terms_notice(host: &Host) -> String {
     notice
 }
 
+/// The terms as a page signing in through `request` shows them, the version noted: it is what its account accepts.
+async fn terms_shown(host: &Host, request: &RequestRow) -> Result<String, Failure> {
+    if let Some(terms) = &host.terms {
+        in_write!(&host.store, tx => note_terms_shown(&tx, &request.id, &terms.version).await)?;
+    }
+    Ok(terms_notice(host))
+}
+
 async fn sign_in_page(host: &Host, request: &RequestRow, problem: Option<&str>) -> Result<Outgoing, Failure> {
     let kept = in_read!(&host.store, tx => providers(&tx).await)?;
     let id = request.id.as_str();
-    if let Some(terms) = &host.terms {
-        let (request_id, version) = (request.id.clone(), terms.version.clone());
-        in_write!(&host.store, tx => note_terms_shown(&tx, &request_id, &version).await)?;
-    }
+    let terms = terms_shown(host, request).await?;
     let mut body = problem.map(error).unwrap_or_default();
     if request.kind == DEVICE {
         body.push_str(&text("Sign in, then approve the device that asked."));
     }
-    body.push_str(&terms_notice(host));
+    body.push_str(&terms);
     let mut ways = form(
         &action(host),
         &[
@@ -221,11 +228,15 @@ fn blocked(host: &Host) -> Outgoing {
     page(403, &titled(host), &text(&format!("Your account on {} is blocked.", host.name)))
 }
 
-/// The person signed in as `account`: an authorization request is answered at its redirect, a device's goes on to
-/// its user code.
+/// The person signed in as `account`.
 async fn complete(host: &Host, request: &RequestRow, account: &AccountRow) -> Result<Outgoing, Failure> {
+    let done = completion(host, request, account).await?;
+    completed(host, request, done).await
+}
+
+async fn completion(host: &Host, request: &RequestRow, account: &AccountRow) -> Result<Completion, Failure> {
     let (id, account_id) = (request.id.clone(), account.id.clone());
-    let done = in_write!(&host.store, tx => {
+    in_write!(&host.store, tx => {
         let Some(request) = request_by_id(&tx, &id).await?.filter(|request| request.account_id.is_none()) else {
             return Ok(Completion::Over);
         };
@@ -246,7 +257,11 @@ async fn complete(host: &Host, request: &RequestRow, account: &AccountRow) -> Re
             AUTHORIZE => issue_code(&tx, &id).await?,
             _ => consent,
         }))
-    })?;
+    })
+}
+
+/// The answer to a completion: an authorization request's at its redirect, a device's goes on to its user code.
+async fn completed(host: &Host, request: &RequestRow, done: Completion) -> Result<Outgoing, Failure> {
     let secret = match done {
         Completion::Over => return Ok(page(410, &titled(host), &text(OVER))),
         Completion::Blocked => return Ok(blocked(host)),
@@ -352,11 +367,15 @@ async fn password_sign_in(host: &Host, request: &RequestRow, email: &str, passwo
     }
 }
 
+/// Whether no password signs `account` in. One an earlier release's `users reset` set on a provider's account would
+/// renew a sign-in the provider is never asked about; with its provider gone, it is the account's only way in.
+async fn signs_in_through_provider(tx: &Tx<'_>, account: &AccountRow) -> Result<bool, Failure> {
+    Ok(account.kind == FEDERATED && provider_of(tx, account).await?.is_some())
+}
+
 async fn stored_password(tx: &Tx<'_>, host: &Host, email: &str) -> Result<Option<Stored>, Failure> {
     let Some(account) = account_by_email(tx, email).await? else { return Ok(None) };
-    // A password an earlier release's `users reset` set on a provider's account would renew a sign-in the provider
-    // is never asked about; with its provider gone, it is the account's only way in.
-    if account.kind == FEDERATED && provider_of(tx, &account).await?.is_some() {
+    if signs_in_through_provider(tx, &account).await? {
         return Ok(None);
     }
     let (Some(sealed), Some(salt), Some(iterations)) =
@@ -378,69 +397,114 @@ async fn write_password(tx: &Tx<'_>, host: &Host, id: &str, salt: &[u8], derived
     Ok(())
 }
 
-async fn invite_page(host: &Host, invite: &str, problem: Option<&str>) -> Result<Outgoing, Failure> {
-    let account = match hash_of_ours(invite, TokenKind::Invite, &host.address) {
-        Some(hash) => in_read!(&host.store, tx => invited(&tx, &hash).await)?,
+/// The authorization that setting `account`'s password goes on to answer: the one named, where it still waits and the
+/// account signs in by password.
+async fn answered_by_password(tx: &Tx<'_>, request: Option<&str>, account: &AccountRow) -> Result<Option<RequestRow>, Failure> {
+    let Some(id) = request else { return Ok(None) };
+    if signs_in_through_provider(tx, account).await? {
+        return Ok(None);
+    }
+    let request = request_by_id(tx, id).await?;
+    Ok(request.filter(|request| request.kind == AUTHORIZE && request.account_id.is_none()))
+}
+
+/// Where a set-password link leads: the form that sets the password and, where `request` still waits, signs in.
+async fn invite_page(host: &Host, invite: &str, request: Option<&str>, problem: Option<&str>) -> Result<Outgoing, Failure> {
+    let found = match hash_of_ours(invite, TokenKind::Invite, &host.address) {
+        Some(hash) => in_read!(&host.store, tx => match invited(&tx, &hash).await? {
+            Some(account) => {
+                let request = answered_by_password(&tx, request, &account).await?;
+                Ok(Some((account, request)))
+            }
+            None => Ok(None),
+        })?,
         None => None,
     };
-    let Some(account) = account else {
+    let Some((account, request)) = found else {
         let why = "This set-password link is used or over. Ask for another: telo-control-plane users reset <email>.";
-        return Ok(page(410, "Set your password", &text(why)));
+        let body = format!("{}{}{}", text(why), text("If you just set it, sign in with it."), open_studio(host));
+        return Ok(page(410, "Set your password", &body));
     };
+    let (who, name) = (account.name(), &host.name);
+    let choose = format!("Choose the password {who} signs in with.");
     let mut body = problem.map(error).unwrap_or_default();
-    body.push_str(&text(&format!("Choose the password {} signs in with.", account.name())));
-    body.push_str(&form(
-        &action(host),
-        &[
-            Field::Hidden("invite", invite),
-            Field::Text {
-                name: "password",
-                label: "Password",
-                value: "",
-                kind: "password",
-                autocomplete: "new-password",
-            },
-            Field::Text {
-                name: "password_again",
-                label: "Password again",
-                value: "",
-                kind: "password",
-                autocomplete: "new-password",
-            },
-        ],
-        &[("set", "1", "Set password")],
-    ));
+    let mut fields = vec![Field::Hidden("invite", invite)];
+    let label = match &request {
+        Some(request) => {
+            body.push_str(&text(&format!(
+                "{choose} You are then signed in to {name} as {who}; any other sign-in to it in this browser ends."
+            )));
+            body.push_str(&terms_shown(host, request).await?);
+            fields.push(Field::Hidden("request", &request.id));
+            "Set password and sign in"
+        }
+        None => {
+            body.push_str(&text(&choose));
+            "Set password"
+        }
+    };
+    for (name, label) in [("password", "Password"), ("password_again", "Password again")] {
+        fields.push(Field::Text { name, label, value: "", kind: "password", autocomplete: "new-password" });
+    }
+    body.push_str(&form(&action(host), &fields, &[("set", "1", label)]));
     Ok(page(if problem.is_some() { 400 } else { 200 }, "Set your password", &body))
 }
 
-async fn set_password(host: &Host, invite: &str, password: &str, again: &str) -> Result<Outgoing, Failure> {
+/// Sets the password and answers `request` as a password sign-in does, or says the password is set where it no
+/// longer waits.
+async fn set_password(
+    host: &Host,
+    invite: &str,
+    request: Option<&str>,
+    password: &str,
+    again: &str,
+) -> Result<Outgoing, Failure> {
     let Some(hash) = hash_of_ours(invite, TokenKind::Invite, &host.address) else {
-        return invite_page(host, invite, None).await;
+        return invite_page(host, invite, request, None).await;
     };
     if password != again {
-        return invite_page(host, invite, Some("The two passwords differ.")).await;
+        return invite_page(host, invite, request, Some("The two passwords differ.")).await;
     }
     if let Some(why) = refused_password(password) {
-        return invite_page(host, invite, Some(&why)).await;
+        return invite_page(host, invite, request, Some(&why)).await;
     }
     let Some(account) = in_read!(&host.store, tx => invited(&tx, &hash).await)? else {
-        return invite_page(host, invite, None).await;
+        return invite_page(host, invite, request, None).await;
     };
     let salt = new_salt()?;
     let derived = derive(&host.limits.password_hashes, password, &salt, PASSWORD_ITERATIONS).await?;
     let set = in_write!(&host.store, tx => {
         if !use_invite(&tx, &hash).await? {
-            return Ok(false);
+            return Ok(None);
         }
         write_password(&tx, host, &account.id, &salt, &derived).await?;
         audited(&tx, "account.password_set", &account, serde_json::json!({})).await?;
-        Ok(true)
+        answered_by_password(&tx, request, &account).await.map(Some)
     })?;
-    if !set {
-        return invite_page(host, invite, None).await;
+    let Some(waiting) = set else {
+        return invite_page(host, invite, request, None).await;
+    };
+    let Some(waiting) = waiting else { return Ok(password_set_page(host)) };
+    match completion(host, &waiting, &account).await? {
+        Completion::Over => Ok(password_set_page(host)),
+        done => completed(host, &waiting, done).await,
     }
-    let next = format!("Sign in from Studio at {}, or with telo auth login {}.", host.address, host.address);
-    Ok(page(200, "Your password is set", &text(&next)))
+}
+
+/// What follows a password set without a sign-in.
+fn password_set_page(host: &Host) -> Outgoing {
+    let address = &host.address;
+    let studio = open_studio(host);
+    let next = match !studio.is_empty() {
+        true => format!("Sign in with it in Studio, or with telo auth login {address}."),
+        false => format!("Sign in with it from Studio desktop, adding the server {address}, or with telo auth login {address}."),
+    };
+    page(200, "Your password is set", &format!("{}{studio}", text(&next)))
+}
+
+/// The button that opens Studio; nothing where none is served.
+fn open_studio(host: &Host) -> String {
+    host.studio.origin(&host.address).map(|origin| link_button(&format!("{origin}/"), "Open Studio")).unwrap_or_default()
 }
 
 fn context(host: &Host) -> Context<'_> {

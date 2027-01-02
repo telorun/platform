@@ -1131,6 +1131,10 @@ impl Deploying {
         loop {
             let now = self.admin.get(&path).await;
             if now["finishedAt"].is_string() {
+                // Why, where a test that wants it healthy looks at its status alone.
+                if now["status"] == "failed" {
+                    eprintln!("{now:#}");
+                }
                 return now;
             }
             assert!(Instant::now() < until, "{now} does not end");

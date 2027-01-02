@@ -22,6 +22,19 @@ describe("the control plane sign-in store", () => {
     expect((await reloaded.key(ADDRESS)).publicJwk).not.toEqual(key.publicJwk);
   });
 
+  it("answers the refresh token another replaced, and drops only the one named", async () => {
+    const store = indexedDbSignInStore(() => new IDBFactory());
+    await store.key(ADDRESS);
+    expect(await store.setRefreshToken(ADDRESS, "trt_a")).toBeNull();
+    expect(await store.setRefreshToken(ADDRESS, "trt_b", true)).toEqual({ refreshToken: "trt_a", owner: false });
+    expect(await store.setRefreshToken(ADDRESS, "trt_b")).toEqual({ refreshToken: "trt_b", owner: true });
+    expect(await store.setRefreshToken(ADDRESS, "trt_b")).toEqual({ refreshToken: "trt_b", owner: false });
+    expect(await store.dropRefreshToken(ADDRESS, "trt_a")).toBe(false);
+    expect(await store.refreshToken(ADDRESS)).toBe("trt_b");
+    expect(await store.dropRefreshToken(ADDRESS, "trt_b")).toBe(true);
+    expect(await store.refreshToken(ADDRESS)).toBeNull();
+  });
+
   it("refuses to keep a refresh token with no key it is bound to", async () => {
     const store = indexedDbSignInStore(() => new IDBFactory());
     await expect(store.setRefreshToken(ADDRESS, "trt_a")).rejects.toThrow(/no sign-in key/);

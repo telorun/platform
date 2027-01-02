@@ -5,7 +5,8 @@ metadata:
   description: |
     The team, offline against the provider stub and a hub that serves neither a
     guide nor `get_kinds`. One turn starts each of the five specialists and a
-    general subagent, and each answers. The reviewer is offered none of the tools
+    general subagent, and each answers, and the turn records the call and its
+    answer, not the specialist's run. The reviewer is offered none of the tools
     that write, and its reply blocks write nothing, while a builder's do; each
     builder is offered all of them, the architect all but `run_manifest`. Every
     role's system prompt is one text part with a cache breakpoint, holding its own
@@ -26,11 +27,11 @@ imports:
       # Stands in for the CLI, whose verdicts are not under test.
       teloProgram: ["true"]
   App: oci://ghcr.io/telorun/app@0.12.1#sha256-wH6E93o9pdEsGmLb0x1S7uMdBUXr7GdtrqveTdKSAdE
-  Fs: oci://ghcr.io/telorun/fs@0.17.1#sha256-yTpLX4hliPcCTwkwKi3U_KakbMIsogUa_P33JiT13PM
+  Fs: oci://ghcr.io/telorun/fs@0.17.2#sha256-A01iAcFEKhOd9SG4LoA-TbdW1cxjZA3ErB881EiW5JE
   Run: oci://ghcr.io/telorun/run@0.39.0#sha256-Oy86lK7tmF9ZoW6ur-Map5fsxTbaMCbeNLN6ht4ziF0
   Stream: oci://ghcr.io/telorun/stream@0.16.1#sha256-cu9FmcehPfL9yfZDpgh4eweuN9mW1OpbZyJRTNAj1kY
   HttpClient: oci://ghcr.io/telorun/http-client@0.30.0#sha256-xtS3fDpBsmyIZo7WgMoNlYLMldA3GcG225wKWN_rBwI
-  Assert: oci://ghcr.io/telorun/assert@0.26.2#sha256-FTuCbnqsYdPSL8wys7tsoOPJ_ohQNQCx0OPA1LUct3g
+  Assert: oci://ghcr.io/telorun/assert@0.26.3#sha256-5ZiF6dfMgkl64MzudBUV5OZZTz4RuEchm8M-FDZzBjY
 variables:
   scratch:
     env: CHAT_TEST_SPECIALISTS_SCRATCH
@@ -171,6 +172,9 @@ steps:
       actual:
         answers: !cel >-
           steps.drain.result.items.filter(r, r.data.type == 'tool-result').map(r, string(r.data.toolResult.content))
+        # A specialist's own run is no record of the turn.
+        specialistRecords: !cel >-
+          steps.drain.result.items.filter(r, r.data.type.startsWith('subagent-')).map(r, r.data.type)
         prompts: !cel >-
           steps.roles.result.map(r, {'role': r.role, 'breakpoint': r.breakpoint, 'parts': r.parts,
             'holdsOwn': r.holdsOwn, 'holdsCore': r.holdsCore})
@@ -184,6 +188,7 @@ steps:
         files: !cel "steps.workspace.result.entries.map(e, e.path)"
       expected:
         answers: [stub reply, stub reply, stub reply, stub reply, stub reply, stub reply]
+        specialistRecords: []
         prompts:
           - { role: main, breakpoint: { type: ephemeral }, parts: 1, holdsOwn: true, holdsCore: false }
           - { role: general, breakpoint: { type: ephemeral }, parts: 2, holdsOwn: true, holdsCore: false }

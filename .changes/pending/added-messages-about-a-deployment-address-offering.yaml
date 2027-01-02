@@ -1,0 +1,8 @@
+units:
+  apps/control-plane: Added
+body: >-
+  Messages about a deployment, address, offering or claim say "the app" or "the app in
+  this stage", and no longer call one app an environment.
+
+
+  - Install bundles carry telo 0.153.0.

@@ -578,7 +578,7 @@ limits:
   instance: { cpuMillicores: 2000 }
   preparation: { timeoutSeconds: 900, memoryMiB: 1536, cpuMillicores: 2000 }
   grants: []                     # which grants are honoured here; left out, all of them
-  scaleToZero: required          # every environment here scales to zero; left out, who deploys chooses
+  scaleToZero: required          # every app here scales to zero; left out, who deploys chooses
 network: { pool: 10.214.0.0/16 } # the addresses applications are given
 proxy:
   memoryMiB: 256                 # the most the proxy may use
@@ -591,7 +591,7 @@ proxy:
 update: automatic                # or manual
 ```
 
-`limits.scaleToZero` is the one limit that caps an environment's own setting rather than a
+`limits.scaleToZero` is the one limit that caps an app's own setting rather than a
 setting of the target, so the control plane's admin cannot lift it, and its one value is
 `required`. [Scale to zero](scale-to-zero.md#requiring-it-on-an-agent) says what it does. An agent
 of a release before it refuses to start with the line, naming `/limits/scaleToZero`:
@@ -617,12 +617,13 @@ named it names eu-2, and a stage, an app or a default placement naming eu-1 is r
 What already runs there keeps running and can still be deployed. Every application on
 eu-1 then moves to eu-2, a few at a time: each move is a deployment of what it runs,
 with the values it was deployed with, and eu-2's instances are healthy before eu-1's
-stop. An application that runs nothing — never deployed, suspended, or deleted and still
+stop. Where eu-2 is a Kubernetes cluster, it lands in
+[its stage's namespace](kubernetes.md#one-namespace-for-a-stage) there. An application that runs nothing — never deployed, suspended, or deleted and still
 restorable — moves at once, or once its volumes are copied. Applications without volumes
 move first. Without `--to`, the destination is the default placement
 when that is another machine, else the only other one.
 
-A machine that runs the environment of a need offering is not drained: the command is
+A machine that runs the app of a need offering is not drained: the command is
 refused `need_offering_exists` until the offering is deleted.
 
 A move that cannot be made — no room on eu-2, an archive that must be prepared again
@@ -633,7 +634,7 @@ command follows the moves until nothing more moves by itself, one line per appli
 ```text
   shop · production  moved
   blog · production  moving (preparing)
-  stats · staging    blocked capacity_exceeded There is no room for this where the environment runs. (2 instances of 512 MiB, where 768 MiB are there in all)
+  stats · staging    blocked capacity_exceeded There is no room for this where the app runs. (2 instances of 512 MiB, where 768 MiB are there in all)
 ```
 
 and exits 1 while one is blocked. Free what it names and run the same command again:
@@ -722,10 +723,10 @@ finish, and what moved stays on eu-2, as do the stages pointed at it.
 telo deploy targets delete eu-1
 ```
 
-A target is deleted once no environment is on it, even a deleted one that can
+A target is deleted once no app is on it, even a deleted one that can
 still be restored, no stage names it and no volume is on it — its editor sessions are
 [deleted with it](#editor-sessions); otherwise it is refused, naming the
-environments and [`telo deploy targets drain eu-1`](#draining-a-machine), which moves
+apps and [`telo deploy targets drain eu-1`](#draining-a-machine), which moves
 them. Base domains it still has go to the machine running applications under them. The control plane's own machine is never deleted this way: `uninstall`
 removes it. A deleted target takes nothing more and is offered as no placement, and
 whatever it was preparing goes to another machine. Its agent then removes everything
@@ -782,7 +783,7 @@ included, may hold sessions. A session is one workspace of one account, placed o
 target and kept there for life, since its storage is there. Its apps' ports are
 `https://<port>-<session id>.<base domain>` and Studio reaches the session at
 `https://<session id>.<base domain>`, both under the target's default base domain, so the
-target's one wildcard certificate covers environments and sessions alike. Terminal, file
+target's one wildcard certificate covers apps and sessions alike. Terminal, file
 and debug traffic goes from the browser to the target's edge and on to the session; it
 never passes the control plane.
 
@@ -815,7 +816,7 @@ admin turns them on per target:
 
 ```sh
 $ telo deploy targets update eu-1 --max-sessions 4
-Any account of this control plane, viewers included, may now run code on eu-1, isolated from its environments.
+Any account of this control plane, viewers included, may now run code on eu-1, isolated from its apps.
 eu-1  systemd  isolated  sessions 0 of 4  available: behind a proxy of yours
 $ telo deploy targets show eu-1
 eu-1  tgt_…  systemd  ready  agent connected 0.144.0  eu.example.com
@@ -1021,9 +1022,9 @@ another stage, redeploying or promoting it uses the archive built the first time
 
 ## Addresses and certificates
 
-An environment's main address is `https://<label>.<base domain>`, every other public
+The main address of an app in a stage is `https://<label>.<base domain>`, every other public
 need's `https://<label>--<need>.<base domain>`; the label (`<app>-<stage>-<6 random>`)
-is fixed for the environment's life, and so is the base domain, its machine's default
+is fixed for as long as the app is in the stage, and so is the base domain, its machine's default
 when it was first given an address: `telo deploy targets update eu-1
 --default-base-domain` changes what new applications get, never an existing address. An application declares the addresses it needs as
 [`Telo.PublicUrl` needs](https://github.com/telorun/telo/blob/main/docs/guides/providing-needs.md#public-addresses), and the control plane
@@ -1073,10 +1074,10 @@ it and the old one drains. One that ends first, or is not healthy in time, chang
 nothing that serves. A server bound to `127.0.0.1` never becomes healthy: leave
 `listen.address` unset.
 
-Three bounds, per environment, apply to a rollout: an instance has 300 seconds to become
+Three bounds, per app in a stage, apply to a rollout: an instance has 300 seconds to become
 ready (`startSeconds`), 10 seconds from losing traffic to being stopped
 (`drainSeconds`), and 60 seconds from being asked to stop to being killed
-(`stopSeconds`). A new environment starts with those; `PATCH` of its `timeouts` changes
+(`stopSeconds`). A newly deployed app starts with those; `PATCH` of its `timeouts` changes
 them, each up to 3600 seconds.
 
 The proxy is touched as little as possible:
@@ -1122,7 +1123,7 @@ volumes are in no backup: `telo deploy volumes list` prints where each volume li
 `sudo telo-control-plane restore --input <file>` brings a backup back. **What the
 agents run is adopted, and nothing is rolled back**: a machine ahead of the backup
 reports what it was told, values included, and the store takes it over. The
-environment's values become those of what runs, except one you set since the restore,
+app's values in the stage become those of what runs, except one you set since the restore,
 and a machine set up again runs the same. A backup older than a drain leaves each moved
 application where the machines say it runs, with its volumes: one whose move had finished
 stays on the destination with its data, one whose volumes had not all reached it serves
@@ -1147,7 +1148,7 @@ deleted. A claim deleted after the backup is not made again.
 A claim an application no longer uses is not deleted, by its time or by `telo deploy claims
 delete` (`need_claim_attached`), before the application's machine has said what it runs
 since the restore. Where that machine is gone for good, `telo deploy targets revoke <name>`
-and delete the claim. Nor does a deleted environment's or application's 30 days ending remove it
+and delete the claim. Nor do the 30 days of a deleted app, or of one deleted from a stage, ending remove it
 before then, where it has claims or others' claims may be on the offering it ran; purging it does.
 
 The restore removes `TELO_CONTROL_PLANE_SEED_OFFERINGS` from

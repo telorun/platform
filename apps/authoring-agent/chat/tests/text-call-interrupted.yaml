@@ -1,0 +1,272 @@
+kind: Telo.Application
+metadata:
+  name: ChatTextCallInterrupted
+  version: 1.0.0
+  description: |
+    What a continued turn's model is sent when the interrupted attempt held a
+    text call (a reply's `telo-file` block), offline against the provider stub.
+    A call that was answered replays as the reply's text and its result as a
+    part of a user message, beside a JSON call's `tool_use` and `tool_result`,
+    and never as a `tool_use` of its own. A call whose attempt was cancelled before it
+    ran has no result: the reply replays as its text alone, and the note names
+    the call as started, its effect unknown, after the JSON call it followed.
+imports:
+  App: oci://ghcr.io/telorun/app@0.12.1#sha256-wH6E93o9pdEsGmLb0x1S7uMdBUXr7GdtrqveTdKSAdE
+  Fs: oci://ghcr.io/telorun/fs@0.17.2#sha256-A01iAcFEKhOd9SG4LoA-TbdW1cxjZA3ErB881EiW5JE
+  HttpClient: oci://ghcr.io/telorun/http-client@0.30.0#sha256-xtS3fDpBsmyIZo7WgMoNlYLMldA3GcG225wKWN_rBwI
+  Stream: oci://ghcr.io/telorun/stream@0.16.1#sha256-cu9FmcehPfL9yfZDpgh4eweuN9mW1OpbZyJRTNAj1kY
+  SQLite: oci://ghcr.io/telorun/sqlite@0.21.0#sha256-vaXZyhF54P2VWCNRa7C7E5TOT994rzq08Ob9IF0QgYk
+  Timer: oci://ghcr.io/telorun/timer@0.12.1#sha256-XnF3HCe8O-U4McJn5eDKJMt8RKmNRBoosF2s_hpqfUY
+  Assert: oci://ghcr.io/telorun/assert@0.26.3#sha256-5ZiF6dfMgkl64MzudBUV5OZZTz4RuEchm8M-FDZzBjY
+variables:
+  # This test's own workspace, emptied before each run.
+  scratch:
+    env: CHAT_TEST_TEXT_CALL_INTERRUPTED_SCRATCH
+    type: string
+    x-telo-type: Telo.HostPath
+    default: apps/authoring-agent/chat/tests/.scratch/text-call-interrupted
+ports:
+  http: { env: TELO_TEST_PORT, protocol: http, default: 0 }
+  http2: { env: TELO_TEST_PORT_2, protocol: http, default: 0 }
+targets:
+  - !ref test
+---
+kind: HttpClient.Client
+metadata: { name: client }
+timeout: 60000
+---
+kind: HttpClient.Request
+metadata: { name: call }
+client: !ref client
+---
+# A conversation of its own whose first reply writes one file in a block beside
+# the scripted JSON calls.
+kind: Telo.Sequence
+metadata: { name: startTurn }
+inputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [marker, calls]
+    properties:
+      marker: { type: string }
+      calls: { type: array, items: { type: object, additionalProperties: true } }
+steps:
+  - name: conversation
+    invoke: !ref call
+    inputs: { url: !interpolate "http://127.0.0.1:${{ ports.http2 }}/conversations", method: POST }
+  - name: start
+    invoke: !ref call
+    inputs:
+      url: !interpolate "http://127.0.0.1:${{ ports.http2 }}/chat"
+      method: POST
+      body:
+        conversationId: !cel "steps.conversation.result.body.id"
+        message: !cel >-
+          inputs.marker + ' STUB_REPLY:' + base64Encode('```telo-file path=m.yaml\nkind: Telo.Library\nmetadata:\n  name: Mixed\n```\n')
+            + ' STUB_CALLS:' + base64Encode(json(inputs.calls))
+outputs:
+  turnId: !cel "string(steps.start.result.body.turnId)"
+  conversationId: !cel "string(steps.conversation.result.body.id)"
+---
+# A turn's event stream to its end.
+kind: Telo.Sequence
+metadata: { name: drain }
+inputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [turnId]
+    properties: { turnId: { type: string } }
+steps:
+  - name: get
+    timeout: 60000
+    invoke: { kind: HttpClient.Request }
+    inputs:
+      url: !interpolate "http://127.0.0.1:${{ ports.http2 }}/chat/${{ inputs.turnId }}/events"
+      responseType: stream
+  - name: all
+    timeout: 60000
+    invoke: { kind: Stream.Collect }
+    inputs: { input: !cel "steps.get.result.body" }
+---
+# POST /chat/{turnId}/<action>, no body.
+kind: Telo.Sequence
+metadata: { name: turnAction }
+inputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [turnId, action]
+    properties: { turnId: { type: string }, action: { type: string, enum: [abort, continue] } }
+steps:
+  - name: post
+    invoke: !ref call
+    inputs:
+      url: !interpolate "http://127.0.0.1:${{ ports.http2 }}/chat/${{ inputs.turnId }}/${{ inputs.action }}"
+      method: POST
+---
+# The first request of the continued attempt: every message as its role and its
+# blocks, and the calls the note names as unanswered.
+kind: Telo.Sequence
+metadata: { name: continuation }
+inputType:
+  kind: Telo.JsonSchema
+  schema:
+    type: object
+    additionalProperties: false
+    required: [marker]
+    properties: { marker: { type: string } }
+steps:
+  - name: sent
+    invoke: !ref call
+    inputs: { url: !interpolate "http://127.0.0.1:${{ ports.http }}/requests" }
+  - name: first
+    value: !cel >-
+      steps.sent.result.body.requests.filter(r, json(r).contains(inputs.marker)
+        && json(r).contains('TURN CONTINUED: the previous attempt')
+        && !json(r).contains('You name conversations'))[0].messages
+outputs:
+  messages: !cel >-
+    steps.first.result.map(m, {'role': m.role,
+      'blocks': m.content.map(c, c.type == 'tool_use' ? 'tool_use ' + string(c.name)
+        : c.type == 'text' && string(c.text).startsWith('apply_changes (') ? 'apply_changes result'
+        : string(c.type))})
+  unanswered: !cel >-
+    steps.first.result.map(m, m.content.filter(c, c.type == 'text').map(c, string(c.text)))
+      .map(texts, join(texts, '')).filter(t, t.startsWith('TURN CONTINUED'))
+      .map(t, regexExtract(t, 'repeating them: .*[.] Continue'))
+---
+kind: Telo.Sequence
+metadata: { name: test }
+with:
+  - kind: App.Instance
+    metadata: { name: stub }
+    source: ./__fixtures__/provider-stub/telo.yaml
+    ports: { http: !cel "ports.http" }
+targets: [ !ref stub ]
+steps:
+  - name: prepare
+    invoke: { kind: Fs.DirectoryCreation }
+    inputs:
+      path: !cel "string(variables.scratch)"
+      createParents: true
+  - name: reset
+    invoke: { kind: Fs.FileRemoval }
+    inputs:
+      path: !cel "string(variables.scratch)"
+      recursive: true
+  - name: agent
+    invoke:
+      kind: Telo.Sequence
+      with:
+        - kind: SQLite.Connection
+          metadata: { name: agentDb }
+          file: !cel "variables.scratch.joinPath('agent-state').joinPath('agent.sqlite')"
+        - kind: SQLite.Command
+          metadata: { name: agentCommand }
+          connection: !ref agentDb
+        - kind: App.Instance
+          metadata: { name: agent }
+          source: ../../telo.yaml
+          ports: { http: !cel "ports.http2" }
+          needs:
+            agentState: { path: !cel "variables.scratch.joinPath('agent-state')" }
+          variables:
+            workspaceDir: !cel "variables.scratch.joinPath('workspace')"
+            hubMcpUrl: !interpolate "http://127.0.0.1:${{ ports.http }}/mcp"
+            modelEndpoint: !interpolate "http://127.0.0.1:${{ ports.http }}/v1"
+            # Stands in for the CLI: the first run never ends, a check is clean.
+            teloProgram: [sh, -c, 'test "$0" = run && test ! -e ran && touch ran && exec sleep 120; exit 0']
+            allowManifestRuns: true
+          secrets: { anthropicApiKey: stub-key }
+      targets: [ !ref agent ]
+      steps:
+        # Both calls answered, then the provider refuses the next model call.
+        - name: answered
+          invoke: !ref startTurn
+          inputs:
+            marker: scenario-answered STUB_BREAK
+            calls: [ { name: list_dir, arguments: {} } ]
+        - name: answeredFailed
+          invoke: !ref drain
+          inputs: { turnId: !cel "steps.answered.result.turnId" }
+        - name: answeredContinue
+          invoke: !ref turnAction
+          inputs: { turnId: !cel "steps.answered.result.turnId", action: continue }
+        - name: answeredContinued
+          invoke: !ref drain
+          inputs: { turnId: !cel "steps.answered.result.turnId" }
+        # Cut off while `run_manifest` runs: the reply's block, announced before
+        # it, has not been run.
+        - name: cut
+          invoke: !ref startTurn
+          inputs:
+            marker: scenario-unanswered
+            calls: [ { name: run_manifest, arguments: { path: m.yaml } } ]
+        - { name: announced, value: false }
+        - name: untilAnnounced
+          timeout: 30000
+          while: !cel "!steps.announced.result"
+          do:
+            - { name: pause, invoke: { kind: Timer.Delay }, inputs: { duration: 50ms } }
+            - name: page
+              invoke: !ref call
+              inputs:
+                url: !interpolate "http://127.0.0.1:${{ ports.http2 }}/conversations/${{ steps.cut.result.conversationId }}/records"
+            - name: announced
+              value: !cel >-
+                steps.page.result.body.turns.exists(t, t.records.exists(r,
+                  r.data.type == 'tool-call' && has(r.data.origin) && r.data.origin == 'text'))
+        - name: abort
+          invoke: !ref turnAction
+          inputs: { turnId: !cel "steps.cut.result.turnId", action: abort }
+        - name: cutEnded
+          invoke: !ref drain
+          inputs: { turnId: !cel "steps.cut.result.turnId" }
+        # An aborted turn is not continued. Without its mark it is what a
+        # shutdown leaves: a cancelled, continuable one.
+        - name: unmark
+          invoke: !ref agentCommand
+          inputs:
+            sql: "UPDATE turns SET aborted_at = NULL WHERE turn_id = ?"
+            bindings: [ !cel "steps.cut.result.turnId" ]
+        - name: cutContinue
+          invoke: !ref turnAction
+          inputs: { turnId: !cel "steps.cut.result.turnId", action: continue }
+        - name: cutContinued
+          invoke: !ref drain
+          inputs: { turnId: !cel "steps.cut.result.turnId" }
+  - name: answeredSent
+    invoke: !ref continuation
+    inputs: { marker: scenario-answered }
+  - name: unansweredSent
+    invoke: !ref continuation
+    inputs: { marker: scenario-unanswered }
+  - name: verify
+    invoke: { kind: Assert.Equals }
+    inputs:
+      actual:
+        answered: !cel "steps.answeredSent.result.messages"
+        unanswered: !cel "steps.unansweredSent.result"
+      expected:
+        answered:
+          - { role: user, blocks: [text] }
+          - { role: assistant, blocks: [thinking, text, tool_use list_dir] }
+          - { role: user, blocks: [tool_result] }
+          - { role: user, blocks: [apply_changes result] }
+          - { role: user, blocks: [text] }
+          - { role: user, blocks: [text] }
+          - { role: user, blocks: [text] }
+        unanswered:
+          messages:
+            - { role: user, blocks: [text] }
+            # The reasoning went with the unanswered `tool_use`, so none is replayed.
+            - { role: assistant, blocks: [text] }
+            - { role: user, blocks: [text] }
+            - { role: user, blocks: [text] }
+            - { role: user, blocks: [text] }
+          unanswered: [ "repeating them: run_manifest m.yaml, apply_changes. Continue" ]

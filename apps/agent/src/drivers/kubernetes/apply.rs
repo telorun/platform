@@ -433,6 +433,9 @@ impl Applier {
         state.seen.retain(|key, _| key.namespace.as_deref() != Some(namespace));
         state.showed.retain(|key, _| key.namespace.as_deref() != Some(namespace));
         state.awaited.retain(|key, _| key.namespace.as_deref() != Some(namespace));
+        drop(state);
+        // Whoever waits for what was watched there waits for nothing any more.
+        self.synced.notify_waiters();
     }
 
     /// Applies what is wanted and drifted among those `which` selects. A namespace not set up yet is its set-up's
@@ -580,6 +583,15 @@ impl Applier {
         let (state, namespaced) = (self.state.borrow(), self.namespaced.borrow());
         let known = |kind: &Resource| state.synced.contains(&(Some(namespace.to_owned()), kind.clone()));
         namespaced.get(namespace).is_some_and(|watches| watches.keys().all(known))
+    }
+
+    /// Has `kinds` watched in a namespace of the agent's that is there, whether a scope wants it or not, and known once
+    /// this answers: what an earlier agent left there of a scope can be forgotten only then.
+    pub async fn know(&self, namespace: &str, kinds: &[Resource]) -> Result<(), ApiError> {
+        self.bindings.ensure(namespace).await?;
+        self.watch_in(namespace, kinds.to_vec());
+        self.synced_for(&BTreeSet::from([namespace.to_owned()])).await;
+        Ok(())
     }
 
     /// The namespace as it is wanted and the agent's binding there: whether the namespace was applied.

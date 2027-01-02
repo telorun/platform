@@ -189,19 +189,22 @@ function fold(
         ...("output" in result ? { structured: result.output } : {}),
         ...structured,
       });
-      // A text call (the tool the agent ran for one reply's fenced blocks) has
-      // no `tool-call` record to settle: its result is the whole card.
-      if (result.origin === "text") {
-        const id = result.toolCallId ?? `${result.name ?? "tool"}-${record.id}`;
-        return withAssistant(messages, turnId, (m) => ({
-          ...m,
-          parts: appendToolCall(m.parts, settle({ toolCallId: id, name: result.name ?? "tool", state: "running" })),
-        }));
-      }
-      return withAssistant(messages, turnId, (m) => ({
-        ...m,
-        parts: settleToolCall(m.parts, result, settle),
-      }));
+      return withAssistant(messages, turnId, (m) => {
+        // A text call (the tool the agent ran for one reply's fenced blocks) is
+        // announced by a `tool-call` record only by newer agents: without one,
+        // its result is the whole card.
+        if (
+          result.origin === "text" &&
+          !m.parts.some((p) => p.kind === "tool" && p.tool.state === "running" && p.tool.toolCallId === result.toolCallId)
+        ) {
+          const id = result.toolCallId ?? `${result.name ?? "tool"}-${record.id}`;
+          return {
+            ...m,
+            parts: appendToolCall(m.parts, settle({ toolCallId: id, name: result.name ?? "tool", state: "running" })),
+          };
+        }
+        return { ...m, parts: settleToolCall(m.parts, result, settle) };
+      });
     }
     case "context-summary": {
       const { throughTurnId, summary } = part as { throughTurnId?: unknown; summary?: unknown };

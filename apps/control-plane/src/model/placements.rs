@@ -260,7 +260,7 @@ pub async fn chosen_target(tx: &Tx<'_>, choice: &PlacementChoice, project: Optio
         return Err(refused("targetId", "No machine has enrolled as this target yet."));
     }
     if target.drain_to_target_id.is_some() {
-        return Err(refused("targetId", "The target is drained: it takes no new environment."));
+        return Err(refused("targetId", "The target is drained: it takes no new app."));
     }
     if !takes(&target, project)? {
         return Err(refused("targetId", "The target does not admit this project."));

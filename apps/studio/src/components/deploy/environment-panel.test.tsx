@@ -91,7 +91,7 @@ describe("an environment in the Deployments tab", () => {
     render(<EnvironmentPanel view={v} onChanged={() => undefined} />);
     expect(screen.getByText("Scaled to zero")).toBeTruthy();
     expect(screen.queryByText("0/1 ready")).toBeNull();
-    expect(screen.getByText("This placement scales every environment to zero")).toBeTruthy();
+    expect(screen.getByText("This placement scales every app to zero")).toBeTruthy();
     expect(screen.getByRole("switch", { name: "Scale to zero" }).hasAttribute("disabled")).toBe(true);
     const standing = screen.getByRole("status");
     expect(standing.textContent).toContain("The app's instances keep exiting (exit code 1).");

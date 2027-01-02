@@ -16,7 +16,7 @@ import {
 } from "./collapsible";
 import type { InsertionLine } from "./canvas-drop";
 import { kindAsWritten } from "./drawer-groups";
-import { dockOf } from "./ownership";
+import { declaredAtSites, dockOf } from "./ownership";
 import { isPickerPort, pickerRows, type PickerRow } from "./picker-port";
 import { referenceName } from "./wire";
 
@@ -1174,8 +1174,12 @@ function place(d: Draft & { cut?: SlotLayout["cut"] }, width: number, depth: num
  * and the y of every socket. `base` is the box's standard width at its depth.
  */
 export function slotLayout(ctx: SlotContext, node: GraphNode, base: number): SlotLayout {
-  const whole = draft(ctx, node, 0, new Set());
-  return place(capped(whole, { left: MAX_DRAWN_ROWS }), slotBoxWidth(ctx, node, base), 0);
+  const graph = declaredAtSites(ctx.graph);
+  const drawn = { ...ctx, graph };
+  // A caller's own copy of a node is laid out as given.
+  const box = node === ctx.graph.nodeById(node.id) ? graph.nodeById(node.id)! : node;
+  const whole = draft(drawn, box, 0, new Set());
+  return place(capped(whole, { left: MAX_DRAWN_ROWS }), slotBoxWidth(drawn, box, base), 0);
 }
 
 /** Where a box or card sits inside the laid-out box that holds it. */

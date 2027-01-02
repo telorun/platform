@@ -329,10 +329,14 @@
       "additionalProperties": false,
       "properties": {
         "namespacePrefix": {
-          "description": "What every namespace the agent makes begins with: <prefix>-state, <prefix>-closures, <prefix>-edge, <prefix>-app-<release>, <prefix>-session-<id>, <prefix>-check-a|b|c. telo where it is left out.",
+          "description": "What every namespace the agent makes begins with: <prefix>-state, <prefix>-closures, <prefix>-edge, <prefix>-stage-<project>-<stage>-<6 characters>, <prefix>-app-<label>, <prefix>-session-<id>, <prefix>-check-a|b|c. telo where it is left out.",
           "type": "string",
           "maxLength": 20,
           "pattern": "^[a-z]([a-z0-9-]*[a-z0-9])?$"
+        },
+        "stageNamespaces": {
+          "description": "Whether the apps of a stage share a namespace, <prefix>-stage-…, which the chart's admission policy has to admit. The chart writes it. Left out, each app deployed for the first time has a namespace of its own, <prefix>-app-<label>; an app that is there keeps the one it has either way.",
+          "type": "boolean"
         },
         "install": {
           "description": "The Helm release name, which every namespace the agent makes carries as the label deploy.telo.run/install and which says whose it is. The chart renders it; the agent does not open without it.",

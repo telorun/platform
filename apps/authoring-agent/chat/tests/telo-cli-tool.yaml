@@ -44,7 +44,7 @@ imports:
       workspaceDir: !cel "variables.scratch.joinPath('identity/workspace')"
       teloProgram: [bun, ../../../../../../../../telo/cli/nodejs/bin/telo.ts]
       teloVerbs: [check]
-  Assert: oci://ghcr.io/telorun/assert@0.26.2#sha256-FTuCbnqsYdPSL8wys7tsoOPJ_ohQNQCx0OPA1LUct3g
+  Assert: oci://ghcr.io/telorun/assert@0.26.3#sha256-5ZiF6dfMgkl64MzudBUV5OZZTz4RuEchm8M-FDZzBjY
 variables:
   # Where this case's workspace and agent state live — the library takes both
   # as host paths, and neither is ever read here beyond the spawned program's cwd.

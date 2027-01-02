@@ -51,6 +51,7 @@
 !telo/packages/debug-wire
 !telo/packages/runner-protocol
 !telo/packages/deploy-protocol/nodejs
+!telo/packages/service-address/nodejs
 !telo/packages/application-archive/nodejs
 !telo/packages/glob/nodejs
 !telo/analyzer/nodejs

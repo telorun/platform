@@ -2,10 +2,11 @@ import { isTauri } from "@tauri-apps/api/core";
 import type { DeploymentEvent, Environment, Project } from "@telorun/deploy-protocol";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { slugFrom, slugProblem } from "../cloud/new-project";
 import { DirectoryNotFoundError } from "../loader/adapters/directory-not-found";
 import { pathDirname, pathJoin } from "../loader/paths";
 import type { Workspace, WorkspaceAdapter } from "../model";
-import type { DeployControlPlane } from "./control-planes";
+import type { DeployControlPlane, DeployHosts } from "./control-planes";
 import {
   chooseDeployTelo,
   deployEnvironments,
@@ -21,9 +22,10 @@ import { deployRefusalWords } from "./deploy-refusals";
 import {
   findApp,
   listApps,
+  listProjects,
   listStages,
   planDeploy,
-  ProjectChoiceRequired,
+  ProjectSlugTaken,
   type DeployDestination,
   type DeployPlan,
 } from "./deploy-flow";
@@ -45,6 +47,33 @@ export interface DeployContext {
 }
 
 export const OTHER = "other";
+/** The project select's choice of a project to make; no project's id. */
+export const NEW_PROJECT = "new";
+
+/** The host's projects, listed where the marker names none. */
+type ProjectList =
+  | { status: "reading" }
+  | { status: "ready"; projects: readonly Project[] }
+  | { status: "failed"; message: string };
+
+/** What the dialog shows and asks of the project a deploy goes to. */
+export type ProjectField =
+  /** The marker names it; `name` is null until the host answers. */
+  | { kind: "named"; id: string; name: string | null }
+  | { kind: "reading" }
+  | { kind: "failed"; message: string }
+  | {
+      kind: "unnamed";
+      projects: readonly Project[];
+      /** A project's id, `NEW_PROJECT`, or empty while none is chosen. */
+      choice: string;
+      /** Why this sign-in makes no project here; null where it may. */
+      createRefusal: string | null;
+      /** The form of a new project, asked for where one is being made. */
+      form: { name: string; slug: string; slugError: string | null } | null;
+      /** Why Deploy waits for the project; null where it does not, or the form says why. */
+      waiting: string | null;
+    };
 
 /** A Select's value may not be empty, and a stage may be called anything `OTHER` or another choice is. */
 const environmentKey = (stage: string | null): string => (stage === null ? "default" : `stage:${stage}`);
@@ -85,7 +114,7 @@ export type BuildState =
 
 export type ReadPlan =
   | { status: "ready"; plan: DeployPlan; isolated: boolean | null }
-  | { status: "failed"; message: string; projects?: readonly Project[] };
+  | { status: "failed"; message: string };
 
 /** `last` is what was read before the destination changed: shown until the next is read, never deployed. */
 export type PlanState = { status: "idle" } | { status: "reading"; last: ReadPlan | null } | ReadPlan;
@@ -125,14 +154,20 @@ async function fileExists(adapter: WorkspaceAdapter, path: string): Promise<bool
 
 const messageOf = (error: unknown): string => deployRefusalWords(error);
 
-export function useDeployDialog(given: DeployContext | null, open: boolean, controlPlanes: readonly DeployControlPlane[]) {
+export function useDeployDialog(given: DeployContext | null, open: boolean, hosts: DeployHosts) {
+  const { controlPlanes, adminHosts } = hosts;
   const context = useSteadyContext(given);
   const [marker, setMarker] = useState<MarkerFile | null>(null);
   const [fatal, setFatal] = useState<string | null>(null);
   const [remoteStages, setRemoteStages] = useState<string[]>([]);
   const [selected, setSelected] = useState<string>(OTHER);
   const [other, setOther] = useState<{ controlPlane: string; stage: string }>({ controlPlane: "", stage: "" });
-  const [chosenProject, setChosenProject] = useState<string | null>(null);
+  // What the person chose and typed about the project; a choice holds for the server it was made at.
+  const [choice, setChoice] = useState<{ controlPlane: string; project: string } | null>(null);
+  const [typed, setTyped] = useState<{ name: string; slug: string | null }>({ name: "", slug: null });
+  const [refusedSlugs, setRefusedSlugs] = useState<readonly { controlPlane: string; slug: string }[]>([]);
+  const [listing, setListing] = useState<{ entry: DeployControlPlane; list: ProjectList } | null>(null);
+  const [listReads, setListReads] = useState(0);
   const [from, setFrom] = useState<string | null>(null);
   const [build, setBuild] = useState<BuildState>({ status: "building" });
   const [planState, setPlanState] = useState<PlanState>({ status: "idle" });
@@ -151,7 +186,10 @@ export function useDeployDialog(given: DeployContext | null, open: boolean, cont
     setFatal(null);
     setRun({ status: "idle" });
     setFrom(null);
-    setChosenProject(null);
+    setChoice(null);
+    setTyped({ name: "", slug: null });
+    setRefusedSlugs([]);
+    setListing(null);
     const adapter = context.adapter();
     if (!adapter) {
       setFatal("The workspace is not open.");
@@ -206,11 +244,8 @@ export function useDeployDialog(given: DeployContext | null, open: boolean, cont
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, marker]);
 
-  const destination = useMemo<{ env: DeployEnvironment; project: string | null } | null>(() => {
-    if (selected !== OTHER) {
-      const env = environments.find((candidate) => candidate.key === selected);
-      return env ? { env, project: chosenProject ?? env.project } : null;
-    }
+  const target = useMemo<DeployEnvironment | null>(() => {
+    if (selected !== OTHER) return environments.find((candidate) => candidate.key === selected) ?? null;
     if (other.controlPlane === "") return null;
     const stage = other.stage.trim() === "" ? null : other.stage.trim();
     const settings = block.settings;
@@ -218,10 +253,53 @@ export function useDeployDialog(given: DeployContext | null, open: boolean, cont
       settings !== undefined && sameControlPlane(settings.controlPlane, other.controlPlane)
         ? (stage !== null ? settings.stages[stage]?.project : undefined) ?? settings.project ?? null
         : null;
-    return { env: { stage, controlPlane: other.controlPlane, project, mapped: false }, project: chosenProject ?? project };
-  }, [selected, environments, other, block.settings, chosenProject]);
+    return { stage, controlPlane: other.controlPlane, project, mapped: false };
+  }, [selected, environments, other, block.settings]);
+
+  const chosen = target && choice && sameControlPlane(choice.controlPlane, target.controlPlane) ? choice.project : "";
+  // The marker's project, else the one chosen; null where none is, or a new one is being made.
+  const destination = useMemo<{ env: DeployEnvironment; project: string | null } | null>(
+    () => (target ? { env: target, project: target.project ?? (chosen !== "" && chosen !== NEW_PROJECT ? chosen : null) } : null),
+    [target, chosen],
+  );
 
   const destinationClient = destination ? clientOf(destination.env.controlPlane) : null;
+
+  // The host's projects, read where the marker names none.
+  const listedAt = target && target.project === null ? destinationClient : null;
+  useEffect(() => {
+    if (!open || !listedAt) return;
+    const control = new AbortController();
+    listProjects(listedAt.client, control.signal).then(
+      (projects) => {
+        if (!control.signal.aborted) setListing({ entry: listedAt, list: { status: "ready", projects } });
+      },
+      (error: unknown) => {
+        if (!control.signal.aborted) setListing({ entry: listedAt, list: { status: "failed", message: messageOf(error) } });
+      },
+    );
+    return () => control.abort();
+  }, [open, listedAt, listReads]);
+  const list: ProjectList = listing && listing.entry === listedAt ? listing.list : { status: "reading" };
+
+  const createRefusal = !listedAt
+    ? null
+    : !listedAt.client.supports("projects.create")
+      ? `${listedAt.name} does not create projects.`
+      : !adminHosts.includes(listedAt)
+        ? "Your sign-in does not allow creating projects."
+        : null;
+  // With no project there, there is nothing to choose: only the name is asked for.
+  const making = list.status === "ready" && createRefusal === null && (list.projects.length === 0 || chosen === NEW_PROJECT);
+  const name = typed.name.trim();
+  const slug = typed.slug ?? slugFrom(typed.name);
+  const taken =
+    (list.status === "ready" && list.projects.some((project) => project.slug === slug)) ||
+    refusedSlugs.some((refused) => refused.slug === slug && listedAt !== null && sameControlPlane(refused.controlPlane, listedAt.address));
+  const slugError =
+    name === "" && typed.slug === null ? null : (slugProblem(slug) ?? (taken ? `The slug ${slug} is taken.` : null));
+  const named = making && name !== "" && slugError === null;
+  const newProject = useMemo(() => (named ? { name: name.slice(0, 100), slug } : null), [named, name, slug]);
 
   // The archive, built once per open.
   useEffect(() => {
@@ -262,7 +340,16 @@ export function useDeployDialog(given: DeployContext | null, open: boolean, cont
 
   // What a deploy would create, read without sending anything that changes.
   useEffect(() => {
-    if (!open || !context || !destinationClient || !destination || !appPath || marker === null || block.problems.length > 0) {
+    if (
+      !open ||
+      !context ||
+      !destinationClient ||
+      !destination ||
+      (destination.project === null && newProject === null) ||
+      !appPath ||
+      marker === null ||
+      block.problems.length > 0
+    ) {
       setPlanState({ status: "idle" });
       return;
     }
@@ -276,7 +363,7 @@ export function useDeployDialog(given: DeployContext | null, open: boolean, cont
         const plan = await planDeploy(destinationClient.client, {
           destination: wanted,
           application: { name: context.application.name, path: appPath },
-          projectName: context.application.name,
+          newProject: destination.project === null ? newProject : null,
           signal: control.signal,
           missingPaths: async (apps) => {
             if (!adapter) return [];
@@ -290,15 +377,42 @@ export function useDeployDialog(given: DeployContext | null, open: boolean, cont
         if (!control.signal.aborted) setPlanState({ status: "ready", plan, isolated });
       } catch (error) {
         if (control.signal.aborted) return;
-        setPlanState({
-          status: "failed",
-          message: messageOf(error),
-          ...(error instanceof ProjectChoiceRequired ? { projects: error.projects } : {}),
-        });
+        setPlanState({ status: "failed", message: messageOf(error) });
       }
     })();
     return () => control.abort();
-  }, [open, context, destinationClient, destination, appPath, marker, block.problems.length]);
+  }, [open, context, destinationClient, destination, newProject, appPath, marker, block.problems.length]);
+
+  const plannedProject = lastRead(planState);
+  const projectField: ProjectField | null = !destination || !destinationClient
+    ? null
+    : destination.env.project !== null
+      ? {
+          kind: "named",
+          id: destination.env.project,
+          name:
+            plannedProject?.status === "ready" && plannedProject.plan.project?.id === destination.env.project
+              ? plannedProject.plan.project.name
+              : null,
+        }
+      : list.status !== "ready"
+        ? list.status === "failed"
+          ? { kind: "failed", message: list.message }
+          : { kind: "reading" }
+        : {
+            kind: "unnamed",
+            projects: list.projects,
+            choice: chosen,
+            createRefusal,
+            form: making ? { name: typed.name, slug, slugError } : null,
+            waiting: making
+              ? newProject === null && slugError === null
+                ? "Name the project to deploy."
+                : null
+              : destination.project === null && list.projects.length > 0
+                ? "Choose a project."
+                : null,
+          };
 
   const telo = given ? chooseDeployTelo(block.telo, appPath, given.editedTelo) : null;
 
@@ -331,7 +445,7 @@ export function useDeployDialog(given: DeployContext | null, open: boolean, cont
       let source: Parameters<typeof runDeploy>[0]["source"];
       if (from !== null) {
         const choice = fromChoices.find((candidate) => candidate.key === from);
-        if (!choice) throw new Error("The environment to deploy from is gone.");
+        if (!choice) throw new Error("The stage to deploy from is gone.");
         source = await fromEnvironment(destinationClient, choice, destination.project ?? planState.plan.project?.id ?? null, context.application.name, appPath, control.signal);
       } else {
         if (build.status !== "ready") throw new Error("The archive is not ready.");
@@ -362,6 +476,14 @@ export function useDeployDialog(given: DeployContext | null, open: boolean, cont
       for (const diagnostic of locateDiagnostics(outcome.deployment.error)) push(locatedWords(diagnostic));
       setRun({ status: "done", lines, outcome });
     } catch (error) {
+      if (error instanceof ProjectSlugTaken) {
+        // Nothing was made: the form stays, refused at the slug, beside the projects as they are now.
+        setRefusedSlugs((prev) => [...prev, { controlPlane: destination.env.controlPlane, slug: error.slug }]);
+        setChoice({ controlPlane: destination.env.controlPlane, project: NEW_PROJECT });
+        setListReads((reads) => reads + 1);
+        setRun({ status: "idle" });
+        return;
+      }
       if (control.signal.aborted) {
         setRun({ status: "failed", lines, message: "Stopped following the deployment; it goes on where it was deployed." });
         return;
@@ -393,7 +515,12 @@ export function useDeployDialog(given: DeployContext | null, open: boolean, cont
     fromChoices,
     planState,
     shownPlan: lastRead(planState),
-    chooseProject: setChosenProject,
+    projectField,
+    chooseProject: (project: string) => {
+      if (destination) setChoice({ controlPlane: destination.env.controlPlane, project });
+    },
+    setProjectName: (value: string) => setTyped((prev) => ({ ...prev, name: value })),
+    setProjectSlug: (value: string) => setTyped((prev) => ({ ...prev, slug: value })),
     telo,
     blocker,
     run,

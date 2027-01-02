@@ -937,6 +937,7 @@ mod tests {
             replicas: 1,
             suspended: false,
             project_id: None,
+            stage_id: None,
             need_offering_id: None,
             scale_to_zero: None,
             routes: Vec::new(),

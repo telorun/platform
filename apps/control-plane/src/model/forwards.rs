@@ -544,7 +544,7 @@ pub async fn take_report(
 /// Whether a target's forward of an environment is refused, as an address's error.
 pub fn refusal(row: &ForwardRow) -> Option<AddressError> {
     (row.reported_state.as_deref() == Some("refused")).then(|| {
-        let message = "The address cannot be forwarded to where its environment runs now.";
+        let message = "The address cannot be forwarded to where its app runs now.";
         address_error(OutcomeCode::RoutingUnavailable, message, row.reported_message.as_deref())
     })
 }

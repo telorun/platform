@@ -1892,7 +1892,7 @@ impl Machine {
         (!unknown.is_empty()).then(|| {
             let ids: Vec<_> = unknown.into_iter().collect();
             format!(
-                "What was made for environments this agent has no record of is here, and is left alone: {}.",
+                "What was made for apps this agent has no record of is here, and is left alone: {}.",
                 ids.join(", ")
             )
         })

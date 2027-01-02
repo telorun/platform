@@ -992,7 +992,7 @@ impl Environment {
         if matches!(error, EdgeError::Unreachable(_)) && left(since, ROUTE_WITHIN).is_some() {
             return Ok(Next::After(ROUTE_PAUSE));
         }
-        let message = "The addresses of this environment could not be routed.";
+        let message = "The addresses of the app in this stage could not be routed.";
         let outcome = outcome(OutcomeCode::RoutingUnavailable, message, Some(error.why().to_owned()));
         run.give_up();
         // What serves is routed as before, if at all.
@@ -1092,7 +1092,7 @@ impl Environment {
                     Some(left) => Ok(Next::After(left.min(ROUTE_PAUSE))),
                     None => {
                         let detail =
-                            format!("the environment {offering}, whose offering it claims from, does not admit it yet");
+                            format!("the offering's app ({offering}), which it claims from, does not admit it yet");
                         Err(failed(OutcomeCode::ApplyFailed, PUT_IN_PLACE, detail))
                     }
                 };
@@ -1462,7 +1462,7 @@ impl Environment {
 
     async fn volumes(&self, deployment: &Deployment) -> Result<(), Failure> {
         let holdings = self.machine.holdings()?;
-        let message = "The storage of this environment's volumes is not available.";
+        let message = "The storage of the app's volumes is not available.";
         for mount in &deployment.mounts {
             match holdings.volume(&mount.volume_id).await? {
                 Some(DesiredVolume::Present(_)) => {}
@@ -1519,14 +1519,14 @@ impl Environment {
             return None;
         }
         let provisioner = match run.provisioner(|id| self.runs(seen, id)) {
-            _ if environment.suspended => Err("The offering's environment is suspended.".to_owned()),
+            _ if environment.suspended => Err("The offering's app is suspended.".to_owned()),
             Ok(Some(at)) => Ok(SocketAddr::V4(at)),
             Ok(None) => Err(match run.asleep.as_ref().map(|asleep| &asleep.failure) {
                 Some(Some(failure)) => {
-                    format!("The offering's environment is asleep, and could not be started: {}", failure.message)
+                    format!("The offering's app is asleep, and could not be started: {}", failure.message)
                 }
-                Some(None) => "The offering's environment is asleep, and is started for this.".to_owned(),
-                None => "No instance of the offering's environment is ready.".to_owned(),
+                Some(None) => "The offering's app is asleep, and is started for this.".to_owned(),
+                None => "No instance of the offering's app is ready.".to_owned(),
             }),
             Err(why) => Err(why),
         };
@@ -1563,7 +1563,7 @@ impl Environment {
         seen: &BTreeMap<String, Seen>,
         instance: Option<&InstanceRun>,
     ) -> Result<Plan, Failure> {
-        let message = "The storage of this environment's volumes is not available.";
+        let message = "The storage of the app's volumes is not available.";
         let unavailable = |error: String| failed(OutcomeCode::StorageUnavailable, message, error);
         let environment = self.environment_user().await?;
         let (own, made_before) = (instance.map(|instance| instance.id.as_str()), instance.is_some_and(|of| of.started_at.is_some()));
@@ -1633,7 +1633,7 @@ impl Environment {
         if run.reowning.is_empty() {
             return Ok(());
         }
-        let message = "The storage of this environment's volumes is not available.";
+        let message = "The storage of the app's volumes is not available.";
         self.faults("volumes.reowning").await;
         for id in run.reowning.clone() {
             let given = self.machine.volumes.reown(&id, user).await;
@@ -2154,7 +2154,7 @@ fn no_room(claim: &Claim) -> Outcome {
         "{} instances of {} MiB and {} millicores, with room for one more while a version is replaced",
         claim.instances, claim.memory_mib, claim.cpu_millicores
     );
-    outcome(OutcomeCode::CapacityExceeded, "There is no room for this where the environment runs.", Some(detail))
+    outcome(OutcomeCode::CapacityExceeded, "There is no room for this where the app runs.", Some(detail))
 }
 
 /// Why an instance that ended before it was healthy did.

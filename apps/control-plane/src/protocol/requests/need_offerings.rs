@@ -67,11 +67,11 @@ pub async fn create(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
 async fn refused(tx: &Tx<'_>, name: &str, environment: &str, why: Unregistrable) -> Result<Failure, Failure> {
     let unfit = |message: &str| Failure::from(Refusal::unprocessable("/body/environmentId", message));
     Ok(match why {
-        Unregistrable::NoEnvironment => unfit("is no environment"),
+        Unregistrable::NoEnvironment => unfit("is no app in a stage"),
         Unregistrable::NeverHealthy => unfit("runs no healthy version yet"),
         Unregistrable::NoPort => unfit("runs a version that does not declare exactly one telo.run/provisioner+http port"),
-        Unregistrable::Draining => unfit("is on a target that is being drained: an offering's environment stays where it is"),
-        Unregistrable::Held => refuse_held(tx, "id", environment, "The environment holds the need offering")
+        Unregistrable::Draining => unfit("is on a target that is being drained: an offering's app stays where it is"),
+        Unregistrable::Held => refuse_held(tx, "id", environment, "The app in this stage holds the need offering")
             .await
             .err()
             .ok_or_else(|| Failure::internal("an environment holds an offering and does not"))?,

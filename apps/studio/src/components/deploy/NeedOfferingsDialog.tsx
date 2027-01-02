@@ -196,7 +196,7 @@ function Offerings({ controlPlane }: { controlPlane: DeployControlPlane }) {
       )}
       {read.items.length === 0 ? (
         <p className="text-muted-foreground">
-          No need offerings yet. An offering is a provisioner&apos;s environment registered under a name: apps pick it for a need, such
+          No need offerings yet. An offering is a provisioner running in one stage, registered under a name: apps pick it for a need, such
           as a database, in place of values typed by hand.{" "}
           <a className="underline" href={DOCS} target="_blank" rel="noreferrer">
             Read about need offerings
@@ -262,7 +262,7 @@ function Offering({
   };
   const path = { offering: offering.id };
   const facts: [string, string][] = [
-    ["Environment", where.environment],
+    ["Provisioner", where.environment],
     ["Target", where.target],
     ["Type", offering.type ? needTypeWords(offering.type) : "not answered yet"],
     ["Version", offering.version ?? "not answered yet"],
@@ -299,7 +299,7 @@ function Offering({
             <AlertDialogHeader>
               <AlertDialogTitle>Delete offering {offering.name}?</AlertDialogTitle>
               <AlertDialogDescription>
-                No app can pick it any more. The provisioner&apos;s environment keeps running. An offering that still holds claims is
+                No app can pick it any more. The provisioner keeps running. An offering that still holds claims is
                 not deleted.
               </AlertDialogDescription>
             </AlertDialogHeader>

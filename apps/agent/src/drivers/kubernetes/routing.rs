@@ -259,6 +259,16 @@ pub fn tls_secret(host: &str) -> String {
     format!("tls-{}", short_hash(host))
 }
 
+/// The Service routes lead to, and what the name of each object made for them begins with, a host's Secret among them:
+/// in a namespace apps share, the app. With one name for both, a host that passes from one app to another would wait
+/// for cert-manager's resync to have its certificate.
+#[derive(Debug, Clone, Copy)]
+pub struct LedTo<'a> {
+    pub namespace: &'a str,
+    pub service: &'a str,
+    pub prefix: &'a str,
+}
+
 /// The issuer a host's certificate comes from on an Ingress; `Ok(None)` where none is named.
 fn issuer_of(settings: &Settings, route: &RoutedPort) -> Result<Option<String>, String> {
     let certificates = &settings.certificates;
@@ -284,16 +294,16 @@ fn issuer_of(settings: &Settings, route: &RoutedPort) -> Result<Option<String>, 
     }
 }
 
-/// The routing objects of one namespace's routes, all leading to its Service `service`: on an Ingress one object
+/// The routing objects of one Service's routes: on an Ingress one object
 /// per protocol and issuer (an annotation governs a whole Ingress), on a Gateway one route per host. A Gateway
 /// routes `http` alone; a host whose certificate has no issuer is not routed.
 pub fn route_objects(
     layer: &Layer,
     settings: &Settings,
-    namespace: &str,
-    service: &str,
+    led_to: LedTo,
     routes: &[RoutedPort],
 ) -> Routed {
+    let LedTo { namespace, service, prefix } = led_to;
     let mut routed = Routed::default();
     match layer {
         Layer::None => {
@@ -311,12 +321,12 @@ pub fn route_objects(
             }
             for ((protocol, issuer), routes) in groups {
                 let name = match &issuer {
-                    Some(issuer) => format!("routes-{}-{}", protocol.as_str(), short_hash(issuer)),
-                    None => format!("routes-{}", protocol.as_str()),
+                    Some(issuer) => format!("{prefix}routes-{}-{}", protocol.as_str(), short_hash(issuer)),
+                    None => format!("{prefix}routes-{}", protocol.as_str()),
                 };
                 routed.objects.push((
                     Resource::ingresses(),
-                    ingress(settings, class, namespace, service, &name, protocol, issuer, &routes),
+                    ingress(settings, class, led_to, &name, protocol, issuer, &routes),
                 ));
             }
         }
@@ -333,7 +343,7 @@ pub fn route_objects(
                 let object = json!({
                     "apiVersion": format!("{GATEWAY_GROUP}/{version}"),
                     "kind": "HTTPRoute",
-                    "metadata": { "name": format!("route-{}", short_hash(&route.host)), "namespace": namespace },
+                    "metadata": { "name": format!("{prefix}route-{}", short_hash(&route.host)), "namespace": namespace },
                     "spec": {
                         "parentRefs": [{ "group": GATEWAY_GROUP, "kind": "Gateway", "name": name, "namespace": gateway_namespace }],
                         "hostnames": [route.host],
@@ -362,12 +372,10 @@ pub fn object_routing(objects: &[(Resource, Value)], host: &str) -> Option<(Reso
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn ingress(
     settings: &Settings,
     class: &Option<String>,
-    namespace: &str,
-    service: &str,
+    LedTo { namespace, service, prefix }: LedTo,
     name: &str,
     protocol: Protocol,
     issuer: Option<String>,
@@ -389,7 +397,7 @@ fn ingress(
         // One certificate per host, which the issuer keeps in the Secret named.
         Some(_) => routes
             .iter()
-            .map(|route| json!({ "hosts": [route.host], "secretName": tls_secret(&route.host) }))
+            .map(|route| json!({ "hosts": [route.host], "secretName": format!("{prefix}{}", tls_secret(&route.host)) }))
             .collect(),
         None if settings.routing.ingress_tls_secret.is_some() => {
             let hosts: Vec<&str> = routes.iter().map(|route| route.host.as_str()).collect();
@@ -603,6 +611,8 @@ mod tests {
         assert_eq!(protocols(&inputs), BTreeMap::from(expected));
     }
 
+    const SHOP: LedTo = LedTo { namespace: "telo-app-shop", service: "app", prefix: "" };
+
     fn routes() -> Vec<RoutedPort> {
         vec![
             RoutedPort {
@@ -636,7 +646,7 @@ mod tests {
     fn an_ingress_per_protocol_and_issuer_and_a_gateway_route_per_http_host() {
         let issuers = settings("kubernetes: { certificates: { http01Issuer: le-http, dns01Issuer: le-dns } }");
         let layer = Layer::Ingress { class: Some("nginx".into()) };
-        let routed = route_objects(&layer, &issuers, "telo-app-shop", "app", &routes());
+        let routed = route_objects(&layer, &issuers, SHOP, &routes());
         assert_eq!(
             routed.refused,
             vec![(
@@ -673,7 +683,7 @@ mod tests {
         );
 
         let external = settings("kubernetes: { routing: { ingressClassName: nginx, ingressTlsSecret: telo-wildcard }, certificates: { external: true } }");
-        let routed = route_objects(&layer, &external, "telo-app-shop", "app", &routes());
+        let routed = route_objects(&layer, &external, SHOP, &routes());
         assert!(routed.refused.is_empty());
         let http = routed.objects.iter().find(|(_, object)| object["metadata"]["name"] == "routes-http").unwrap();
         assert_eq!(http.1["spec"]["tls"][0]["secretName"], EDGE_TLS_SECRET);
@@ -681,7 +691,7 @@ mod tests {
 
         let gateway =
             Layer::Gateway { version: "v1".into(), name: "public".into(), namespace: "gateway-system".into() };
-        let routed = route_objects(&gateway, &external, "telo-app-shop", "app", &routes());
+        let routed = route_objects(&gateway, &external, SHOP, &routes());
         assert_eq!(routed.objects.len(), 3);
         assert_eq!(routed.refused[0].0, "api.example.com");
         assert!(routed.refused[0].1.contains("a Gateway routes http ports alone"));
@@ -692,7 +702,7 @@ mod tests {
             json!({ "group": GATEWAY_GROUP, "kind": "Gateway", "name": "public", "namespace": "gateway-system" })
         );
         assert_eq!(route["spec"]["rules"][0]["backendRefs"][0], json!({ "name": "app", "port": 8080 }));
-        assert!(route_objects(&Layer::None, &external, "n", "app", &routes()).objects.is_empty());
+        assert!(route_objects(&Layer::None, &external, SHOP, &routes()).objects.is_empty());
     }
 
     #[test]

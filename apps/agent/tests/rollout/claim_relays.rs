@@ -224,8 +224,8 @@ fn a_relay_is_with_a_claimant_from_before_it_starts_until_its_network_goes_and_l
 
         // It holds an offering no more.
         bench.ask(&running, |_| {}).await;
-        bench.until(&running, "no relay", |_| bench.world.relays.borrow().is_empty()).await;
-        assert_eq!(std::fs::read_dir(bench.state.path().join("claim-relays")).unwrap().count(), 0);
+        let kept = || std::fs::read_dir(bench.state.path().join("claim-relays")).unwrap().count();
+        bench.until(&running, "no relay", |_| bench.world.relays.borrow().is_empty() && kept() == 0).await;
         assert!(serves(&second, 1)(&running.machine.environment(ENVIRONMENT).unwrap()));
     });
 }

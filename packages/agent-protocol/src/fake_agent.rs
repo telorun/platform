@@ -1632,7 +1632,7 @@ impl FakeAgent {
             };
             if !serving.contains_key(offering) {
                 if matches!(held.state, NeedClaimState::Pending | NeedClaimState::Deleting) {
-                    held.message = Some("The offering's environment serves nothing here.".into());
+                    held.message = Some("The offering's app serves nothing here.".into());
                 }
                 continue;
             }

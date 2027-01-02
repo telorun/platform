@@ -239,6 +239,7 @@ fn environment(name: &str, generation: u64, deployment: Deployment) -> DesiredEn
         suspended: false,
         need_offering_id: None,
         project_id: None,
+        stage_id: None,
         scale_to_zero: None,
         routes: vec![Route {
             need: "publicUrl".into(),

@@ -205,6 +205,7 @@
             "label": "shop-production-a1b2c3"
           },
           "projectId": "prj_0000000001",
+          "stageId": "stg_0000000001",
           "needOfferingId": "nof_0000000001",
           "deployment": {
             "id": "dpl_0000000001",
@@ -1027,7 +1028,7 @@
           "scaledToZero": false,
           "scaling": {
             "code": "capacity_exceeded",
-            "message": "There is no room for this where the environment runs.",
+            "message": "There is no room for this where the app runs.",
             "detail": "memory: 512 MiB asked, 100 MiB free"
           },
           "instances": [],
@@ -1507,7 +1508,7 @@
         {
           "type": "end",
           "code": "complete",
-          "message": "The environment was deleted."
+          "message": "The app was deleted from this stage."
         }
       ]
     },
@@ -1976,6 +1977,11 @@
       "value": {
         "a": 1
       }
+    },
+    {
+      "name": "no stage of an environment, as a control plane from before the member sends it",
+      "document": "desired",
+      "pointer": "/deployments/0/stageId"
     },
     {
       "name": "one of a deployment",

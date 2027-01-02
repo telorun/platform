@@ -232,7 +232,7 @@ async fn read(host: &Arc<Host>, mut reader: Reader, id: &str, mut cursor: Cursor
     loop {
         let mut waiter = host.store.wake().listen();
         let Some((pieces, connected)) = arrived(host, id).await? else {
-            let message = "The environment was deleted.".to_owned();
+            let message = "The app was deleted from this stage.".to_owned();
             let end = LogEvent::End(LogEnd { code: LogEndCode::EnvironmentDeleted, message });
             reader.send(None, &end).await;
             reader.finish().await;

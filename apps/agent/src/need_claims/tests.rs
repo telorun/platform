@@ -279,6 +279,7 @@ impl Bench {
             replicas: 1,
             suspended: false,
             project_id: None,
+            stage_id: None,
             need_offering_id: offering.map(str::to_owned),
             scale_to_zero: None,
             routes: Vec::new(),
@@ -672,7 +673,7 @@ fn an_absent_claim_is_deleted_though_it_was_never_known_and_is_absent_only_on_a_
         run.take(bench.desired(vec![absent(1, "env_elsewhere")], None)).await;
         let view = run.until("why", CLAIM, |view| view.message.is_some()).await;
         assert_eq!(view.state, NeedClaimState::Deleting);
-        assert_eq!(view.message.unwrap(), "The target does not run the offering's environment.");
+        assert_eq!(view.message.unwrap(), "The target does not run the offering's app.");
 
         bench.provisioner.answers(|_| (202, json!({ "message": "dropping the vhost" }).to_string()));
         run.take(bench.desired(vec![absent(2, OFFERING)], None)).await;

@@ -13,9 +13,9 @@ use tokio::time::{sleep, timeout};
 
 use super::api::{LogAsked, Resource};
 use super::driver::Kubernetes;
-use super::objects::{APP, WORKLOAD, WORKLOAD_LABEL};
+use super::objects::APP;
+use super::places::Place;
 use super::pods::{container, deployment_of, name_of};
-use super::MACHINE_LABEL;
 use crate::bounds::{LAST_LINES, LAST_WITHIN, OUTPUT_LINES, OUTPUT_LINE_BYTES, POD_OUTPUT_LOOK};
 use crate::driver::{Output, OutputRequest};
 use crate::instants::{instant, now, parse};
@@ -51,18 +51,21 @@ impl Drop for Readers {
 struct Pod {
     namespace: String,
     name: String,
+    /// What it is called as an instance.
+    label: String,
     deployment_id: String,
     run: u64,
     started_at: Option<String>,
     running: bool,
 }
 
-fn pod_of(namespace: &str, pod: &Value) -> Pod {
+fn pod_of(place: &Place, namespace: &str, pod: &Value) -> Pod {
     let app = container(pod, APP, false);
     let running = app.map(|app| &app["state"]["running"]).filter(|running| running.is_object());
     Pod {
         namespace: namespace.to_owned(),
         name: name_of(pod).to_owned(),
+        label: place.instance(name_of(pod)),
         deployment_id: deployment_of(pod).unwrap_or_default().to_owned(),
         run: app.and_then(|app| app["restartCount"].as_u64()).unwrap_or(0),
         started_at: running.and_then(|running| running["startedAt"].as_str()).map(str::to_owned),
@@ -72,22 +75,24 @@ fn pod_of(namespace: &str, pod: &Value) -> Pod {
 
 /// The pods of the environment asked about, `None` where it is not on this target.
 async fn pods_of(driver: &Kubernetes, request: &OutputRequest) -> Option<Vec<Pod>> {
-    let namespace = driver.namespace_of(&request.environment_id)?;
-    let selector = format!("{MACHINE_LABEL}={},{WORKLOAD_LABEL}={WORKLOAD}", driver.machine);
+    driver.holdings().ok()?.environments.get(&request.environment_id).filter(|head| head.present)?;
+    // Nothing of it was made yet.
+    let Some(place) = driver.place_of(&request.environment_id) else { return Some(Vec::new()) };
+    let (namespace, selector) = (place.namespace(&driver.settings), place.pods_of(&driver.machine));
     let listed = match driver.cluster.list(&Resource::pods(), Some(&namespace), &selector).await {
         Ok(listed) => listed.items,
         // What its task watches, where the API server is not answering a list now.
         Err(_) => driver.pods_of(&request.environment_id),
     };
-    let wanted = |pod: &Pod| request.instances.as_ref().is_none_or(|labels| labels.contains(&pod.name));
-    let mut pods: Vec<Pod> = listed.iter().map(|pod| pod_of(&namespace, pod)).filter(wanted).collect();
-    pods.sort_by(|a, b| a.name.cmp(&b.name));
+    let wanted = |pod: &Pod| request.instances.as_ref().is_none_or(|labels| labels.contains(&pod.label));
+    let mut pods: Vec<Pod> = listed.iter().map(|pod| pod_of(&place, &namespace, pod)).filter(wanted).collect();
+    pods.sort_by(|a, b| a.label.cmp(&b.label));
     Some(pods)
 }
 
 async fn read(driver: &Rc<Kubernetes>, request: &OutputRequest, sender: &Sender<Output>) {
     let Some(first) = pods_of(driver, request).await else {
-        let gone = "The environment is not on this target.".to_owned();
+        let gone = "The app in this stage is not on this target.".to_owned();
         drop(sender.send(Output::End(LogEndCode::EnvironmentDeleted, gone)).await);
         return;
     };
@@ -96,7 +101,7 @@ async fn read(driver: &Rc<Kubernetes>, request: &OutputRequest, sender: &Sender<
     let until = request.until.clone().or_else(|| request.follow.then(|| begun.clone()));
     let mut known: BTreeMap<String, u64> = BTreeMap::new();
     for pod in &first {
-        known.insert(pod.name.clone(), pod.run);
+        known.insert(pod.label.clone(), pod.run);
         let asked = Asked { follow: false, previous: false, since: request.since.clone(), until: until.clone(), tail: request.tail };
         if !copy(driver, pod, &asked, sender).await {
             return;
@@ -116,27 +121,27 @@ async fn read(driver: &Rc<Kubernetes>, request: &OutputRequest, sender: &Sender<
     loop {
         sleep(POD_OUTPUT_LOOK).await;
         let Some(now_there) = pods_of(driver, request).await else {
-            let gone = "The environment is gone from this target.".to_owned();
+            let gone = "The app in this stage is gone from this target.".to_owned();
             drop(sender.send(Output::End(LogEndCode::EnvironmentDeleted, gone)).await);
             return;
         };
-        let there: BTreeSet<String> = now_there.iter().map(|pod| pod.name.clone()).collect();
+        let there: BTreeSet<String> = now_there.iter().map(|pod| pod.label.clone()).collect();
         for pod in now_there {
-            let state = match known.get(&pod.name) {
+            let state = match known.get(&pod.label) {
                 None if pod.running => LogInstanceState::Running,
                 Some(run) if *run != pod.run && pod.running => LogInstanceState::Restarted,
                 Some(_) | None => {
                     // Its reader ended with the stream, or broke: what it writes from now on is read by another.
-                    let over = readers.0.get(&pod.name).is_none_or(JoinHandle::is_finished);
-                    if known.contains_key(&pod.name) && over && pod.running {
+                    let over = readers.0.get(&pod.label).is_none_or(JoinHandle::is_finished);
+                    if known.contains_key(&pod.label) && over && pod.running {
                         follow(driver, pod, Some(instant(now())), sender, &mut readers);
                     }
                     continue;
                 }
             };
-            known.insert(pod.name.clone(), pod.run);
+            known.insert(pod.label.clone(), pod.run);
             let told = Output::Instance {
-                instance: pod.name.clone(),
+                instance: pod.label.clone(),
                 deployment_id: pod.deployment_id.clone(),
                 state,
                 run: pod.run,
@@ -147,12 +152,12 @@ async fn read(driver: &Rc<Kubernetes>, request: &OutputRequest, sender: &Sender<
             let since = pod.started_at.clone();
             follow(driver, pod, since, sender, &mut readers);
         }
-        let gone: Vec<String> = known.keys().filter(|name| !there.contains(*name)).cloned().collect();
-        for name in gone {
-            let run = known.remove(&name).unwrap_or(0);
-            readers.0.remove(&name);
+        let gone: Vec<String> = known.keys().filter(|label| !there.contains(*label)).cloned().collect();
+        for label in gone {
+            let run = known.remove(&label).unwrap_or(0);
+            readers.0.remove(&label);
             let stopped =
-                Output::Instance { instance: name, deployment_id: String::new(), state: LogInstanceState::Stopped, run };
+                Output::Instance { instance: label, deployment_id: String::new(), state: LogInstanceState::Stopped, run };
             if sender.send(stopped).await.is_err() {
                 return;
             }
@@ -162,10 +167,11 @@ async fn read(driver: &Rc<Kubernetes>, request: &OutputRequest, sender: &Sender<
 
 /// The end of what the container of `pod` that ended wrote, without its secrets; `None` where it wrote nothing or its
 /// log is not had in time.
-pub async fn last_words(driver: &Kubernetes, namespace: &str, pod: &Value, redactor: &Redactor) -> Option<String> {
+pub async fn last_words(driver: &Kubernetes, place: &Place, pod: &Value, redactor: &Redactor) -> Option<String> {
     // Started again since, its log is the next run's.
     let previous = !container(pod, APP, false)?["state"]["terminated"].is_object();
-    let pod = pod_of(namespace, pod);
+    let namespace = &*place.namespace(&driver.settings);
+    let pod = pod_of(place, namespace, pod);
     let reading = async {
         let said = last_lines(driver, &pod, previous, redactor).await;
         if previous {
@@ -173,7 +179,7 @@ pub async fn last_words(driver: &Kubernetes, namespace: &str, pod: &Value, redac
         }
         // It may have started again as it was read.
         match driver.cluster.read(&Resource::pods(), Some(namespace), &pod.name).await {
-            Ok(Some(now_there)) if pod_of(namespace, &now_there).run > pod.run => last_lines(driver, &pod, true, redactor).await,
+            Ok(Some(now_there)) if pod_of(place, namespace, &now_there).run > pod.run => last_lines(driver, &pod, true, redactor).await,
             _ => said,
         }
     };
@@ -212,12 +218,12 @@ struct Asked {
 }
 
 fn follow(driver: &Rc<Kubernetes>, pod: Pod, since: Option<String>, sender: &Sender<Output>, readers: &mut Readers) {
-    let (driver, sender, name) = (Rc::clone(driver), sender.clone(), pod.name.clone());
+    let (driver, sender, label) = (Rc::clone(driver), sender.clone(), pod.label.clone());
     let reader = spawn_local(async move {
         let asked = Asked { follow: true, previous: false, since, until: None, tail: None };
         copy(&driver, &pod, &asked, &sender).await;
     });
-    if let Some(before) = readers.0.insert(name, reader) {
+    if let Some(before) = readers.0.insert(label, reader) {
         before.abort();
     }
 }
@@ -231,7 +237,7 @@ fn split_line(line: &[u8]) -> Option<(i64, &[u8])> {
 
 /// Copies a pod's output; `false` once nobody reads it.
 async fn copy(driver: &Kubernetes, pod: &Pod, asked: &Asked, sender: &Sender<Output>) -> bool {
-    let gap = |reason| Output::Gap { instance: Some(pod.name.clone()), reason, dropped: None };
+    let gap = |reason| Output::Gap { instance: Some(pod.label.clone()), reason, dropped: None };
     let until = asked.until.as_deref().and_then(parse);
     let log = LogAsked { container: APP, follow: asked.follow, previous: asked.previous, since: asked.since.as_deref(), tail: asked.tail };
     let mut body = match driver.cluster.pod_log(&pod.namespace, &pod.name, &log).await {
@@ -272,7 +278,7 @@ async fn copy(driver: &Kubernetes, pod: &Pod, asked: &Asked, sender: &Sender<Out
             bytes.truncate(OUTPUT_LINE_BYTES);
             let line = Output::Line {
                 time: instant(at),
-                instance: pod.name.clone(),
+                instance: pod.label.clone(),
                 deployment_id: pod.deployment_id.clone(),
                 run: pod.run,
                 stream: LogStream::Stdout,

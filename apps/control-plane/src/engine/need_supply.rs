@@ -73,7 +73,7 @@ fn is_missed(need: &Need) -> bool {
 }
 
 fn own_offering(name: &str) -> String {
-    format!("offering {name} is this environment's own")
+    format!("offering {name} is this app's own")
 }
 
 fn unavailable(need: &Need, why: &str) -> DeploymentError {
@@ -553,7 +553,7 @@ mod tests {
         let (far, near, nearer) = (queue("far", "there", true), queue("near", "here", false), queue("later", "here", false));
         let one = |name: &str| (vec![name.to_owned()], Vec::new());
         assert_eq!(taken(&[far.clone(), near.clone(), nearer.clone()]), one("near"));
-        let own = "jobs: offering shop is this environment's own";
+        let own = "jobs: offering shop is this app's own";
         assert_eq!(taken(&[queue("shop", "here", false)]), (Vec::new(), vec![own.to_owned()]));
         assert_eq!(taken(&[queue("mute", "there", false), far.clone()]), one("far"));
         // By itself, an offering is taken for no need the version runs without.
@@ -596,7 +596,7 @@ mod tests {
         assert_eq!(refused(queue("other", "here", false)), why("there is no offering queue any more"));
         let mut own = queue("queue", "here", false);
         own.row.environment_id = "env_shop".to_owned();
-        assert_eq!(refused(own), why("offering queue is this environment's own"));
+        assert_eq!(refused(own), why("offering queue is this app's own"));
         assert_eq!(refused(queue("queue", "here", false).closed()), why("offering queue is closed to project acme"));
         assert_eq!(refused(queue("queue", "there", false)), why("offering queue is reached from its own target alone"));
         let unread = queue("queue", "here", false).unanswered("timed out");

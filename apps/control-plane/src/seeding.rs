@@ -283,7 +283,7 @@ async fn deploy(tx: &Tx<'_>, host: &Host, name: &str, source: &SeedSource) -> Re
         .await?
         .pop()
         .ok_or_else(|| {
-            Failure::internal(format!("the target {} took no environment of the app {}", target.name, app.slug))
+            Failure::internal(format!("the target {} did not take the app {}", target.name, app.slug))
         })?;
     let environment = set_variables(tx, host, environment, &record).await?;
     let version = Version::Oci(OciVersion {
@@ -415,7 +415,7 @@ async fn offered(tx: &Tx<'_>, host: &Host, name: &str) -> Result<Option<Said>, F
         Err(Unregistrable::Held) => offering_on(tx, &environment.id)
             .await?
             .filter(|held| held.name != name)
-            .map(|held| format!("the environment of the app {app} holds the need offering {}", held.name)),
+            .map(|held| format!("the app {app} holds, in its stage, the need offering {}", held.name)),
         Err(Unregistrable::NameTaken) => Some(format!("there is a need offering {name} already")),
     };
     end(tx, host, name).await?;

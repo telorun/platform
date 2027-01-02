@@ -1,6 +1,6 @@
 //! **An environment that scales to zero in a cluster**: the turn `crate::scale_to_zero` decides, made true. Its
-//! Service and Kubernetes' own slices of it are never touched. To sleep, the slice `app-activator` leads its
-//! connections to the agent's pod beside them, and then its workload is set to 0; to wake, the workload is set back
+//! Service and Kubernetes' own slices of it are never touched. To sleep, a slice beside them leads its
+//! connections to the agent's pod, and then its workload is set to 0; to wake, the workload is set back
 //! and, once a pod is ready, what is held is carried there and the slice goes. How long nobody connected is what the
 //! sidecar in each of its pods says (`connection_counter.rs`). The agent's own calls of an offering's provisioner start
 //! it and are a use of it, and need no slice: they go to a pod. No Node twin.
@@ -21,7 +21,7 @@ use super::api::Resource;
 use super::connection_counter::{idle_seconds, status_port};
 use super::driver::Gate;
 use super::environments::{alone, no_room, unenforced, ClusterEnvironment, ClusterRun, Counted, Failure, Next};
-use super::objects::{activator_slice, scope_of_label, ACTIVATOR_SLICE, APP};
+use super::objects::activator_slice;
 use super::pods::{deployment_of, name_of, ready};
 use crate::bounds::{ACTIVATOR_DIAL_WITHIN, ACTIVATOR_LINGERS, HEALTHY_FOR, IDLE_SHORT_OF, WAKE_PAUSE};
 use crate::driver::outcome;
@@ -171,9 +171,7 @@ impl ClusterEnvironment {
     /// Whether a pod of what serves is ready and its workload says one has been for long enough.
     fn serving_healthy(&self, run: &ClusterRun, serving: &Option<Version>) -> bool {
         let Some(version) = serving.as_ref().filter(|_| self.serving_ready(serving)) else { return false };
-        let resource = if alone(&version.deployment) { Resource::stateful_sets() } else { Resource::deployments() };
-        let shown = self.driver.applier.shown(&resource, Some(&self.namespace(run)), APP);
-        shown.is_some_and(|shown| {
+        self.shown_workload(run, &version.deployment).is_some_and(|shown| {
             let count = |name: &str| shown.status[name].as_u64().unwrap_or(0);
             shown.generation.is_some_and(|generation| count("observedGeneration") >= generation) && count("availableReplicas") > 0
         })
@@ -185,7 +183,7 @@ impl ClusterEnvironment {
         // Until its pods are known, none of them is known not to be ready.
         let Some(waking) = run.waking.clone().filter(|_| self.knows_pods()) else { return Ok(None) };
         let mine = |pod: &Value| lives(pod) && runs(pod, &serving.deployment);
-        let failed = self.failed_pod(&self.namespace(run), &serving.deployment.id, mine, waking.failure.as_ref()).await;
+        let failed = self.failed_pod(run.placed()?, &serving.deployment.id, mine, waking.failure.as_ref()).await;
         // One that is ready in time has as long to be healthy.
         let settling = if self.serving_ready(&Some(serving.clone())) { HEALTHY_FOR } else { Duration::ZERO };
         let within = Duration::from_secs(serving.deployment.timeouts.start_seconds) + settling;
@@ -229,9 +227,9 @@ impl ClusterEnvironment {
         if self.sleeping.looked.get() || run.activator_ports.is_empty() || !self.driver.activates() {
             return Ok(());
         }
-        let (slices, namespace) = (Resource::endpoint_slices(), self.namespace(run));
-        let there = self.driver.cluster.read(&slices, Some(&namespace), ACTIVATOR_SLICE).await;
-        let there = there.map_err(|error| format!("EndpointSlice {ACTIVATOR_SLICE} of {namespace} cannot be read: {}", error.why()))?;
+        let (slices, namespace, slice) = (Resource::endpoint_slices(), self.namespace(run)?, run.placed()?.activator_slice());
+        let there = self.driver.cluster.read(&slices, Some(&namespace), &slice).await;
+        let there = there.map_err(|error| format!("EndpointSlice {slice} of {namespace} cannot be read: {}", error.why()))?;
         self.sleeping.looked.set(true);
         if there.is_some() {
             self.hold(environment, run, serving).await?;
@@ -239,8 +237,8 @@ impl ClusterEnvironment {
         Ok(())
     }
 
-    pub(super) fn namespace(&self, run: &ClusterRun) -> String {
-        self.driver.settings.app_namespace(run.label.as_deref().unwrap_or_default())
+    pub(super) fn namespace(&self, run: &ClusterRun) -> Result<String, String> {
+        Ok(run.placed()?.namespace(&self.driver.settings))
     }
 
     /// Pins the sidecar of a version a connection can start, where it has none.
@@ -268,7 +266,8 @@ impl ClusterEnvironment {
         let address = held.values().next()?.ip();
         let served = held.iter().flat_map(|(name, at)| run.served_at(environment, version, name).into_iter().map(|port| (port, at.port())));
         let led = served.collect();
-        activator_slice(&self.namespace(run), &self.driver.own_namespace, self.driver.own_pod(), address, &led)
+        let place = run.place.as_ref()?;
+        activator_slice(place, &place.namespace(&self.driver.settings), &self.driver.own_namespace, self.driver.own_pod(), address, &led)
     }
 
     /// Holds its connections: the activator listens for it, its claimants are admitted there, and its slice leads there
@@ -290,14 +289,14 @@ impl ClusterEnvironment {
         if slice.is_none() || *self.sleeping.led.borrow() == slice {
             return Ok(());
         }
-        let namespace = self.namespace(run);
+        let place = run.placed()?;
+        let namespace = place.namespace(&self.driver.settings);
         let owner = self.driver.another_installs(&namespace).await;
         if let Some(why) = owner.map_err(|error| format!("{namespace} cannot be read: {}", error.why()))? {
             return Err(why);
         }
-        let scope = scope_of_label(run.label.as_deref().unwrap_or_default());
         if let Some(object) = slice.clone() {
-            let led = self.driver.applier.apply_first(&scope, Resource::endpoint_slices(), object).await;
+            let led = self.driver.applier.apply_first(&place.scope(), Resource::endpoint_slices(), object).await;
             led.map_err(|error| format!("its connections are not led to the activator: {}", error.why()))?;
         }
         *self.sleeping.led.borrow_mut() = slice;
@@ -502,8 +501,7 @@ impl ClusterEnvironment {
     /// nothing does.
     pub(super) async fn rests(&self, environment: &PresentEnvironment, run: &mut ClusterRun, serving: &Version) -> Result<bool, String> {
         self.sleep_on(environment, run, serving, None).await?;
-        let resource = if alone(&serving.deployment) { Resource::stateful_sets() } else { Resource::deployments() };
-        let shown = self.driver.applier.shown(&resource, Some(&self.namespace(run)), APP);
+        let shown = self.shown_workload(run, &serving.deployment);
         // Its controller knows of the 0 and has made no pod the watch did not show yet.
         let at_zero = shown.is_none_or(|shown| {
             let count = |name: &str| shown.status[name].as_u64().unwrap_or(0);
@@ -569,7 +567,7 @@ impl ClusterEnvironment {
         self.want(run, serving, admitted, None).await?;
         let mine = |pod: &Value| lives(pod) && runs(pod, &serving.deployment);
         let told = run.waking.as_ref().and_then(|waking| waking.failure.as_ref());
-        let failed = self.failed_pod(&self.namespace(run), &serving.deployment.id, mine, told).await;
+        let failed = self.failed_pod(run.placed()?, &serving.deployment.id, mine, told).await;
         match failed {
             Some(failure) => Err(Failure::Final(failure)),
             None => Ok(next),

@@ -49,7 +49,7 @@ function host(options: { suspended?: boolean; failing?: boolean; versionTypes?: 
       return new Response(null, { status: 201 });
     }
     if (method === "POST" && path === "environments/env_1/deployments") {
-      return options.suspended ? problem(409, "environment_suspended", "The environment is suspended.") : json(deployment("queued", false), 202);
+      return options.suspended ? problem(409, "environment_suspended", "The app is suspended in this stage.") : json(deployment("queued", false), 202);
     }
     if (path === "deployments/dep_1/events") return new Response(null, { status: 204 });
     if (path === "deployments/dep_1") return options.failing ? json(deployment("failed", true, FAILURE)) : json(deployment("healthy", true));
@@ -90,7 +90,7 @@ describe.each(TRANSPORTS)("over the %s transport", (transport) => {
   describe("deploying to a control plane with nothing on it", () => {
     it("plans what it creates, then creates it, uploads the archive, deploys it and follows it to healthy", async () => {
       const { client, seen, uploadedAs } = host();
-      const plan = await planDeploy(client, { destination: { stage: null, project: null }, application, projectName: "Api", missingPaths: async () => [] });
+      const plan = await planDeploy(client, { destination: { stage: null, project: null }, application, newProject: { name: "Api", slug: "api" }, missingPaths: async () => [] });
       expect(creationWords(plan.creation)).toEqual(["project 'Api' with stage 'production'", "app 'api'"]);
 
       const lines: string[] = [];
@@ -119,7 +119,7 @@ describe.each(TRANSPORTS)("over the %s transport", (transport) => {
 
     it("follows a source that fails to build and maps its diagnostics to workspace files", async () => {
       const { client } = host({ failing: true });
-      const plan = await planDeploy(client, { destination: { stage: null, project: null }, application, projectName: "Api", missingPaths: async () => [] });
+      const plan = await planDeploy(client, { destination: { stage: null, project: null }, application, newProject: { name: "Api", slug: "api" }, missingPaths: async () => [] });
       const { deployment: finished } = await runDeploy({
         client,
         plan,
@@ -137,7 +137,7 @@ describe.each(TRANSPORTS)("over the %s transport", (transport) => {
 
     it("refuses a control plane that takes no source versions before anything is sent", async () => {
       const { client, seen } = host({ versionTypes: ["archive"] });
-      const plan = await planDeploy(client, { destination: { stage: null, project: null }, application, projectName: "Api", missingPaths: async () => [] });
+      const plan = await planDeploy(client, { destination: { stage: null, project: null }, application, newProject: { name: "Api", slug: "api" }, missingPaths: async () => [] });
       seen.length = 0;
       const failure = await runDeploy({
         client,
@@ -154,7 +154,7 @@ describe.each(TRANSPORTS)("over the %s transport", (transport) => {
 
     it("reads a suspended environment's refusal by its code, and says to resume it", async () => {
       const { client } = host({ suspended: true });
-      const plan = await planDeploy(client, { destination: { stage: null, project: null }, application, projectName: "Api", missingPaths: async () => [] });
+      const plan = await planDeploy(client, { destination: { stage: null, project: null }, application, newProject: { name: "Api", slug: "api" }, missingPaths: async () => [] });
       const failure = await runDeploy({
         client,
         plan,
@@ -166,7 +166,7 @@ describe.each(TRANSPORTS)("over the %s transport", (transport) => {
       }).catch((error: unknown) => error);
       expect(failure).toBeInstanceOf(DeployRefusal);
       expect((failure as DeployRefusal).code).toBe("environment_suspended");
-      expect(deployRefusalWords(failure)).toBe("The environment is suspended. Resume it in the Deployments tab, then deploy again. (environment_suspended)");
+      expect(deployRefusalWords(failure)).toBe("The app is suspended in this stage. Resume it in the Deployments tab, then deploy again. (environment_suspended)");
     });
   });
 

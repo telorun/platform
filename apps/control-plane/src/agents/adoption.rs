@@ -81,23 +81,27 @@ impl Orphan {
     pub fn message(&self) -> String {
         if self.kind == "need_claim" {
             return format!(
-                "The need claim {} (of {}) is on this target, and the control plane knows no offering on its \
-                 provisioner's environment, or no environment it is of. It is kept as it is, and taken back once the \
-                 environment is registered as an offering again.",
+                "The need claim {} (of {}) is on this target, and the control plane knows no offering of its \
+                 provisioner's app, or no app in a stage it is of. It is kept as it is, and taken back once the \
+                 provisioner's app is registered as an offering again.",
                 self.id, self.of
             );
         }
+        let kind = match self.kind.as_str() {
+            "environment" => "app in a stage",
+            kind => kind,
+        };
         if let Some(why) = &self.why {
             return format!(
                 "The {} {} ({}) runs a deployment on this target that the control plane cannot take as it runs: \
                  {why}. It is left as it is until it is deployed again or removed there.",
-                self.kind, self.id, self.of
+                kind, self.id, self.of
             );
         }
         format!(
             "The {} {} ({}) is on this target and belongs to nothing the control plane knows. It is left as it is until \
              someone removes it there.",
-            self.kind, self.id, self.of
+            kind, self.id, self.of
         )
     }
 }
@@ -145,7 +149,7 @@ pub async fn keep_held_claim(
     generation: i64,
     carried: Carried<'_>,
 ) -> Result<(), Failure> {
-    let of = format!("the need {} of the environment {}", held.need.path, held.claimant_environment_id);
+    let of = format!("the need {} of the app in a stage {}", held.need.path, held.claimant_environment_id);
     let orphan = Orphan { kind: "need_claim".to_owned(), id: id.to_owned(), of, why: None };
     keep_orphan(tx, target, &orphan, carried).await?;
     let held = serde_json::to_string(&WaitingClaim { generation, claim: held.clone() })?;
@@ -622,7 +626,7 @@ async fn adoptable<'a>(
     let key = host.keys.open(tx, &environment.data_key_id).await?;
     let seed = key.unseal(&environment.sealed_seed, &seed_field(&environment.id))?;
     if opened.values.get(SEED_VARIABLE).is_none_or(|held| *held.value != *seed) {
-        return Ok(Err("its secret seed is not the environment's".to_owned()));
+        return Ok(Err("its secret seed is not the one of the app in this stage".to_owned()));
     }
     let ports: Vec<&str> = held
         .environment

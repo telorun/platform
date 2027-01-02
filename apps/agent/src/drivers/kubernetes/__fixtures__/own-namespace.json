@@ -1,0 +1,4419 @@
+{
+  "gateway": {
+    "/Namespace/telo-app-shop-x7": {
+      "apiVersion": "v1",
+      "kind": "Namespace",
+      "metadata": {
+        "annotations": {
+          "deploy.telo.run/environment": "env_aaaaaaaaaa"
+        },
+        "labels": {
+          "deploy.telo.run/install": "acme",
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/role": "environment",
+          "deploy.telo.run/scope": "app-shop-x7",
+          "pod-security.kubernetes.io/audit": "restricted",
+          "pod-security.kubernetes.io/enforce": "restricted",
+          "pod-security.kubernetes.io/enforce-version": "latest",
+          "pod-security.kubernetes.io/warn": "restricted"
+        },
+        "name": "telo-app-shop-x7"
+      }
+    },
+    "/Namespace/telo-app-web-k2": {
+      "apiVersion": "v1",
+      "kind": "Namespace",
+      "metadata": {
+        "annotations": {
+          "deploy.telo.run/environment": "env_cccccccccc"
+        },
+        "labels": {
+          "deploy.telo.run/install": "acme",
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/role": "environment",
+          "deploy.telo.run/scope": "app-web-k2",
+          "pod-security.kubernetes.io/audit": "restricted",
+          "pod-security.kubernetes.io/enforce": "restricted",
+          "pod-security.kubernetes.io/enforce-version": "latest",
+          "pod-security.kubernetes.io/warn": "restricted"
+        },
+        "name": "telo-app-web-k2"
+      }
+    },
+    "asleep telo-agent/NetworkPolicy/acme-offering-b84415ba8a34b678": {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "NetworkPolicy",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "offering-b84415ba8a34b678"
+        },
+        "name": "acme-offering-b84415ba8a34b678",
+        "namespace": "telo-agent",
+        "ownerReferences": [
+          {
+            "apiVersion": "v1",
+            "kind": "Service",
+            "name": "telo-agent-relay",
+            "uid": "<relay's uid>"
+          }
+        ]
+      },
+      "spec": {
+        "ingress": [
+          {
+            "from": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "deploy.telo.run/install": "acme",
+                    "kubernetes.io/metadata.name": "telo-app-web-k2"
+                  }
+                }
+              }
+            ],
+            "ports": [
+              {
+                "port": "<held>",
+                "protocol": "TCP"
+              }
+            ]
+          }
+        ],
+        "podSelector": {
+          "matchLabels": {
+            "deploy.telo.run/install": "acme",
+            "deploy.telo.run/role": "agent"
+          }
+        },
+        "policyTypes": [
+          "Ingress"
+        ]
+      }
+    },
+    "asleep telo-app-shop-x7/EndpointSlice/app-activator": {
+      "addressType": "IPv4",
+      "apiVersion": "discovery.k8s.io/v1",
+      "endpoints": [
+        {
+          "addresses": [
+            "127.62.0.1"
+          ],
+          "conditions": {
+            "ready": true
+          },
+          "targetRef": {
+            "kind": "Pod",
+            "name": "telo-agent-x2k8p",
+            "namespace": "telo-agent"
+          }
+        }
+      ],
+      "kind": "EndpointSlice",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7",
+          "endpointslice.kubernetes.io/managed-by": "telo-agent",
+          "kubernetes.io/service-name": "app"
+        },
+        "name": "app-activator",
+        "namespace": "telo-app-shop-x7"
+      },
+      "ports": [
+        {
+          "name": "p8080",
+          "port": "<held>",
+          "protocol": "TCP"
+        }
+      ]
+    },
+    "asleep telo-app-shop-x7/StatefulSet/app": {
+      "apiVersion": "apps/v1",
+      "kind": "StatefulSet",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "app",
+        "namespace": "telo-app-shop-x7"
+      },
+      "spec": {
+        "minReadySeconds": 10,
+        "podManagementPolicy": "OrderedReady",
+        "replicas": 0,
+        "revisionHistoryLimit": 2,
+        "selector": {
+          "matchLabels": {
+            "deploy.telo.run/workload": "app"
+          }
+        },
+        "serviceName": "app",
+        "template": {
+          "metadata": {
+            "annotations": {
+              "deploy.telo.run/deployment": "dpl_aaaaaaaaaa"
+            },
+            "labels": {
+              "deploy.telo.run/machine": "<machine>",
+              "deploy.telo.run/workload": "app"
+            }
+          },
+          "spec": {
+            "automountServiceAccountToken": false,
+            "containers": [
+              {
+                "args": [
+                  "run",
+                  "--no-input",
+                  "/telo/app/telo.yaml"
+                ],
+                "command": [
+                  "telo"
+                ],
+                "env": [
+                  {
+                    "name": "ACCESS_CA",
+                    "valueFrom": {
+                      "configMapKeyRef": {
+                        "key": "ca.crt",
+                        "name": "kube-root-ca.crt"
+                      }
+                    }
+                  },
+                  {
+                    "name": "ACCESS_NAMESPACE",
+                    "value": "telo-app-shop-x7"
+                  },
+                  {
+                    "name": "ACCESS_SERVER",
+                    "value": "https://kubernetes.default.svc"
+                  },
+                  {
+                    "name": "ACCESS_TOKEN_FILE",
+                    "value": "/var/run/secrets/deploy.telo.run/namespace-access/token"
+                  }
+                ],
+                "envFrom": [
+                  {
+                    "secretRef": {
+                      "name": "values-1c816ebc72cf614f"
+                    }
+                  }
+                ],
+                "image": "ghcr.io/telorun/releases/telo@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                "lifecycle": {
+                  "preStop": {
+                    "sleep": {
+                      "seconds": 5
+                    }
+                  }
+                },
+                "name": "app",
+                "ports": [
+                  {
+                    "containerPort": 8099,
+                    "protocol": "TCP"
+                  },
+                  {
+                    "containerPort": 8080,
+                    "protocol": "TCP"
+                  }
+                ],
+                "readinessProbe": {
+                  "failureThreshold": 1,
+                  "httpGet": {
+                    "path": "/readyz",
+                    "port": 9181
+                  },
+                  "periodSeconds": 2,
+                  "successThreshold": 1,
+                  "timeoutSeconds": 2
+                },
+                "resources": {
+                  "limits": {
+                    "cpu": "500m",
+                    "memory": "512Mi"
+                  },
+                  "requests": {
+                    "cpu": "500m",
+                    "memory": "512Mi"
+                  }
+                },
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "readOnlyRootFilesystem": true,
+                  "runAsNonRoot": true
+                },
+                "volumeMounts": [
+                  {
+                    "mountPath": "/telo",
+                    "name": "closure",
+                    "readOnly": true,
+                    "subPath": "telo"
+                  },
+                  {
+                    "mountPath": "/state",
+                    "name": "state"
+                  },
+                  {
+                    "mountPath": "/tmp",
+                    "name": "tmp"
+                  },
+                  {
+                    "mountPath": "/state/needs/data",
+                    "name": "volume-0",
+                    "subPath": "files"
+                  },
+                  {
+                    "mountPath": "/var/run/secrets/deploy.telo.run/namespace-access",
+                    "name": "namespace-access",
+                    "readOnly": true
+                  }
+                ]
+              }
+            ],
+            "enableServiceLinks": false,
+            "imagePullSecrets": [
+              {
+                "name": "agent-pull"
+              },
+              {
+                "name": "runtime-pull"
+              }
+            ],
+            "initContainers": [
+              {
+                "args": [
+                  "closure",
+                  "fetch",
+                  "--store",
+                  "<store>",
+                  "--digest",
+                  "sha256:4ee922999bab1786c2dac0bc2ebf1b7defac296f2acd6c28846da75566dbd940",
+                  "--into",
+                  "/work/telo"
+                ],
+                "env": [
+                  {
+                    "name": "TELO_CLOSURE_TOKEN",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "key": "token",
+                        "name": "closure-4ee922999bab1786"
+                      }
+                    }
+                  }
+                ],
+                "image": "registry.example.com/telo-agent@sha256:1",
+                "name": "closure",
+                "resources": {
+                  "limits": {
+                    "cpu": "1000m",
+                    "memory": "256Mi"
+                  },
+                  "requests": {
+                    "cpu": "1000m",
+                    "memory": "256Mi"
+                  }
+                },
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "readOnlyRootFilesystem": true,
+                  "runAsNonRoot": true
+                },
+                "volumeMounts": [
+                  {
+                    "mountPath": "/work",
+                    "name": "closure"
+                  }
+                ]
+              },
+              {
+                "args": [
+                  "directories",
+                  "/volumes/0/files",
+                  "/volumes/0/copy"
+                ],
+                "image": "registry.example.com/telo-agent@sha256:1",
+                "name": "volumes",
+                "resources": {
+                  "limits": {
+                    "cpu": "50m",
+                    "memory": "32Mi"
+                  },
+                  "requests": {
+                    "cpu": "50m",
+                    "memory": "32Mi"
+                  }
+                },
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "readOnlyRootFilesystem": true,
+                  "runAsNonRoot": true
+                },
+                "volumeMounts": [
+                  {
+                    "mountPath": "/volumes/0",
+                    "name": "volume-0"
+                  }
+                ]
+              },
+              {
+                "args": [
+                  "connection-counter",
+                  "--port",
+                  "8099",
+                  "--port",
+                  "8080",
+                  "--health-port",
+                  "9180",
+                  "--listen",
+                  ":9181"
+                ],
+                "image": "registry.example.com/telo-agent@sha256:1",
+                "name": "connection-counter",
+                "ports": [
+                  {
+                    "containerPort": 9181,
+                    "name": "status",
+                    "protocol": "TCP"
+                  }
+                ],
+                "resources": {
+                  "limits": {
+                    "cpu": "50m",
+                    "memory": "32Mi"
+                  },
+                  "requests": {
+                    "cpu": "50m",
+                    "memory": "32Mi"
+                  }
+                },
+                "restartPolicy": "Always",
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "readOnlyRootFilesystem": true,
+                  "runAsNonRoot": true
+                }
+              }
+            ],
+            "nodeSelector": {
+              "kubernetes.io/arch": "amd64",
+              "kubernetes.io/os": "linux"
+            },
+            "securityContext": {
+              "fsGroup": 1000,
+              "fsGroupChangePolicy": "OnRootMismatch",
+              "runAsGroup": 1000,
+              "runAsNonRoot": true,
+              "runAsUser": 1000,
+              "seccompProfile": {
+                "type": "RuntimeDefault"
+              }
+            },
+            "serviceAccountName": "app",
+            "terminationGracePeriodSeconds": 15,
+            "volumes": [
+              {
+                "emptyDir": {},
+                "name": "closure"
+              },
+              {
+                "emptyDir": {},
+                "name": "state"
+              },
+              {
+                "emptyDir": {},
+                "name": "tmp"
+              },
+              {
+                "name": "volume-0",
+                "persistentVolumeClaim": {
+                  "claimName": "volume-34955c5030f2bc7b"
+                }
+              },
+              {
+                "name": "namespace-access",
+                "projected": {
+                  "sources": [
+                    {
+                      "serviceAccountToken": {
+                        "expirationSeconds": 3600,
+                        "path": "token"
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "updateStrategy": {
+          "type": "RollingUpdate"
+        }
+      }
+    },
+    "telo-app-shop-x7/HTTPRoute/route-951623a26f8b": {
+      "apiVersion": "gateway.networking.k8s.io/v1",
+      "kind": "HTTPRoute",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "route-951623a26f8b",
+        "namespace": "telo-app-shop-x7"
+      },
+      "spec": {
+        "hostnames": [
+          "shop.example.com"
+        ],
+        "parentRefs": [
+          {
+            "group": "gateway.networking.k8s.io",
+            "kind": "Gateway",
+            "name": "public",
+            "namespace": "gateway-system"
+          }
+        ],
+        "rules": [
+          {
+            "backendRefs": [
+              {
+                "name": "app",
+                "port": 8080
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "telo-app-shop-x7/Job/copy-34955c5030f2bc7b": {
+      "apiVersion": "batch/v1",
+      "kind": "Job",
+      "metadata": {
+        "annotations": {
+          "deploy.telo.run/volume": "vol_aaaaaaaaaa"
+        },
+        "labels": {
+          "deploy.telo.run/copy": "34955c5030f2bc7b",
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/role": "copy"
+        },
+        "name": "copy-34955c5030f2bc7b",
+        "namespace": "telo-app-shop-x7"
+      },
+      "spec": {
+        "backoffLimit": 0,
+        "template": {
+          "metadata": {
+            "labels": {
+              "deploy.telo.run/copy": "34955c5030f2bc7b",
+              "deploy.telo.run/machine": "<machine>",
+              "deploy.telo.run/role": "copy"
+            }
+          },
+          "spec": {
+            "affinity": {
+              "podAffinity": {
+                "requiredDuringSchedulingIgnoredDuringExecution": [
+                  {
+                    "labelSelector": {
+                      "matchLabels": {
+                        "deploy.telo.run/workload": "app"
+                      }
+                    },
+                    "topologyKey": "kubernetes.io/hostname"
+                  }
+                ]
+              }
+            },
+            "automountServiceAccountToken": false,
+            "containers": [
+              {
+                "args": [
+                  "copy",
+                  "--volume",
+                  "/volume",
+                  "--relay",
+                  "127.0.0.1:<relay>",
+                  "--token-file",
+                  "/var/run/telo/copy/token",
+                  "--step",
+                  "{\"copy\":{\"id\":\"vcp_aaaaaaaaaa\",\"role\":\"send\",\"round\":1,\"final\":false},\"record\":null}"
+                ],
+                "image": "registry.example.com/telo-agent@sha256:1",
+                "name": "copy",
+                "resources": {
+                  "limits": {
+                    "cpu": "1000m",
+                    "memory": "256Mi"
+                  },
+                  "requests": {
+                    "cpu": "1000m",
+                    "memory": "256Mi"
+                  }
+                },
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "readOnlyRootFilesystem": true,
+                  "runAsNonRoot": true
+                },
+                "terminationMessagePolicy": "FallbackToLogsOnError",
+                "volumeMounts": [
+                  {
+                    "mountPath": "/volume",
+                    "name": "volume"
+                  },
+                  {
+                    "mountPath": "/tmp",
+                    "name": "tmp"
+                  },
+                  {
+                    "mountPath": "/var/run/telo/copy",
+                    "name": "token",
+                    "readOnly": true
+                  }
+                ]
+              }
+            ],
+            "enableServiceLinks": false,
+            "imagePullSecrets": [
+              {
+                "name": "agent-pull"
+              }
+            ],
+            "nodeSelector": {
+              "kubernetes.io/os": "linux"
+            },
+            "restartPolicy": "Never",
+            "securityContext": {
+              "fsGroup": 1000,
+              "fsGroupChangePolicy": "OnRootMismatch",
+              "runAsGroup": 1000,
+              "runAsNonRoot": true,
+              "runAsUser": 1000,
+              "seccompProfile": {
+                "type": "RuntimeDefault"
+              }
+            },
+            "volumes": [
+              {
+                "name": "volume",
+                "persistentVolumeClaim": {
+                  "claimName": "volume-34955c5030f2bc7b"
+                }
+              },
+              {
+                "emptyDir": {},
+                "name": "tmp"
+              },
+              {
+                "name": "token",
+                "secret": {
+                  "defaultMode": 288,
+                  "secretName": "copy-34955c5030f2bc7b"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "telo-app-shop-x7/NetworkPolicy/copies": {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "NetworkPolicy",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "copies",
+        "namespace": "telo-app-shop-x7"
+      },
+      "spec": {
+        "egress": [
+          {
+            "ports": [
+              {
+                "port": "<relay>",
+                "protocol": "TCP"
+              }
+            ],
+            "to": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "telo-agent"
+                  }
+                },
+                "podSelector": {
+                  "matchLabels": {
+                    "deploy.telo.run/install": "acme",
+                    "deploy.telo.run/role": "agent"
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "podSelector": {
+          "matchLabels": {
+            "deploy.telo.run/role": "copy"
+          }
+        },
+        "policyTypes": [
+          "Ingress",
+          "Egress"
+        ]
+      }
+    },
+    "telo-app-shop-x7/NetworkPolicy/deny-all": {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "NetworkPolicy",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "deny-all",
+        "namespace": "telo-app-shop-x7"
+      },
+      "spec": {
+        "podSelector": {},
+        "policyTypes": [
+          "Ingress",
+          "Egress"
+        ]
+      }
+    },
+    "telo-app-shop-x7/NetworkPolicy/egress": {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "NetworkPolicy",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "egress",
+        "namespace": "telo-app-shop-x7"
+      },
+      "spec": {
+        "egress": [
+          {
+            "ports": [
+              {
+                "port": 53,
+                "protocol": "UDP"
+              },
+              {
+                "port": 53,
+                "protocol": "TCP"
+              }
+            ],
+            "to": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "kube-system"
+                  }
+                },
+                "podSelector": {
+                  "matchLabels": {
+                    "k8s-app": "kube-dns"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "ports": [
+              {
+                "port": 8080,
+                "protocol": "TCP"
+              }
+            ],
+            "to": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "telo-closures"
+                  }
+                },
+                "podSelector": {
+                  "matchLabels": {
+                    "deploy.telo.run/role": "closure-store"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "to": [
+              {
+                "ipBlock": {
+                  "cidr": "0.0.0.0/0",
+                  "except": [
+                    "169.254.0.0/16"
+                  ]
+                }
+              },
+              {
+                "ipBlock": {
+                  "cidr": "::/0",
+                  "except": [
+                    "fe80::/10"
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "ports": [
+              {
+                "port": 443,
+                "protocol": "TCP"
+              },
+              {
+                "port": 6443,
+                "protocol": "TCP"
+              }
+            ]
+          }
+        ],
+        "podSelector": {
+          "matchLabels": {
+            "deploy.telo.run/workload": "app"
+          }
+        },
+        "policyTypes": [
+          "Egress"
+        ]
+      }
+    },
+    "telo-app-shop-x7/NetworkPolicy/offering": {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "NetworkPolicy",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "offering",
+        "namespace": "telo-app-shop-x7"
+      },
+      "spec": {
+        "ingress": [
+          {
+            "from": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "telo-agent"
+                  }
+                },
+                "podSelector": {
+                  "matchLabels": {
+                    "deploy.telo.run/install": "acme",
+                    "deploy.telo.run/role": "agent"
+                  }
+                }
+              }
+            ],
+            "ports": [
+              {
+                "port": 8099,
+                "protocol": "TCP"
+              }
+            ]
+          },
+          {
+            "from": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "telo-app-web-k2"
+                  }
+                }
+              }
+            ],
+            "ports": [
+              {
+                "port": 8080,
+                "protocol": "TCP"
+              }
+            ]
+          }
+        ],
+        "podSelector": {
+          "matchLabels": {
+            "deploy.telo.run/workload": "app"
+          }
+        },
+        "policyTypes": [
+          "Ingress"
+        ]
+      }
+    },
+    "telo-app-shop-x7/NetworkPolicy/provisioned": {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "NetworkPolicy",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "provisioned",
+        "namespace": "telo-app-shop-x7"
+      },
+      "spec": {
+        "egress": [
+          {
+            "to": [
+              {
+                "podSelector": {}
+              }
+            ]
+          },
+          {
+            "ports": [
+              {
+                "port": 53,
+                "protocol": "UDP"
+              },
+              {
+                "port": 53,
+                "protocol": "TCP"
+              }
+            ],
+            "to": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "kube-system"
+                  }
+                },
+                "podSelector": {
+                  "matchLabels": {
+                    "k8s-app": "kube-dns"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "ports": [
+              {
+                "port": 443,
+                "protocol": "TCP"
+              },
+              {
+                "port": 6443,
+                "protocol": "TCP"
+              }
+            ]
+          }
+        ],
+        "ingress": [
+          {
+            "from": [
+              {
+                "podSelector": {}
+              },
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "telo-app-web-k2"
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "podSelector": {
+          "matchExpressions": [
+            {
+              "key": "deploy.telo.run/machine",
+              "operator": "DoesNotExist"
+            }
+          ]
+        },
+        "policyTypes": [
+          "Ingress",
+          "Egress"
+        ]
+      }
+    },
+    "telo-app-shop-x7/NetworkPolicy/routed": {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "NetworkPolicy",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "routed",
+        "namespace": "telo-app-shop-x7"
+      },
+      "spec": {
+        "ingress": [
+          {
+            "from": [
+              {
+                "namespaceSelector": {
+                  "matchExpressions": [
+                    {
+                      "key": "deploy.telo.run/role",
+                      "operator": "NotIn",
+                      "values": [
+                        "environment",
+                        "session",
+                        "check",
+                        "state",
+                        "closures",
+                        "edge"
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "telo-edge"
+                  }
+                },
+                "podSelector": {
+                  "matchLabels": {
+                    "deploy.telo.run/role": "proxy"
+                  }
+                }
+              }
+            ],
+            "ports": [
+              {
+                "port": 8080,
+                "protocol": "TCP"
+              }
+            ]
+          }
+        ],
+        "podSelector": {
+          "matchLabels": {
+            "deploy.telo.run/workload": "app"
+          }
+        },
+        "policyTypes": [
+          "Ingress"
+        ]
+      }
+    },
+    "telo-app-shop-x7/NetworkPolicy/wakeable": {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "NetworkPolicy",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "wakeable",
+        "namespace": "telo-app-shop-x7"
+      },
+      "spec": {
+        "ingress": [
+          {
+            "from": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "telo-agent"
+                  }
+                },
+                "podSelector": {
+                  "matchLabels": {
+                    "deploy.telo.run/install": "acme",
+                    "deploy.telo.run/role": "agent"
+                  }
+                }
+              }
+            ],
+            "ports": [
+              {
+                "port": 8099,
+                "protocol": "TCP"
+              },
+              {
+                "port": 8080,
+                "protocol": "TCP"
+              },
+              {
+                "port": 9181,
+                "protocol": "TCP"
+              }
+            ]
+          }
+        ],
+        "podSelector": {
+          "matchLabels": {
+            "deploy.telo.run/workload": "app"
+          }
+        },
+        "policyTypes": [
+          "Ingress"
+        ]
+      }
+    },
+    "telo-app-shop-x7/PersistentVolumeClaim/volume-34955c5030f2bc7b": {
+      "apiVersion": "v1",
+      "kind": "PersistentVolumeClaim",
+      "metadata": {
+        "annotations": {
+          "deploy.telo.run/volume": "vol_aaaaaaaaaa"
+        },
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "volume-34955c5030f2bc7b",
+        "namespace": "telo-app-shop-x7"
+      },
+      "spec": {
+        "accessModes": [
+          "ReadWriteOnce"
+        ],
+        "resources": {
+          "requests": {
+            "storage": "1024Mi"
+          }
+        }
+      }
+    },
+    "telo-app-shop-x7/Role/app": {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "Role",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "app",
+        "namespace": "telo-app-shop-x7"
+      },
+      "rules": [
+        {
+          "apiGroups": [
+            "acme.example"
+          ],
+          "resources": [
+            "queues"
+          ],
+          "verbs": [
+            "get",
+            "create",
+            "patch",
+            "delete"
+          ]
+        }
+      ]
+    },
+    "telo-app-shop-x7/RoleBinding/agent": {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "RoleBinding",
+      "metadata": {
+        "annotations": null,
+        "labels": {
+          "deploy.telo.run/machine": "<machine>"
+        },
+        "name": "agent",
+        "namespace": "telo-app-shop-x7"
+      },
+      "roleRef": {
+        "apiGroup": "rbac.authorization.k8s.io",
+        "kind": "ClusterRole",
+        "name": "telo-agent-namespace"
+      },
+      "subjects": [
+        {
+          "kind": "ServiceAccount",
+          "name": "telo-agent",
+          "namespace": "telo-agent"
+        }
+      ]
+    },
+    "telo-app-shop-x7/RoleBinding/app": {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "RoleBinding",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "app",
+        "namespace": "telo-app-shop-x7"
+      },
+      "roleRef": {
+        "apiGroup": "rbac.authorization.k8s.io",
+        "kind": "Role",
+        "name": "app"
+      },
+      "subjects": [
+        {
+          "kind": "ServiceAccount",
+          "name": "app",
+          "namespace": "telo-app-shop-x7"
+        }
+      ]
+    },
+    "telo-app-shop-x7/Secret/agent-pull": {
+      "apiVersion": "v1",
+      "data": {
+        ".dockerconfigjson": "e30="
+      },
+      "kind": "Secret",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "agent-pull",
+        "namespace": "telo-app-shop-x7"
+      },
+      "type": "kubernetes.io/dockerconfigjson"
+    },
+    "telo-app-shop-x7/Secret/closure-4ee922999bab1786": {
+      "apiVersion": "v1",
+      "immutable": true,
+      "kind": "Secret",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "closure-4ee922999bab1786",
+        "namespace": "telo-app-shop-x7"
+      },
+      "stringData": {
+        "token": "940e1cce43b99ecbebe59a6b6b698db73278d30072e0f217bb548bfe27f25b5e"
+      },
+      "type": "Opaque"
+    },
+    "telo-app-shop-x7/Secret/copy-34955c5030f2bc7b": {
+      "apiVersion": "v1",
+      "data": {
+        "token": "<token>"
+      },
+      "immutable": true,
+      "kind": "Secret",
+      "metadata": {
+        "annotations": null,
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/role": "copy"
+        },
+        "name": "copy-34955c5030f2bc7b",
+        "namespace": "telo-app-shop-x7",
+        "ownerReferences": [
+          {
+            "apiVersion": "batch/v1",
+            "controller": true,
+            "kind": "Job",
+            "name": "copy-34955c5030f2bc7b",
+            "uid": "<the Job's uid>"
+          }
+        ]
+      },
+      "type": "Opaque"
+    },
+    "telo-app-shop-x7/Secret/runtime-pull": {
+      "apiVersion": "v1",
+      "data": {
+        ".dockerconfigjson": "e30="
+      },
+      "kind": "Secret",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "runtime-pull",
+        "namespace": "telo-app-shop-x7"
+      },
+      "type": "kubernetes.io/dockerconfigjson"
+    },
+    "telo-app-shop-x7/Secret/values-1c816ebc72cf614f": {
+      "apiVersion": "v1",
+      "data": {
+        "TELO_CACHE_DIR": "L3RlbG8vY2FjaGU=",
+        "TELO_HOST_HEALTH_LISTEN": "OjkxODA=",
+        "TELO_HOST_STATE_DIR": "L3N0YXRl"
+      },
+      "immutable": true,
+      "kind": "Secret",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "values-1c816ebc72cf614f",
+        "namespace": "telo-app-shop-x7"
+      },
+      "type": "Opaque"
+    },
+    "telo-app-shop-x7/Service/app": {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "app",
+        "namespace": "telo-app-shop-x7"
+      },
+      "spec": {
+        "ports": [
+          {
+            "name": "p8080",
+            "port": 8080,
+            "protocol": "TCP",
+            "targetPort": 8080
+          }
+        ],
+        "selector": {
+          "deploy.telo.run/workload": "app"
+        },
+        "type": "ClusterIP"
+      }
+    },
+    "telo-app-shop-x7/ServiceAccount/app": {
+      "apiVersion": "v1",
+      "automountServiceAccountToken": false,
+      "kind": "ServiceAccount",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "app",
+        "namespace": "telo-app-shop-x7"
+      }
+    },
+    "telo-app-shop-x7/StatefulSet/app": {
+      "apiVersion": "apps/v1",
+      "kind": "StatefulSet",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "app",
+        "namespace": "telo-app-shop-x7"
+      },
+      "spec": {
+        "minReadySeconds": 10,
+        "podManagementPolicy": "OrderedReady",
+        "replicas": 1,
+        "revisionHistoryLimit": 2,
+        "selector": {
+          "matchLabels": {
+            "deploy.telo.run/workload": "app"
+          }
+        },
+        "serviceName": "app",
+        "template": {
+          "metadata": {
+            "annotations": {
+              "deploy.telo.run/deployment": "dpl_aaaaaaaaaa"
+            },
+            "labels": {
+              "deploy.telo.run/machine": "<machine>",
+              "deploy.telo.run/workload": "app"
+            }
+          },
+          "spec": {
+            "automountServiceAccountToken": false,
+            "containers": [
+              {
+                "args": [
+                  "run",
+                  "--no-input",
+                  "/telo/app/telo.yaml"
+                ],
+                "command": [
+                  "telo"
+                ],
+                "env": [
+                  {
+                    "name": "ACCESS_CA",
+                    "valueFrom": {
+                      "configMapKeyRef": {
+                        "key": "ca.crt",
+                        "name": "kube-root-ca.crt"
+                      }
+                    }
+                  },
+                  {
+                    "name": "ACCESS_NAMESPACE",
+                    "value": "telo-app-shop-x7"
+                  },
+                  {
+                    "name": "ACCESS_SERVER",
+                    "value": "https://kubernetes.default.svc"
+                  },
+                  {
+                    "name": "ACCESS_TOKEN_FILE",
+                    "value": "/var/run/secrets/deploy.telo.run/namespace-access/token"
+                  }
+                ],
+                "envFrom": [
+                  {
+                    "secretRef": {
+                      "name": "values-1c816ebc72cf614f"
+                    }
+                  }
+                ],
+                "image": "ghcr.io/telorun/releases/telo@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                "lifecycle": {
+                  "preStop": {
+                    "sleep": {
+                      "seconds": 5
+                    }
+                  }
+                },
+                "name": "app",
+                "ports": [
+                  {
+                    "containerPort": 8099,
+                    "protocol": "TCP"
+                  },
+                  {
+                    "containerPort": 8080,
+                    "protocol": "TCP"
+                  }
+                ],
+                "readinessProbe": {
+                  "failureThreshold": 1,
+                  "httpGet": {
+                    "path": "/readyz",
+                    "port": 9181
+                  },
+                  "periodSeconds": 2,
+                  "successThreshold": 1,
+                  "timeoutSeconds": 2
+                },
+                "resources": {
+                  "limits": {
+                    "cpu": "500m",
+                    "memory": "512Mi"
+                  },
+                  "requests": {
+                    "cpu": "500m",
+                    "memory": "512Mi"
+                  }
+                },
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "readOnlyRootFilesystem": true,
+                  "runAsNonRoot": true
+                },
+                "volumeMounts": [
+                  {
+                    "mountPath": "/telo",
+                    "name": "closure",
+                    "readOnly": true,
+                    "subPath": "telo"
+                  },
+                  {
+                    "mountPath": "/state",
+                    "name": "state"
+                  },
+                  {
+                    "mountPath": "/tmp",
+                    "name": "tmp"
+                  },
+                  {
+                    "mountPath": "/state/needs/data",
+                    "name": "volume-0",
+                    "subPath": "files"
+                  },
+                  {
+                    "mountPath": "/var/run/secrets/deploy.telo.run/namespace-access",
+                    "name": "namespace-access",
+                    "readOnly": true
+                  }
+                ]
+              }
+            ],
+            "enableServiceLinks": false,
+            "imagePullSecrets": [
+              {
+                "name": "agent-pull"
+              },
+              {
+                "name": "runtime-pull"
+              }
+            ],
+            "initContainers": [
+              {
+                "args": [
+                  "closure",
+                  "fetch",
+                  "--store",
+                  "<store>",
+                  "--digest",
+                  "sha256:4ee922999bab1786c2dac0bc2ebf1b7defac296f2acd6c28846da75566dbd940",
+                  "--into",
+                  "/work/telo"
+                ],
+                "env": [
+                  {
+                    "name": "TELO_CLOSURE_TOKEN",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "key": "token",
+                        "name": "closure-4ee922999bab1786"
+                      }
+                    }
+                  }
+                ],
+                "image": "registry.example.com/telo-agent@sha256:1",
+                "name": "closure",
+                "resources": {
+                  "limits": {
+                    "cpu": "1000m",
+                    "memory": "256Mi"
+                  },
+                  "requests": {
+                    "cpu": "1000m",
+                    "memory": "256Mi"
+                  }
+                },
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "readOnlyRootFilesystem": true,
+                  "runAsNonRoot": true
+                },
+                "volumeMounts": [
+                  {
+                    "mountPath": "/work",
+                    "name": "closure"
+                  }
+                ]
+              },
+              {
+                "args": [
+                  "directories",
+                  "/volumes/0/files",
+                  "/volumes/0/copy"
+                ],
+                "image": "registry.example.com/telo-agent@sha256:1",
+                "name": "volumes",
+                "resources": {
+                  "limits": {
+                    "cpu": "50m",
+                    "memory": "32Mi"
+                  },
+                  "requests": {
+                    "cpu": "50m",
+                    "memory": "32Mi"
+                  }
+                },
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "readOnlyRootFilesystem": true,
+                  "runAsNonRoot": true
+                },
+                "volumeMounts": [
+                  {
+                    "mountPath": "/volumes/0",
+                    "name": "volume-0"
+                  }
+                ]
+              },
+              {
+                "args": [
+                  "connection-counter",
+                  "--port",
+                  "8099",
+                  "--port",
+                  "8080",
+                  "--health-port",
+                  "9180",
+                  "--listen",
+                  ":9181"
+                ],
+                "image": "registry.example.com/telo-agent@sha256:1",
+                "name": "connection-counter",
+                "ports": [
+                  {
+                    "containerPort": 9181,
+                    "name": "status",
+                    "protocol": "TCP"
+                  }
+                ],
+                "resources": {
+                  "limits": {
+                    "cpu": "50m",
+                    "memory": "32Mi"
+                  },
+                  "requests": {
+                    "cpu": "50m",
+                    "memory": "32Mi"
+                  }
+                },
+                "restartPolicy": "Always",
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "readOnlyRootFilesystem": true,
+                  "runAsNonRoot": true
+                }
+              }
+            ],
+            "nodeSelector": {
+              "kubernetes.io/arch": "amd64",
+              "kubernetes.io/os": "linux"
+            },
+            "securityContext": {
+              "fsGroup": 1000,
+              "fsGroupChangePolicy": "OnRootMismatch",
+              "runAsGroup": 1000,
+              "runAsNonRoot": true,
+              "runAsUser": 1000,
+              "seccompProfile": {
+                "type": "RuntimeDefault"
+              }
+            },
+            "serviceAccountName": "app",
+            "terminationGracePeriodSeconds": 15,
+            "volumes": [
+              {
+                "emptyDir": {},
+                "name": "closure"
+              },
+              {
+                "emptyDir": {},
+                "name": "state"
+              },
+              {
+                "emptyDir": {},
+                "name": "tmp"
+              },
+              {
+                "name": "volume-0",
+                "persistentVolumeClaim": {
+                  "claimName": "volume-34955c5030f2bc7b"
+                }
+              },
+              {
+                "name": "namespace-access",
+                "projected": {
+                  "sources": [
+                    {
+                      "serviceAccountToken": {
+                        "expirationSeconds": 3600,
+                        "path": "token"
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "updateStrategy": {
+          "type": "RollingUpdate"
+        }
+      }
+    },
+    "telo-app-web-k2/Deployment/app": {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-web-k2"
+        },
+        "name": "app",
+        "namespace": "telo-app-web-k2"
+      },
+      "spec": {
+        "minReadySeconds": 10,
+        "progressDeadlineSeconds": 70,
+        "replicas": 2,
+        "revisionHistoryLimit": 2,
+        "selector": {
+          "matchLabels": {
+            "deploy.telo.run/workload": "app"
+          }
+        },
+        "strategy": {
+          "rollingUpdate": {
+            "maxSurge": 1,
+            "maxUnavailable": 0
+          },
+          "type": "RollingUpdate"
+        },
+        "template": {
+          "metadata": {
+            "annotations": {
+              "deploy.telo.run/deployment": "dpl_cccccccccc"
+            },
+            "labels": {
+              "deploy.telo.run/machine": "<machine>",
+              "deploy.telo.run/workload": "app"
+            }
+          },
+          "spec": {
+            "automountServiceAccountToken": false,
+            "containers": [
+              {
+                "args": [
+                  "run",
+                  "--no-input",
+                  "/telo/app/telo.yaml"
+                ],
+                "command": [
+                  "telo"
+                ],
+                "envFrom": [
+                  {
+                    "secretRef": {
+                      "name": "values-40ac934467854e96"
+                    }
+                  }
+                ],
+                "image": "ghcr.io/telorun/releases/telo@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                "lifecycle": {
+                  "preStop": {
+                    "sleep": {
+                      "seconds": 5
+                    }
+                  }
+                },
+                "name": "app",
+                "ports": [],
+                "readinessProbe": {
+                  "failureThreshold": 1,
+                  "httpGet": {
+                    "path": "/readyz",
+                    "port": 9180
+                  },
+                  "periodSeconds": 2,
+                  "successThreshold": 1,
+                  "timeoutSeconds": 2
+                },
+                "resources": {
+                  "limits": {
+                    "cpu": "500m",
+                    "memory": "512Mi"
+                  },
+                  "requests": {
+                    "cpu": "500m",
+                    "memory": "512Mi"
+                  }
+                },
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "readOnlyRootFilesystem": true,
+                  "runAsNonRoot": true
+                },
+                "volumeMounts": [
+                  {
+                    "mountPath": "/telo",
+                    "name": "closure",
+                    "readOnly": true,
+                    "subPath": "telo"
+                  },
+                  {
+                    "mountPath": "/state",
+                    "name": "state"
+                  },
+                  {
+                    "mountPath": "/tmp",
+                    "name": "tmp"
+                  }
+                ]
+              }
+            ],
+            "enableServiceLinks": false,
+            "imagePullSecrets": [
+              {
+                "name": "agent-pull"
+              },
+              {
+                "name": "runtime-pull"
+              }
+            ],
+            "initContainers": [
+              {
+                "args": [
+                  "closure",
+                  "fetch",
+                  "--store",
+                  "<store>",
+                  "--digest",
+                  "sha256:dd7a4d03abdbd77353c3156a6642818e1ea921830dd517b83f57324e1bea5ac4",
+                  "--into",
+                  "/work/telo"
+                ],
+                "env": [
+                  {
+                    "name": "TELO_CLOSURE_TOKEN",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "key": "token",
+                        "name": "closure-dd7a4d03abdbd773"
+                      }
+                    }
+                  }
+                ],
+                "image": "registry.example.com/telo-agent@sha256:1",
+                "name": "closure",
+                "resources": {
+                  "limits": {
+                    "cpu": "1000m",
+                    "memory": "256Mi"
+                  },
+                  "requests": {
+                    "cpu": "1000m",
+                    "memory": "256Mi"
+                  }
+                },
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "readOnlyRootFilesystem": true,
+                  "runAsNonRoot": true
+                },
+                "volumeMounts": [
+                  {
+                    "mountPath": "/work",
+                    "name": "closure"
+                  }
+                ]
+              }
+            ],
+            "nodeSelector": {
+              "kubernetes.io/arch": "amd64",
+              "kubernetes.io/os": "linux"
+            },
+            "securityContext": {
+              "fsGroup": 1000,
+              "fsGroupChangePolicy": "OnRootMismatch",
+              "runAsGroup": 1000,
+              "runAsNonRoot": true,
+              "runAsUser": 1000,
+              "seccompProfile": {
+                "type": "RuntimeDefault"
+              }
+            },
+            "terminationGracePeriodSeconds": 15,
+            "volumes": [
+              {
+                "emptyDir": {},
+                "name": "closure"
+              },
+              {
+                "emptyDir": {},
+                "name": "state"
+              },
+              {
+                "emptyDir": {},
+                "name": "tmp"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "telo-app-web-k2/NetworkPolicy/copies": {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "NetworkPolicy",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-web-k2"
+        },
+        "name": "copies",
+        "namespace": "telo-app-web-k2"
+      },
+      "spec": {
+        "egress": [
+          {
+            "ports": [
+              {
+                "port": "<relay>",
+                "protocol": "TCP"
+              }
+            ],
+            "to": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "telo-agent"
+                  }
+                },
+                "podSelector": {
+                  "matchLabels": {
+                    "deploy.telo.run/install": "acme",
+                    "deploy.telo.run/role": "agent"
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "podSelector": {
+          "matchLabels": {
+            "deploy.telo.run/role": "copy"
+          }
+        },
+        "policyTypes": [
+          "Ingress",
+          "Egress"
+        ]
+      }
+    },
+    "telo-app-web-k2/NetworkPolicy/deny-all": {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "NetworkPolicy",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-web-k2"
+        },
+        "name": "deny-all",
+        "namespace": "telo-app-web-k2"
+      },
+      "spec": {
+        "podSelector": {},
+        "policyTypes": [
+          "Ingress",
+          "Egress"
+        ]
+      }
+    },
+    "telo-app-web-k2/NetworkPolicy/egress": {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "NetworkPolicy",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-web-k2"
+        },
+        "name": "egress",
+        "namespace": "telo-app-web-k2"
+      },
+      "spec": {
+        "egress": [
+          {
+            "ports": [
+              {
+                "port": 53,
+                "protocol": "UDP"
+              },
+              {
+                "port": 53,
+                "protocol": "TCP"
+              }
+            ],
+            "to": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "kube-system"
+                  }
+                },
+                "podSelector": {
+                  "matchLabels": {
+                    "k8s-app": "kube-dns"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "ports": [
+              {
+                "port": 8080,
+                "protocol": "TCP"
+              }
+            ],
+            "to": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "telo-closures"
+                  }
+                },
+                "podSelector": {
+                  "matchLabels": {
+                    "deploy.telo.run/role": "closure-store"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "to": [
+              {
+                "ipBlock": {
+                  "cidr": "0.0.0.0/0",
+                  "except": [
+                    "169.254.0.0/16"
+                  ]
+                }
+              },
+              {
+                "ipBlock": {
+                  "cidr": "::/0",
+                  "except": [
+                    "fe80::/10"
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "to": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "telo-app-shop-x7"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "ports": [
+              {
+                "endPort": 29999,
+                "port": 20000,
+                "protocol": "TCP"
+              },
+              {
+                "endPort": 19999,
+                "port": 10000,
+                "protocol": "TCP"
+              }
+            ],
+            "to": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "telo-agent"
+                  }
+                },
+                "podSelector": {
+                  "matchLabels": {
+                    "deploy.telo.run/install": "acme",
+                    "deploy.telo.run/role": "agent"
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "podSelector": {
+          "matchLabels": {
+            "deploy.telo.run/workload": "app"
+          }
+        },
+        "policyTypes": [
+          "Egress"
+        ]
+      }
+    },
+    "telo-app-web-k2/RoleBinding/agent": {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "RoleBinding",
+      "metadata": {
+        "annotations": null,
+        "labels": {
+          "deploy.telo.run/machine": "<machine>"
+        },
+        "name": "agent",
+        "namespace": "telo-app-web-k2"
+      },
+      "roleRef": {
+        "apiGroup": "rbac.authorization.k8s.io",
+        "kind": "ClusterRole",
+        "name": "telo-agent-namespace"
+      },
+      "subjects": [
+        {
+          "kind": "ServiceAccount",
+          "name": "telo-agent",
+          "namespace": "telo-agent"
+        }
+      ]
+    },
+    "telo-app-web-k2/Secret/agent-pull": {
+      "apiVersion": "v1",
+      "data": {
+        ".dockerconfigjson": "e30="
+      },
+      "kind": "Secret",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-web-k2"
+        },
+        "name": "agent-pull",
+        "namespace": "telo-app-web-k2"
+      },
+      "type": "kubernetes.io/dockerconfigjson"
+    },
+    "telo-app-web-k2/Secret/closure-dd7a4d03abdbd773": {
+      "apiVersion": "v1",
+      "immutable": true,
+      "kind": "Secret",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-web-k2"
+        },
+        "name": "closure-dd7a4d03abdbd773",
+        "namespace": "telo-app-web-k2"
+      },
+      "stringData": {
+        "token": "8fc40ab106e9e72e91a93e0be99da830935d1995bca2ad0746fc8ac50145373e"
+      },
+      "type": "Opaque"
+    },
+    "telo-app-web-k2/Secret/runtime-pull": {
+      "apiVersion": "v1",
+      "data": {
+        ".dockerconfigjson": "e30="
+      },
+      "kind": "Secret",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-web-k2"
+        },
+        "name": "runtime-pull",
+        "namespace": "telo-app-web-k2"
+      },
+      "type": "kubernetes.io/dockerconfigjson"
+    },
+    "telo-app-web-k2/Secret/values-40ac934467854e96": {
+      "apiVersion": "v1",
+      "data": {
+        "TELO_CACHE_DIR": "L3RlbG8vY2FjaGU=",
+        "TELO_HOST_HEALTH_LISTEN": "OjkxODA=",
+        "TELO_HOST_STATE_DIR": "L3N0YXRl"
+      },
+      "immutable": true,
+      "kind": "Secret",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-web-k2"
+        },
+        "name": "values-40ac934467854e96",
+        "namespace": "telo-app-web-k2"
+      },
+      "type": "Opaque"
+    }
+  },
+  "ingress": {
+    "/Namespace/telo-app-shop-x7": {
+      "apiVersion": "v1",
+      "kind": "Namespace",
+      "metadata": {
+        "annotations": {
+          "deploy.telo.run/environment": "env_aaaaaaaaaa"
+        },
+        "labels": {
+          "deploy.telo.run/install": "acme",
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/role": "environment",
+          "deploy.telo.run/scope": "app-shop-x7",
+          "pod-security.kubernetes.io/audit": "restricted",
+          "pod-security.kubernetes.io/enforce": "restricted",
+          "pod-security.kubernetes.io/enforce-version": "latest",
+          "pod-security.kubernetes.io/warn": "restricted"
+        },
+        "name": "telo-app-shop-x7"
+      }
+    },
+    "/Namespace/telo-app-web-k2": {
+      "apiVersion": "v1",
+      "kind": "Namespace",
+      "metadata": {
+        "annotations": {
+          "deploy.telo.run/environment": "env_cccccccccc"
+        },
+        "labels": {
+          "deploy.telo.run/install": "acme",
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/role": "environment",
+          "deploy.telo.run/scope": "app-web-k2",
+          "pod-security.kubernetes.io/audit": "restricted",
+          "pod-security.kubernetes.io/enforce": "restricted",
+          "pod-security.kubernetes.io/enforce-version": "latest",
+          "pod-security.kubernetes.io/warn": "restricted"
+        },
+        "name": "telo-app-web-k2"
+      }
+    },
+    "asleep telo-agent/NetworkPolicy/acme-offering-b84415ba8a34b678": {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "NetworkPolicy",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "offering-b84415ba8a34b678"
+        },
+        "name": "acme-offering-b84415ba8a34b678",
+        "namespace": "telo-agent",
+        "ownerReferences": [
+          {
+            "apiVersion": "v1",
+            "kind": "Service",
+            "name": "telo-agent-relay",
+            "uid": "<relay's uid>"
+          }
+        ]
+      },
+      "spec": {
+        "ingress": [
+          {
+            "from": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "deploy.telo.run/install": "acme",
+                    "kubernetes.io/metadata.name": "telo-app-web-k2"
+                  }
+                }
+              }
+            ],
+            "ports": [
+              {
+                "port": "<held>",
+                "protocol": "TCP"
+              }
+            ]
+          }
+        ],
+        "podSelector": {
+          "matchLabels": {
+            "deploy.telo.run/install": "acme",
+            "deploy.telo.run/role": "agent"
+          }
+        },
+        "policyTypes": [
+          "Ingress"
+        ]
+      }
+    },
+    "asleep telo-app-shop-x7/EndpointSlice/app-activator": {
+      "addressType": "IPv4",
+      "apiVersion": "discovery.k8s.io/v1",
+      "endpoints": [
+        {
+          "addresses": [
+            "127.61.0.1"
+          ],
+          "conditions": {
+            "ready": true
+          },
+          "targetRef": {
+            "kind": "Pod",
+            "name": "telo-agent-x2k8p",
+            "namespace": "telo-agent"
+          }
+        }
+      ],
+      "kind": "EndpointSlice",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7",
+          "endpointslice.kubernetes.io/managed-by": "telo-agent",
+          "kubernetes.io/service-name": "app"
+        },
+        "name": "app-activator",
+        "namespace": "telo-app-shop-x7"
+      },
+      "ports": [
+        {
+          "name": "p8080",
+          "port": "<held>",
+          "protocol": "TCP"
+        }
+      ]
+    },
+    "asleep telo-app-shop-x7/StatefulSet/app": {
+      "apiVersion": "apps/v1",
+      "kind": "StatefulSet",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "app",
+        "namespace": "telo-app-shop-x7"
+      },
+      "spec": {
+        "minReadySeconds": 10,
+        "podManagementPolicy": "OrderedReady",
+        "replicas": 0,
+        "revisionHistoryLimit": 2,
+        "selector": {
+          "matchLabels": {
+            "deploy.telo.run/workload": "app"
+          }
+        },
+        "serviceName": "app",
+        "template": {
+          "metadata": {
+            "annotations": {
+              "deploy.telo.run/deployment": "dpl_aaaaaaaaaa"
+            },
+            "labels": {
+              "deploy.telo.run/machine": "<machine>",
+              "deploy.telo.run/workload": "app"
+            }
+          },
+          "spec": {
+            "automountServiceAccountToken": false,
+            "containers": [
+              {
+                "args": [
+                  "run",
+                  "--no-input",
+                  "/telo/app/telo.yaml"
+                ],
+                "command": [
+                  "telo"
+                ],
+                "env": [
+                  {
+                    "name": "ACCESS_CA",
+                    "valueFrom": {
+                      "configMapKeyRef": {
+                        "key": "ca.crt",
+                        "name": "kube-root-ca.crt"
+                      }
+                    }
+                  },
+                  {
+                    "name": "ACCESS_NAMESPACE",
+                    "value": "telo-app-shop-x7"
+                  },
+                  {
+                    "name": "ACCESS_SERVER",
+                    "value": "https://kubernetes.default.svc"
+                  },
+                  {
+                    "name": "ACCESS_TOKEN_FILE",
+                    "value": "/var/run/secrets/deploy.telo.run/namespace-access/token"
+                  }
+                ],
+                "envFrom": [
+                  {
+                    "secretRef": {
+                      "name": "values-1c816ebc72cf614f"
+                    }
+                  }
+                ],
+                "image": "ghcr.io/telorun/releases/telo@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                "lifecycle": {
+                  "preStop": {
+                    "sleep": {
+                      "seconds": 5
+                    }
+                  }
+                },
+                "name": "app",
+                "ports": [
+                  {
+                    "containerPort": 8099,
+                    "protocol": "TCP"
+                  },
+                  {
+                    "containerPort": 8080,
+                    "protocol": "TCP"
+                  }
+                ],
+                "readinessProbe": {
+                  "failureThreshold": 1,
+                  "httpGet": {
+                    "path": "/readyz",
+                    "port": 9181
+                  },
+                  "periodSeconds": 2,
+                  "successThreshold": 1,
+                  "timeoutSeconds": 2
+                },
+                "resources": {
+                  "limits": {
+                    "cpu": "500m",
+                    "memory": "512Mi"
+                  },
+                  "requests": {
+                    "cpu": "500m",
+                    "memory": "512Mi"
+                  }
+                },
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "readOnlyRootFilesystem": true,
+                  "runAsNonRoot": true
+                },
+                "volumeMounts": [
+                  {
+                    "mountPath": "/telo",
+                    "name": "closure",
+                    "readOnly": true,
+                    "subPath": "telo"
+                  },
+                  {
+                    "mountPath": "/state",
+                    "name": "state"
+                  },
+                  {
+                    "mountPath": "/tmp",
+                    "name": "tmp"
+                  },
+                  {
+                    "mountPath": "/state/needs/data",
+                    "name": "volume-0",
+                    "subPath": "files"
+                  },
+                  {
+                    "mountPath": "/var/run/secrets/deploy.telo.run/namespace-access",
+                    "name": "namespace-access",
+                    "readOnly": true
+                  }
+                ]
+              }
+            ],
+            "enableServiceLinks": false,
+            "imagePullSecrets": [
+              {
+                "name": "agent-pull"
+              },
+              {
+                "name": "runtime-pull"
+              }
+            ],
+            "initContainers": [
+              {
+                "args": [
+                  "closure",
+                  "fetch",
+                  "--store",
+                  "<store>",
+                  "--digest",
+                  "sha256:4ee922999bab1786c2dac0bc2ebf1b7defac296f2acd6c28846da75566dbd940",
+                  "--into",
+                  "/work/telo"
+                ],
+                "env": [
+                  {
+                    "name": "TELO_CLOSURE_TOKEN",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "key": "token",
+                        "name": "closure-4ee922999bab1786"
+                      }
+                    }
+                  }
+                ],
+                "image": "registry.example.com/telo-agent@sha256:1",
+                "name": "closure",
+                "resources": {
+                  "limits": {
+                    "cpu": "1000m",
+                    "memory": "256Mi"
+                  },
+                  "requests": {
+                    "cpu": "1000m",
+                    "memory": "256Mi"
+                  }
+                },
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "readOnlyRootFilesystem": true,
+                  "runAsNonRoot": true
+                },
+                "volumeMounts": [
+                  {
+                    "mountPath": "/work",
+                    "name": "closure"
+                  }
+                ]
+              },
+              {
+                "args": [
+                  "directories",
+                  "/volumes/0/files",
+                  "/volumes/0/copy"
+                ],
+                "image": "registry.example.com/telo-agent@sha256:1",
+                "name": "volumes",
+                "resources": {
+                  "limits": {
+                    "cpu": "50m",
+                    "memory": "32Mi"
+                  },
+                  "requests": {
+                    "cpu": "50m",
+                    "memory": "32Mi"
+                  }
+                },
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "readOnlyRootFilesystem": true,
+                  "runAsNonRoot": true
+                },
+                "volumeMounts": [
+                  {
+                    "mountPath": "/volumes/0",
+                    "name": "volume-0"
+                  }
+                ]
+              },
+              {
+                "args": [
+                  "connection-counter",
+                  "--port",
+                  "8099",
+                  "--port",
+                  "8080",
+                  "--health-port",
+                  "9180",
+                  "--listen",
+                  ":9181"
+                ],
+                "image": "registry.example.com/telo-agent@sha256:1",
+                "name": "connection-counter",
+                "ports": [
+                  {
+                    "containerPort": 9181,
+                    "name": "status",
+                    "protocol": "TCP"
+                  }
+                ],
+                "resources": {
+                  "limits": {
+                    "cpu": "50m",
+                    "memory": "32Mi"
+                  },
+                  "requests": {
+                    "cpu": "50m",
+                    "memory": "32Mi"
+                  }
+                },
+                "restartPolicy": "Always",
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "readOnlyRootFilesystem": true,
+                  "runAsNonRoot": true
+                }
+              }
+            ],
+            "nodeSelector": {
+              "kubernetes.io/arch": "amd64",
+              "kubernetes.io/os": "linux"
+            },
+            "securityContext": {
+              "fsGroup": 1000,
+              "fsGroupChangePolicy": "OnRootMismatch",
+              "runAsGroup": 1000,
+              "runAsNonRoot": true,
+              "runAsUser": 1000,
+              "seccompProfile": {
+                "type": "RuntimeDefault"
+              }
+            },
+            "serviceAccountName": "app",
+            "terminationGracePeriodSeconds": 15,
+            "volumes": [
+              {
+                "emptyDir": {},
+                "name": "closure"
+              },
+              {
+                "emptyDir": {},
+                "name": "state"
+              },
+              {
+                "emptyDir": {},
+                "name": "tmp"
+              },
+              {
+                "name": "volume-0",
+                "persistentVolumeClaim": {
+                  "claimName": "volume-34955c5030f2bc7b"
+                }
+              },
+              {
+                "name": "namespace-access",
+                "projected": {
+                  "sources": [
+                    {
+                      "serviceAccountToken": {
+                        "expirationSeconds": 3600,
+                        "path": "token"
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "updateStrategy": {
+          "type": "RollingUpdate"
+        }
+      }
+    },
+    "telo-app-shop-x7/Ingress/routes-http-09e179168c24": {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "Ingress",
+      "metadata": {
+        "annotations": {
+          "cert-manager.io/cluster-issuer": "letsencrypt-http"
+        },
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "routes-http-09e179168c24",
+        "namespace": "telo-app-shop-x7"
+      },
+      "spec": {
+        "ingressClassName": "nginx",
+        "rules": [
+          {
+            "host": "shop.example.com",
+            "http": {
+              "paths": [
+                {
+                  "backend": {
+                    "service": {
+                      "name": "app",
+                      "port": {
+                        "number": 8080
+                      }
+                    }
+                  },
+                  "path": "/",
+                  "pathType": "Prefix"
+                }
+              ]
+            }
+          }
+        ],
+        "tls": [
+          {
+            "hosts": [
+              "shop.example.com"
+            ],
+            "secretName": "tls-951623a26f8b"
+          }
+        ]
+      }
+    },
+    "telo-app-shop-x7/Job/copy-34955c5030f2bc7b": {
+      "apiVersion": "batch/v1",
+      "kind": "Job",
+      "metadata": {
+        "annotations": {
+          "deploy.telo.run/volume": "vol_aaaaaaaaaa"
+        },
+        "labels": {
+          "deploy.telo.run/copy": "34955c5030f2bc7b",
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/role": "copy"
+        },
+        "name": "copy-34955c5030f2bc7b",
+        "namespace": "telo-app-shop-x7"
+      },
+      "spec": {
+        "backoffLimit": 0,
+        "template": {
+          "metadata": {
+            "labels": {
+              "deploy.telo.run/copy": "34955c5030f2bc7b",
+              "deploy.telo.run/machine": "<machine>",
+              "deploy.telo.run/role": "copy"
+            }
+          },
+          "spec": {
+            "affinity": {
+              "podAffinity": {
+                "requiredDuringSchedulingIgnoredDuringExecution": [
+                  {
+                    "labelSelector": {
+                      "matchLabels": {
+                        "deploy.telo.run/workload": "app"
+                      }
+                    },
+                    "topologyKey": "kubernetes.io/hostname"
+                  }
+                ]
+              }
+            },
+            "automountServiceAccountToken": false,
+            "containers": [
+              {
+                "args": [
+                  "copy",
+                  "--volume",
+                  "/volume",
+                  "--relay",
+                  "127.0.0.1:<relay>",
+                  "--token-file",
+                  "/var/run/telo/copy/token",
+                  "--step",
+                  "{\"copy\":{\"id\":\"vcp_aaaaaaaaaa\",\"role\":\"send\",\"round\":1,\"final\":false},\"record\":null}"
+                ],
+                "image": "registry.example.com/telo-agent@sha256:1",
+                "name": "copy",
+                "resources": {
+                  "limits": {
+                    "cpu": "1000m",
+                    "memory": "256Mi"
+                  },
+                  "requests": {
+                    "cpu": "1000m",
+                    "memory": "256Mi"
+                  }
+                },
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "readOnlyRootFilesystem": true,
+                  "runAsNonRoot": true
+                },
+                "terminationMessagePolicy": "FallbackToLogsOnError",
+                "volumeMounts": [
+                  {
+                    "mountPath": "/volume",
+                    "name": "volume"
+                  },
+                  {
+                    "mountPath": "/tmp",
+                    "name": "tmp"
+                  },
+                  {
+                    "mountPath": "/var/run/telo/copy",
+                    "name": "token",
+                    "readOnly": true
+                  }
+                ]
+              }
+            ],
+            "enableServiceLinks": false,
+            "imagePullSecrets": [
+              {
+                "name": "agent-pull"
+              }
+            ],
+            "nodeSelector": {
+              "kubernetes.io/os": "linux"
+            },
+            "restartPolicy": "Never",
+            "securityContext": {
+              "fsGroup": 1000,
+              "fsGroupChangePolicy": "OnRootMismatch",
+              "runAsGroup": 1000,
+              "runAsNonRoot": true,
+              "runAsUser": 1000,
+              "seccompProfile": {
+                "type": "RuntimeDefault"
+              }
+            },
+            "volumes": [
+              {
+                "name": "volume",
+                "persistentVolumeClaim": {
+                  "claimName": "volume-34955c5030f2bc7b"
+                }
+              },
+              {
+                "emptyDir": {},
+                "name": "tmp"
+              },
+              {
+                "name": "token",
+                "secret": {
+                  "defaultMode": 288,
+                  "secretName": "copy-34955c5030f2bc7b"
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "telo-app-shop-x7/NetworkPolicy/copies": {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "NetworkPolicy",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "copies",
+        "namespace": "telo-app-shop-x7"
+      },
+      "spec": {
+        "egress": [
+          {
+            "ports": [
+              {
+                "port": "<relay>",
+                "protocol": "TCP"
+              }
+            ],
+            "to": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "telo-agent"
+                  }
+                },
+                "podSelector": {
+                  "matchLabels": {
+                    "deploy.telo.run/install": "acme",
+                    "deploy.telo.run/role": "agent"
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "podSelector": {
+          "matchLabels": {
+            "deploy.telo.run/role": "copy"
+          }
+        },
+        "policyTypes": [
+          "Ingress",
+          "Egress"
+        ]
+      }
+    },
+    "telo-app-shop-x7/NetworkPolicy/deny-all": {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "NetworkPolicy",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "deny-all",
+        "namespace": "telo-app-shop-x7"
+      },
+      "spec": {
+        "podSelector": {},
+        "policyTypes": [
+          "Ingress",
+          "Egress"
+        ]
+      }
+    },
+    "telo-app-shop-x7/NetworkPolicy/egress": {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "NetworkPolicy",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "egress",
+        "namespace": "telo-app-shop-x7"
+      },
+      "spec": {
+        "egress": [
+          {
+            "ports": [
+              {
+                "port": 53,
+                "protocol": "UDP"
+              },
+              {
+                "port": 53,
+                "protocol": "TCP"
+              }
+            ],
+            "to": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "kube-system"
+                  }
+                },
+                "podSelector": {
+                  "matchLabels": {
+                    "k8s-app": "kube-dns"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "ports": [
+              {
+                "port": 8080,
+                "protocol": "TCP"
+              }
+            ],
+            "to": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "telo-closures"
+                  }
+                },
+                "podSelector": {
+                  "matchLabels": {
+                    "deploy.telo.run/role": "closure-store"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "to": [
+              {
+                "ipBlock": {
+                  "cidr": "0.0.0.0/0",
+                  "except": [
+                    "169.254.0.0/16"
+                  ]
+                }
+              },
+              {
+                "ipBlock": {
+                  "cidr": "::/0",
+                  "except": [
+                    "fe80::/10"
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "ports": [
+              {
+                "port": 443,
+                "protocol": "TCP"
+              },
+              {
+                "port": 6443,
+                "protocol": "TCP"
+              }
+            ]
+          }
+        ],
+        "podSelector": {
+          "matchLabels": {
+            "deploy.telo.run/workload": "app"
+          }
+        },
+        "policyTypes": [
+          "Egress"
+        ]
+      }
+    },
+    "telo-app-shop-x7/NetworkPolicy/offering": {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "NetworkPolicy",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "offering",
+        "namespace": "telo-app-shop-x7"
+      },
+      "spec": {
+        "ingress": [
+          {
+            "from": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "telo-agent"
+                  }
+                },
+                "podSelector": {
+                  "matchLabels": {
+                    "deploy.telo.run/install": "acme",
+                    "deploy.telo.run/role": "agent"
+                  }
+                }
+              }
+            ],
+            "ports": [
+              {
+                "port": 8099,
+                "protocol": "TCP"
+              }
+            ]
+          },
+          {
+            "from": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "telo-app-web-k2"
+                  }
+                }
+              }
+            ],
+            "ports": [
+              {
+                "port": 8080,
+                "protocol": "TCP"
+              }
+            ]
+          }
+        ],
+        "podSelector": {
+          "matchLabels": {
+            "deploy.telo.run/workload": "app"
+          }
+        },
+        "policyTypes": [
+          "Ingress"
+        ]
+      }
+    },
+    "telo-app-shop-x7/NetworkPolicy/provisioned": {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "NetworkPolicy",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "provisioned",
+        "namespace": "telo-app-shop-x7"
+      },
+      "spec": {
+        "egress": [
+          {
+            "to": [
+              {
+                "podSelector": {}
+              }
+            ]
+          },
+          {
+            "ports": [
+              {
+                "port": 53,
+                "protocol": "UDP"
+              },
+              {
+                "port": 53,
+                "protocol": "TCP"
+              }
+            ],
+            "to": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "kube-system"
+                  }
+                },
+                "podSelector": {
+                  "matchLabels": {
+                    "k8s-app": "kube-dns"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "ports": [
+              {
+                "port": 443,
+                "protocol": "TCP"
+              },
+              {
+                "port": 6443,
+                "protocol": "TCP"
+              }
+            ]
+          }
+        ],
+        "ingress": [
+          {
+            "from": [
+              {
+                "podSelector": {}
+              },
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "telo-app-web-k2"
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "podSelector": {
+          "matchExpressions": [
+            {
+              "key": "deploy.telo.run/machine",
+              "operator": "DoesNotExist"
+            }
+          ]
+        },
+        "policyTypes": [
+          "Ingress",
+          "Egress"
+        ]
+      }
+    },
+    "telo-app-shop-x7/NetworkPolicy/routed": {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "NetworkPolicy",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "routed",
+        "namespace": "telo-app-shop-x7"
+      },
+      "spec": {
+        "ingress": [
+          {
+            "from": [
+              {
+                "namespaceSelector": {
+                  "matchExpressions": [
+                    {
+                      "key": "deploy.telo.run/role",
+                      "operator": "NotIn",
+                      "values": [
+                        "environment",
+                        "session",
+                        "check",
+                        "state",
+                        "closures",
+                        "edge"
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "telo-edge"
+                  }
+                },
+                "podSelector": {
+                  "matchLabels": {
+                    "deploy.telo.run/role": "proxy"
+                  }
+                }
+              }
+            ],
+            "ports": [
+              {
+                "port": 8080,
+                "protocol": "TCP"
+              }
+            ]
+          }
+        ],
+        "podSelector": {
+          "matchLabels": {
+            "deploy.telo.run/workload": "app"
+          }
+        },
+        "policyTypes": [
+          "Ingress"
+        ]
+      }
+    },
+    "telo-app-shop-x7/NetworkPolicy/wakeable": {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "NetworkPolicy",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "wakeable",
+        "namespace": "telo-app-shop-x7"
+      },
+      "spec": {
+        "ingress": [
+          {
+            "from": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "telo-agent"
+                  }
+                },
+                "podSelector": {
+                  "matchLabels": {
+                    "deploy.telo.run/install": "acme",
+                    "deploy.telo.run/role": "agent"
+                  }
+                }
+              }
+            ],
+            "ports": [
+              {
+                "port": 8099,
+                "protocol": "TCP"
+              },
+              {
+                "port": 8080,
+                "protocol": "TCP"
+              },
+              {
+                "port": 9181,
+                "protocol": "TCP"
+              }
+            ]
+          }
+        ],
+        "podSelector": {
+          "matchLabels": {
+            "deploy.telo.run/workload": "app"
+          }
+        },
+        "policyTypes": [
+          "Ingress"
+        ]
+      }
+    },
+    "telo-app-shop-x7/PersistentVolumeClaim/volume-34955c5030f2bc7b": {
+      "apiVersion": "v1",
+      "kind": "PersistentVolumeClaim",
+      "metadata": {
+        "annotations": {
+          "deploy.telo.run/volume": "vol_aaaaaaaaaa"
+        },
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "volume-34955c5030f2bc7b",
+        "namespace": "telo-app-shop-x7"
+      },
+      "spec": {
+        "accessModes": [
+          "ReadWriteOnce"
+        ],
+        "resources": {
+          "requests": {
+            "storage": "1024Mi"
+          }
+        }
+      }
+    },
+    "telo-app-shop-x7/Role/app": {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "Role",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "app",
+        "namespace": "telo-app-shop-x7"
+      },
+      "rules": [
+        {
+          "apiGroups": [
+            "acme.example"
+          ],
+          "resources": [
+            "queues"
+          ],
+          "verbs": [
+            "get",
+            "create",
+            "patch",
+            "delete"
+          ]
+        }
+      ]
+    },
+    "telo-app-shop-x7/RoleBinding/agent": {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "RoleBinding",
+      "metadata": {
+        "annotations": null,
+        "labels": {
+          "deploy.telo.run/machine": "<machine>"
+        },
+        "name": "agent",
+        "namespace": "telo-app-shop-x7"
+      },
+      "roleRef": {
+        "apiGroup": "rbac.authorization.k8s.io",
+        "kind": "ClusterRole",
+        "name": "telo-agent-namespace"
+      },
+      "subjects": [
+        {
+          "kind": "ServiceAccount",
+          "name": "telo-agent",
+          "namespace": "telo-agent"
+        }
+      ]
+    },
+    "telo-app-shop-x7/RoleBinding/app": {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "RoleBinding",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "app",
+        "namespace": "telo-app-shop-x7"
+      },
+      "roleRef": {
+        "apiGroup": "rbac.authorization.k8s.io",
+        "kind": "Role",
+        "name": "app"
+      },
+      "subjects": [
+        {
+          "kind": "ServiceAccount",
+          "name": "app",
+          "namespace": "telo-app-shop-x7"
+        }
+      ]
+    },
+    "telo-app-shop-x7/Secret/agent-pull": {
+      "apiVersion": "v1",
+      "data": {
+        ".dockerconfigjson": "e30="
+      },
+      "kind": "Secret",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "agent-pull",
+        "namespace": "telo-app-shop-x7"
+      },
+      "type": "kubernetes.io/dockerconfigjson"
+    },
+    "telo-app-shop-x7/Secret/closure-4ee922999bab1786": {
+      "apiVersion": "v1",
+      "immutable": true,
+      "kind": "Secret",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "closure-4ee922999bab1786",
+        "namespace": "telo-app-shop-x7"
+      },
+      "stringData": {
+        "token": "940e1cce43b99ecbebe59a6b6b698db73278d30072e0f217bb548bfe27f25b5e"
+      },
+      "type": "Opaque"
+    },
+    "telo-app-shop-x7/Secret/copy-34955c5030f2bc7b": {
+      "apiVersion": "v1",
+      "data": {
+        "token": "<token>"
+      },
+      "immutable": true,
+      "kind": "Secret",
+      "metadata": {
+        "annotations": null,
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/role": "copy"
+        },
+        "name": "copy-34955c5030f2bc7b",
+        "namespace": "telo-app-shop-x7",
+        "ownerReferences": [
+          {
+            "apiVersion": "batch/v1",
+            "controller": true,
+            "kind": "Job",
+            "name": "copy-34955c5030f2bc7b",
+            "uid": "<the Job's uid>"
+          }
+        ]
+      },
+      "type": "Opaque"
+    },
+    "telo-app-shop-x7/Secret/runtime-pull": {
+      "apiVersion": "v1",
+      "data": {
+        ".dockerconfigjson": "e30="
+      },
+      "kind": "Secret",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "runtime-pull",
+        "namespace": "telo-app-shop-x7"
+      },
+      "type": "kubernetes.io/dockerconfigjson"
+    },
+    "telo-app-shop-x7/Secret/values-1c816ebc72cf614f": {
+      "apiVersion": "v1",
+      "data": {
+        "TELO_CACHE_DIR": "L3RlbG8vY2FjaGU=",
+        "TELO_HOST_HEALTH_LISTEN": "OjkxODA=",
+        "TELO_HOST_STATE_DIR": "L3N0YXRl"
+      },
+      "immutable": true,
+      "kind": "Secret",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "values-1c816ebc72cf614f",
+        "namespace": "telo-app-shop-x7"
+      },
+      "type": "Opaque"
+    },
+    "telo-app-shop-x7/Service/app": {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "app",
+        "namespace": "telo-app-shop-x7"
+      },
+      "spec": {
+        "ports": [
+          {
+            "name": "p8080",
+            "port": 8080,
+            "protocol": "TCP",
+            "targetPort": 8080
+          }
+        ],
+        "selector": {
+          "deploy.telo.run/workload": "app"
+        },
+        "type": "ClusterIP"
+      }
+    },
+    "telo-app-shop-x7/ServiceAccount/app": {
+      "apiVersion": "v1",
+      "automountServiceAccountToken": false,
+      "kind": "ServiceAccount",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "app",
+        "namespace": "telo-app-shop-x7"
+      }
+    },
+    "telo-app-shop-x7/StatefulSet/app": {
+      "apiVersion": "apps/v1",
+      "kind": "StatefulSet",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-shop-x7"
+        },
+        "name": "app",
+        "namespace": "telo-app-shop-x7"
+      },
+      "spec": {
+        "minReadySeconds": 10,
+        "podManagementPolicy": "OrderedReady",
+        "replicas": 1,
+        "revisionHistoryLimit": 2,
+        "selector": {
+          "matchLabels": {
+            "deploy.telo.run/workload": "app"
+          }
+        },
+        "serviceName": "app",
+        "template": {
+          "metadata": {
+            "annotations": {
+              "deploy.telo.run/deployment": "dpl_aaaaaaaaaa"
+            },
+            "labels": {
+              "deploy.telo.run/machine": "<machine>",
+              "deploy.telo.run/workload": "app"
+            }
+          },
+          "spec": {
+            "automountServiceAccountToken": false,
+            "containers": [
+              {
+                "args": [
+                  "run",
+                  "--no-input",
+                  "/telo/app/telo.yaml"
+                ],
+                "command": [
+                  "telo"
+                ],
+                "env": [
+                  {
+                    "name": "ACCESS_CA",
+                    "valueFrom": {
+                      "configMapKeyRef": {
+                        "key": "ca.crt",
+                        "name": "kube-root-ca.crt"
+                      }
+                    }
+                  },
+                  {
+                    "name": "ACCESS_NAMESPACE",
+                    "value": "telo-app-shop-x7"
+                  },
+                  {
+                    "name": "ACCESS_SERVER",
+                    "value": "https://kubernetes.default.svc"
+                  },
+                  {
+                    "name": "ACCESS_TOKEN_FILE",
+                    "value": "/var/run/secrets/deploy.telo.run/namespace-access/token"
+                  }
+                ],
+                "envFrom": [
+                  {
+                    "secretRef": {
+                      "name": "values-1c816ebc72cf614f"
+                    }
+                  }
+                ],
+                "image": "ghcr.io/telorun/releases/telo@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                "lifecycle": {
+                  "preStop": {
+                    "sleep": {
+                      "seconds": 5
+                    }
+                  }
+                },
+                "name": "app",
+                "ports": [
+                  {
+                    "containerPort": 8099,
+                    "protocol": "TCP"
+                  },
+                  {
+                    "containerPort": 8080,
+                    "protocol": "TCP"
+                  }
+                ],
+                "readinessProbe": {
+                  "failureThreshold": 1,
+                  "httpGet": {
+                    "path": "/readyz",
+                    "port": 9181
+                  },
+                  "periodSeconds": 2,
+                  "successThreshold": 1,
+                  "timeoutSeconds": 2
+                },
+                "resources": {
+                  "limits": {
+                    "cpu": "500m",
+                    "memory": "512Mi"
+                  },
+                  "requests": {
+                    "cpu": "500m",
+                    "memory": "512Mi"
+                  }
+                },
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "readOnlyRootFilesystem": true,
+                  "runAsNonRoot": true
+                },
+                "volumeMounts": [
+                  {
+                    "mountPath": "/telo",
+                    "name": "closure",
+                    "readOnly": true,
+                    "subPath": "telo"
+                  },
+                  {
+                    "mountPath": "/state",
+                    "name": "state"
+                  },
+                  {
+                    "mountPath": "/tmp",
+                    "name": "tmp"
+                  },
+                  {
+                    "mountPath": "/state/needs/data",
+                    "name": "volume-0",
+                    "subPath": "files"
+                  },
+                  {
+                    "mountPath": "/var/run/secrets/deploy.telo.run/namespace-access",
+                    "name": "namespace-access",
+                    "readOnly": true
+                  }
+                ]
+              }
+            ],
+            "enableServiceLinks": false,
+            "imagePullSecrets": [
+              {
+                "name": "agent-pull"
+              },
+              {
+                "name": "runtime-pull"
+              }
+            ],
+            "initContainers": [
+              {
+                "args": [
+                  "closure",
+                  "fetch",
+                  "--store",
+                  "<store>",
+                  "--digest",
+                  "sha256:4ee922999bab1786c2dac0bc2ebf1b7defac296f2acd6c28846da75566dbd940",
+                  "--into",
+                  "/work/telo"
+                ],
+                "env": [
+                  {
+                    "name": "TELO_CLOSURE_TOKEN",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "key": "token",
+                        "name": "closure-4ee922999bab1786"
+                      }
+                    }
+                  }
+                ],
+                "image": "registry.example.com/telo-agent@sha256:1",
+                "name": "closure",
+                "resources": {
+                  "limits": {
+                    "cpu": "1000m",
+                    "memory": "256Mi"
+                  },
+                  "requests": {
+                    "cpu": "1000m",
+                    "memory": "256Mi"
+                  }
+                },
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "readOnlyRootFilesystem": true,
+                  "runAsNonRoot": true
+                },
+                "volumeMounts": [
+                  {
+                    "mountPath": "/work",
+                    "name": "closure"
+                  }
+                ]
+              },
+              {
+                "args": [
+                  "directories",
+                  "/volumes/0/files",
+                  "/volumes/0/copy"
+                ],
+                "image": "registry.example.com/telo-agent@sha256:1",
+                "name": "volumes",
+                "resources": {
+                  "limits": {
+                    "cpu": "50m",
+                    "memory": "32Mi"
+                  },
+                  "requests": {
+                    "cpu": "50m",
+                    "memory": "32Mi"
+                  }
+                },
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "readOnlyRootFilesystem": true,
+                  "runAsNonRoot": true
+                },
+                "volumeMounts": [
+                  {
+                    "mountPath": "/volumes/0",
+                    "name": "volume-0"
+                  }
+                ]
+              },
+              {
+                "args": [
+                  "connection-counter",
+                  "--port",
+                  "8099",
+                  "--port",
+                  "8080",
+                  "--health-port",
+                  "9180",
+                  "--listen",
+                  ":9181"
+                ],
+                "image": "registry.example.com/telo-agent@sha256:1",
+                "name": "connection-counter",
+                "ports": [
+                  {
+                    "containerPort": 9181,
+                    "name": "status",
+                    "protocol": "TCP"
+                  }
+                ],
+                "resources": {
+                  "limits": {
+                    "cpu": "50m",
+                    "memory": "32Mi"
+                  },
+                  "requests": {
+                    "cpu": "50m",
+                    "memory": "32Mi"
+                  }
+                },
+                "restartPolicy": "Always",
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "readOnlyRootFilesystem": true,
+                  "runAsNonRoot": true
+                }
+              }
+            ],
+            "nodeSelector": {
+              "kubernetes.io/arch": "amd64",
+              "kubernetes.io/os": "linux"
+            },
+            "securityContext": {
+              "fsGroup": 1000,
+              "fsGroupChangePolicy": "OnRootMismatch",
+              "runAsGroup": 1000,
+              "runAsNonRoot": true,
+              "runAsUser": 1000,
+              "seccompProfile": {
+                "type": "RuntimeDefault"
+              }
+            },
+            "serviceAccountName": "app",
+            "terminationGracePeriodSeconds": 15,
+            "volumes": [
+              {
+                "emptyDir": {},
+                "name": "closure"
+              },
+              {
+                "emptyDir": {},
+                "name": "state"
+              },
+              {
+                "emptyDir": {},
+                "name": "tmp"
+              },
+              {
+                "name": "volume-0",
+                "persistentVolumeClaim": {
+                  "claimName": "volume-34955c5030f2bc7b"
+                }
+              },
+              {
+                "name": "namespace-access",
+                "projected": {
+                  "sources": [
+                    {
+                      "serviceAccountToken": {
+                        "expirationSeconds": 3600,
+                        "path": "token"
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "updateStrategy": {
+          "type": "RollingUpdate"
+        }
+      }
+    },
+    "telo-app-web-k2/Deployment/app": {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-web-k2"
+        },
+        "name": "app",
+        "namespace": "telo-app-web-k2"
+      },
+      "spec": {
+        "minReadySeconds": 10,
+        "progressDeadlineSeconds": 70,
+        "replicas": 2,
+        "revisionHistoryLimit": 2,
+        "selector": {
+          "matchLabels": {
+            "deploy.telo.run/workload": "app"
+          }
+        },
+        "strategy": {
+          "rollingUpdate": {
+            "maxSurge": 1,
+            "maxUnavailable": 0
+          },
+          "type": "RollingUpdate"
+        },
+        "template": {
+          "metadata": {
+            "annotations": {
+              "deploy.telo.run/deployment": "dpl_cccccccccc"
+            },
+            "labels": {
+              "deploy.telo.run/machine": "<machine>",
+              "deploy.telo.run/workload": "app"
+            }
+          },
+          "spec": {
+            "automountServiceAccountToken": false,
+            "containers": [
+              {
+                "args": [
+                  "run",
+                  "--no-input",
+                  "/telo/app/telo.yaml"
+                ],
+                "command": [
+                  "telo"
+                ],
+                "envFrom": [
+                  {
+                    "secretRef": {
+                      "name": "values-40ac934467854e96"
+                    }
+                  }
+                ],
+                "image": "ghcr.io/telorun/releases/telo@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                "lifecycle": {
+                  "preStop": {
+                    "sleep": {
+                      "seconds": 5
+                    }
+                  }
+                },
+                "name": "app",
+                "ports": [],
+                "readinessProbe": {
+                  "failureThreshold": 1,
+                  "httpGet": {
+                    "path": "/readyz",
+                    "port": 9180
+                  },
+                  "periodSeconds": 2,
+                  "successThreshold": 1,
+                  "timeoutSeconds": 2
+                },
+                "resources": {
+                  "limits": {
+                    "cpu": "500m",
+                    "memory": "512Mi"
+                  },
+                  "requests": {
+                    "cpu": "500m",
+                    "memory": "512Mi"
+                  }
+                },
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "readOnlyRootFilesystem": true,
+                  "runAsNonRoot": true
+                },
+                "volumeMounts": [
+                  {
+                    "mountPath": "/telo",
+                    "name": "closure",
+                    "readOnly": true,
+                    "subPath": "telo"
+                  },
+                  {
+                    "mountPath": "/state",
+                    "name": "state"
+                  },
+                  {
+                    "mountPath": "/tmp",
+                    "name": "tmp"
+                  }
+                ]
+              }
+            ],
+            "enableServiceLinks": false,
+            "imagePullSecrets": [
+              {
+                "name": "agent-pull"
+              },
+              {
+                "name": "runtime-pull"
+              }
+            ],
+            "initContainers": [
+              {
+                "args": [
+                  "closure",
+                  "fetch",
+                  "--store",
+                  "<store>",
+                  "--digest",
+                  "sha256:dd7a4d03abdbd77353c3156a6642818e1ea921830dd517b83f57324e1bea5ac4",
+                  "--into",
+                  "/work/telo"
+                ],
+                "env": [
+                  {
+                    "name": "TELO_CLOSURE_TOKEN",
+                    "valueFrom": {
+                      "secretKeyRef": {
+                        "key": "token",
+                        "name": "closure-dd7a4d03abdbd773"
+                      }
+                    }
+                  }
+                ],
+                "image": "registry.example.com/telo-agent@sha256:1",
+                "name": "closure",
+                "resources": {
+                  "limits": {
+                    "cpu": "1000m",
+                    "memory": "256Mi"
+                  },
+                  "requests": {
+                    "cpu": "1000m",
+                    "memory": "256Mi"
+                  }
+                },
+                "securityContext": {
+                  "allowPrivilegeEscalation": false,
+                  "capabilities": {
+                    "drop": [
+                      "ALL"
+                    ]
+                  },
+                  "readOnlyRootFilesystem": true,
+                  "runAsNonRoot": true
+                },
+                "volumeMounts": [
+                  {
+                    "mountPath": "/work",
+                    "name": "closure"
+                  }
+                ]
+              }
+            ],
+            "nodeSelector": {
+              "kubernetes.io/arch": "amd64",
+              "kubernetes.io/os": "linux"
+            },
+            "securityContext": {
+              "fsGroup": 1000,
+              "fsGroupChangePolicy": "OnRootMismatch",
+              "runAsGroup": 1000,
+              "runAsNonRoot": true,
+              "runAsUser": 1000,
+              "seccompProfile": {
+                "type": "RuntimeDefault"
+              }
+            },
+            "terminationGracePeriodSeconds": 15,
+            "volumes": [
+              {
+                "emptyDir": {},
+                "name": "closure"
+              },
+              {
+                "emptyDir": {},
+                "name": "state"
+              },
+              {
+                "emptyDir": {},
+                "name": "tmp"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "telo-app-web-k2/NetworkPolicy/copies": {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "NetworkPolicy",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-web-k2"
+        },
+        "name": "copies",
+        "namespace": "telo-app-web-k2"
+      },
+      "spec": {
+        "egress": [
+          {
+            "ports": [
+              {
+                "port": "<relay>",
+                "protocol": "TCP"
+              }
+            ],
+            "to": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "telo-agent"
+                  }
+                },
+                "podSelector": {
+                  "matchLabels": {
+                    "deploy.telo.run/install": "acme",
+                    "deploy.telo.run/role": "agent"
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "podSelector": {
+          "matchLabels": {
+            "deploy.telo.run/role": "copy"
+          }
+        },
+        "policyTypes": [
+          "Ingress",
+          "Egress"
+        ]
+      }
+    },
+    "telo-app-web-k2/NetworkPolicy/deny-all": {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "NetworkPolicy",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-web-k2"
+        },
+        "name": "deny-all",
+        "namespace": "telo-app-web-k2"
+      },
+      "spec": {
+        "podSelector": {},
+        "policyTypes": [
+          "Ingress",
+          "Egress"
+        ]
+      }
+    },
+    "telo-app-web-k2/NetworkPolicy/egress": {
+      "apiVersion": "networking.k8s.io/v1",
+      "kind": "NetworkPolicy",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-web-k2"
+        },
+        "name": "egress",
+        "namespace": "telo-app-web-k2"
+      },
+      "spec": {
+        "egress": [
+          {
+            "ports": [
+              {
+                "port": 53,
+                "protocol": "UDP"
+              },
+              {
+                "port": 53,
+                "protocol": "TCP"
+              }
+            ],
+            "to": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "kube-system"
+                  }
+                },
+                "podSelector": {
+                  "matchLabels": {
+                    "k8s-app": "kube-dns"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "ports": [
+              {
+                "port": 8080,
+                "protocol": "TCP"
+              }
+            ],
+            "to": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "telo-closures"
+                  }
+                },
+                "podSelector": {
+                  "matchLabels": {
+                    "deploy.telo.run/role": "closure-store"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "to": [
+              {
+                "ipBlock": {
+                  "cidr": "0.0.0.0/0",
+                  "except": [
+                    "169.254.0.0/16"
+                  ]
+                }
+              },
+              {
+                "ipBlock": {
+                  "cidr": "::/0",
+                  "except": [
+                    "fe80::/10"
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "to": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "telo-app-shop-x7"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "ports": [
+              {
+                "endPort": 29999,
+                "port": 20000,
+                "protocol": "TCP"
+              },
+              {
+                "endPort": 19999,
+                "port": 10000,
+                "protocol": "TCP"
+              }
+            ],
+            "to": [
+              {
+                "namespaceSelector": {
+                  "matchLabels": {
+                    "kubernetes.io/metadata.name": "telo-agent"
+                  }
+                },
+                "podSelector": {
+                  "matchLabels": {
+                    "deploy.telo.run/install": "acme",
+                    "deploy.telo.run/role": "agent"
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "podSelector": {
+          "matchLabels": {
+            "deploy.telo.run/workload": "app"
+          }
+        },
+        "policyTypes": [
+          "Egress"
+        ]
+      }
+    },
+    "telo-app-web-k2/RoleBinding/agent": {
+      "apiVersion": "rbac.authorization.k8s.io/v1",
+      "kind": "RoleBinding",
+      "metadata": {
+        "annotations": null,
+        "labels": {
+          "deploy.telo.run/machine": "<machine>"
+        },
+        "name": "agent",
+        "namespace": "telo-app-web-k2"
+      },
+      "roleRef": {
+        "apiGroup": "rbac.authorization.k8s.io",
+        "kind": "ClusterRole",
+        "name": "telo-agent-namespace"
+      },
+      "subjects": [
+        {
+          "kind": "ServiceAccount",
+          "name": "telo-agent",
+          "namespace": "telo-agent"
+        }
+      ]
+    },
+    "telo-app-web-k2/Secret/agent-pull": {
+      "apiVersion": "v1",
+      "data": {
+        ".dockerconfigjson": "e30="
+      },
+      "kind": "Secret",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-web-k2"
+        },
+        "name": "agent-pull",
+        "namespace": "telo-app-web-k2"
+      },
+      "type": "kubernetes.io/dockerconfigjson"
+    },
+    "telo-app-web-k2/Secret/closure-dd7a4d03abdbd773": {
+      "apiVersion": "v1",
+      "immutable": true,
+      "kind": "Secret",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-web-k2"
+        },
+        "name": "closure-dd7a4d03abdbd773",
+        "namespace": "telo-app-web-k2"
+      },
+      "stringData": {
+        "token": "8fc40ab106e9e72e91a93e0be99da830935d1995bca2ad0746fc8ac50145373e"
+      },
+      "type": "Opaque"
+    },
+    "telo-app-web-k2/Secret/runtime-pull": {
+      "apiVersion": "v1",
+      "data": {
+        ".dockerconfigjson": "e30="
+      },
+      "kind": "Secret",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-web-k2"
+        },
+        "name": "runtime-pull",
+        "namespace": "telo-app-web-k2"
+      },
+      "type": "kubernetes.io/dockerconfigjson"
+    },
+    "telo-app-web-k2/Secret/values-40ac934467854e96": {
+      "apiVersion": "v1",
+      "data": {
+        "TELO_CACHE_DIR": "L3RlbG8vY2FjaGU=",
+        "TELO_HOST_HEALTH_LISTEN": "OjkxODA=",
+        "TELO_HOST_STATE_DIR": "L3N0YXRl"
+      },
+      "immutable": true,
+      "kind": "Secret",
+      "metadata": {
+        "annotations": {},
+        "labels": {
+          "deploy.telo.run/machine": "<machine>",
+          "deploy.telo.run/scope": "app-web-k2"
+        },
+        "name": "values-40ac934467854e96",
+        "namespace": "telo-app-web-k2"
+      },
+      "type": "Opaque"
+    }
+  }
+}

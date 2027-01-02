@@ -1,9 +1,9 @@
 # Kubernetes
 
 A Kubernetes cluster becomes a deploy target with the **kubernetes** driver. The agent
-runs in a pod of that cluster, holds the cluster rights alone, and makes each deployed
-environment a namespace of its own. It drives the cluster it runs in and no other: no
-cluster credential ever leaves it.
+runs in a pod of that cluster, holds the cluster rights alone, and gives the apps of each
+stage [a namespace](#the-namespaces-it-makes), kept apart inside it. It drives the cluster it
+runs in and no other: no cluster credential ever leaves it.
 
 [Need offerings](need-offerings.md) give apps there their own databases and the like, with nothing typed by hand
 (see [Need offerings](#need-offerings) for how they work in a cluster).
@@ -14,15 +14,15 @@ cluster credential ever leaves it.
 - A network that enforces NetworkPolicy (Calico, Cilium, or a cloud's policy-enforcing
   CNI). Nothing is scheduled on a cluster whose network does not: the agent runs
   `cluster_network_policy` as it starts, and again five minutes after each time it failed.
-  Until it passed, no environment is applied and no version is prepared, and a rollout
+  Until it passed, no app is applied and no version is prepared, and a rollout
   meanwhile fails with `apply_failed`, naming why.
 - An Ingress controller, or Gateway API with a Gateway routes may attach to, for
   anything with a public address. Its data plane runs as pods of the cluster: a
   cloud load balancer sending straight to pod addresses reaches no application, awake
-  or asleep, since an application's namespace admits only pods. Put it in front of a
+  or asleep, since the namespaces of applications admit only pods. Put it in front of a
   controller in the cluster.
 - Room on the nodes for 32 MiB of memory and 50 millicores more per instance of every
-  version that declares a TCP port open to the network, whether or not its environment
+  version that declares a TCP port open to the network, whether or not the app
   [scales to zero](scale-to-zero.md#kubernetes): each of its pods carries a sidecar that
   reads whether it is used.
 - A StorageClass for the closure store, `ReadWriteMany` where applications run on
@@ -68,8 +68,8 @@ each other's namespaces even when their `namespacePrefix` values overlap (`acme`
 `acme-app`) or are equal. Give each install a prefix no other's names begin with: an
 agent that finds a namespace with its own naming that carries another install's label (or none)
 refuses it, saying so and naming the namespace, the other install and `namespacePrefix`. It
-does not open for `<prefix>-state`, fails the rollout `apply_failed` for an environment's
-namespace, fails each volume `storage_unavailable` for an environment that runs nothing but
+does not open for `<prefix>-state`, fails the rollout `apply_failed` for an app's
+namespace, fails each volume `storage_unavailable` for an app that runs nothing but
 keeps volumes, and fails the session for a session's.
 
 Everything else is a value, so a configuration is a file:
@@ -122,7 +122,7 @@ and a value it has no name for, `imagePullSecrets` included (it is `image.pullSe
 | `storage.storageClass` | The StorageClass of volumes. |
 | `closures.storageClass`, `.size`, `.accessMode` | The [closure store](#closures-and-preparations)'s claim. |
 | `network.egressExcept` | CIDR ranges no instance reaches. |
-| `limits` | The agent's `limits`: `memoryMiB`, `instance.cpuMillicores`, `preparation.{timeoutSeconds,memoryMiB,cpuMillicores}`, `grants` and `scaleToZero` (`required`: every environment [scales to zero](scale-to-zero.md#requiring-it-on-an-agent)). |
+| `limits` | The agent's `limits`: `memoryMiB`, `instance.cpuMillicores`, `preparation.{timeoutSeconds,memoryMiB,cpuMillicores}`, `grants` and `scaleToZero` (`required`: every app [scales to zero](scale-to-zero.md#requiring-it-on-an-agent)). |
 | `sessions` | The agent's `sessions`: `user.{uid,gid}`, `resources.{memoryMiB,cpuMillicores}` and `containers.max`, and each [session](#sessions)'s claim: `storageClass` (the cluster's default class where it is left out) and `size` (`10Gi` where it is left out). |
 | `resources`, `nodeSelector`, `tolerations` | The agent's own pod. |
 | `controlPlane.upstream` | `http://<service>.<release namespace>.svc:<port>` of a control plane in this cluster whose own target this is (rendered as a template; `telo-control-plane` sets it). The agent reaches its control plane there. It routes none of that control plane's hosts: the `telo-control-plane` chart does (see [Its hosts](#its-hosts)). |
@@ -146,7 +146,8 @@ Every name begins with the prefix the agent is configured with (`telo` unless
 | --- | --- |
 | `telo-state` | The agent's records, as Secrets, and the Lease `agent`. It outlives the agent's own install. |
 | `telo-closures` | The closure store, which keeps what each deployed version is made of, and the Jobs that prepare versions. It outlives the agent's own install. |
-| `telo-app-<release>` | One deployed environment, the claims of its volumes, and the Job that copies one of them while it is copied. `<release>` is the label the environment was given once and for good. |
+| `telo-stage-<project>-<stage>-<6 characters>` | The apps of one stage: what each runs, the claims of its volumes, and the Job that copies one of them while it is copied (see [One namespace for a stage](#one-namespace-for-a-stage)). |
+| `telo-app-<app label>` | One app in a stage, with the same, in a namespace of its own: one with [namespace access](#namespace-access), and one first deployed by an agent or under a chart up to 0.11.0. `<app label>` is the label the app was given in that stage once and for good. |
 | `telo-session-<id>` | One editor session: the claim of its workspace and its pods (see [Sessions](#sessions)). |
 | `telo-edge` | The proxy that answers forwards and the host another target is sent to (see [Forwards](#forwards)), while there is one of either, and the session router (see [Session hosts](#session-hosts)), while the target takes sessions or shares. |
 | `telo-check-a`, `-b`, `-c` | The network check's pods, only while it runs. |
@@ -154,13 +155,71 @@ Every name begins with the prefix the agent is configured with (`telo` unless
 Every namespace the agent makes enforces the `restricted` Pod Security standard and
 carries the label `deploy.telo.run/install` (the Helm release name, which says whose it
 is) and `deploy.telo.run/machine`; everything in it carries `deploy.telo.run/machine` too. `telo-agent
-teardown` removes every application's namespace, every session's with its claim, `telo-edge` and `telo-closures`. Without `--purge` it
+teardown` removes every stage's and every application's namespace, every session's with its claim, `telo-edge` and `telo-closures`. Without `--purge` it
 keeps who the target is, the identity and the release keys, as records of `telo-state`,
-and the volumes: an application's namespace that holds a volume's claim stays with its
-claims alone, everything else of the agent's in it removed. With `--purge` the claims go
+and the volumes: a stage's or an application's namespace that holds a volume's claim stays with its
+claims alone, everything else of the agent's in it removed, and an app that is deployed again after
+the agent is enrolled again finds its volume there. With `--purge` the claims go
 with their namespaces, `telo-state` goes too, last, and nothing labelled
 `deploy.telo.run/machine` is left. The agent then waits to be removed: its own Deployment is its chart's, which it
 has no right to delete, and `helm uninstall` finishes the job.
+
+### One namespace for a stage
+
+The apps of a stage share the namespace
+`<namespacePrefix>-stage-<project>-<stage>-<6 characters>`. The project's and the stage's slugs are
+cut to 28 characters together, and the 6 characters come from the stage's id, so a stage made again
+under an old name is another namespace. Its labels say whose it is:
+
+```console
+$ kubectl get namespaces -l deploy.telo.run/role=environment -L deploy.telo.run/project,deploy.telo.run/stage
+NAME                                STATUS   AGE   PROJECT   STAGE
+telo-stage-acme-production-x7k2p9   Active   2d    acme      production
+$ kubectl -n telo-stage-acme-production-x7k2p9 get services
+NAME                            TYPE        CLUSTER-IP     EXTERNAL-IP   PORT(S)    AGE
+app-billing-productio-k3x9q2    ClusterIP   10.96.41.7     <none>        8080/TCP   2d
+app-todo-production-m4p7r1      ClusterIP   10.96.112.30   <none>        8080/TCP   2d
+$ kubectl -n telo-stage-acme-production-x7k2p9 get pods -l deploy.telo.run/app-label=todo-production-m4p7r1
+```
+
+- `deploy.telo.run/project` and `deploy.telo.run/stage` are the whole slugs, and follow a rename.
+  The namespace's name does not, and no policy selects by these two.
+- `deploy.telo.run/stage-id` is the stage's id, by which the agent finds the namespace.
+
+**Each app is kept apart in it.** Everything of an app is named `app-<app label>`, with a suffix where
+there are several of a kind (`app-<app label>-egress`), and its pods carry
+`deploy.telo.run/app-label: <app label>`. Its Service, its workload and its NetworkPolicies select by
+that label, the namespace denies all other traffic, only the agent makes pods there, and no app
+there is given an account token. So no app reaches a neighbour's port, Secret or volume.
+**Whoever you give `kubectl` access to the namespace has access to every app in it**: who may read
+Secrets there reads all of them, and deleting the namespace takes the whole stage's apps and
+volumes.
+
+**How long it is there.** From the first deployment of the stage's first app until its last app is
+deleted and the last of its volumes with it. Deleting one app removes that app's objects alone. A
+first deployment that fails leaves the namespace, where the cluster's own account of the failure
+stays for as long as the cluster keeps events:
+
+```sh
+kubectl -n telo-stage-acme-production-x7k2p9 get events
+```
+
+**A deployment waits** while its stage's namespace cannot take it: the namespace is still being
+deleted, or the agent cannot read the image pull secrets or the `routing.ingressTlsSecret` that the
+namespace is given copies of, which it tries again every 30 seconds. The wait is at most the time the
+version is given to start (`startSeconds` and 10 seconds more), after which the deployment fails as
+`rollout_timeout`, saying what it waited for. Once the wait is over in time, the version has its whole
+time to start. What runs or sleeps in the namespace is kept, scaled and started meanwhile.
+
+**An app keeps the namespace it was first deployed to.** It has one of its own,
+`telo-app-<app label>`, where its objects are named `app`, in these cases:
+
+- it was first deployed by an agent up to 0.11.0, or under a chart or beside a control plane from
+  before stages had namespaces. No upgrade moves it, since a move would stop it and copy its volumes;
+- its first version has [namespace access](#namespace-access).
+
+A stage from before the upgrade therefore stays spread over those namespaces, and its new apps
+share one. An app that is moved to this cluster from another target lands in its stage's.
 
 ## The rights it holds
 
@@ -195,7 +254,7 @@ this with a dry run of `<prefix>-check-a` labelled with another install's value.
 
 What gives an application rights is confined to that application: a ServiceAccount, a Role and
 a RoleBinding other than `agent` are written, changed and deleted only where they are named `app`
-in a namespace `<prefix>-app-…` of this install, and that RoleBinding binds the Role `app` to the
+in a namespace `<prefix>-app-…` of this install, never in a stage's, and that RoleBinding binds the Role `app` to the
 account `app` of its own namespace and nothing else. The RoleBinding `agent` is never the agent's
 to delete. What that account may do beyond its namespace is held by the same policy: see
 [Namespace access](#namespace-access).
@@ -203,8 +262,10 @@ to delete. What that account may do beyond its namespace is held by the same pol
 A NetworkPolicy the agent writes in its release namespace, where they guard its own pod, is an
 offering's (see [Need offerings](#need-offerings)): named `<helm release>-offering-` and 16
 lowercase hex digits, owned by the Service `<helm release>-relay` alone, selecting the agent's pod,
-with no way out and no address range, admitting only namespaces `<prefix>-app-…` labelled with this
-install, each by its name, and only at single TCP ports from 10000 to 29999. The agent changes or
+with no way out and no address range, admitting only namespaces labelled with this install, each by
+its name, and only at single TCP ports from 10000 to 29999: a namespace `<prefix>-app-…` as a whole,
+and in a namespace `<prefix>-stage-…` one app's pods, by exactly the labels
+`deploy.telo.run/workload: app` and `deploy.telo.run/app-label`. The agent changes or
 deletes no other there; a dry run of a NetworkPolicy `x` is refused by the policy.
 
 The agent makes and changes no Ingress or HTTPRoute of its release namespace. It may list them
@@ -225,11 +286,15 @@ The policy holds a slice the agent writes in the release namespace to those two 
 `kubernetes.io/service-name: <helm release>-relay` and
 `endpointslice.kubernetes.io/managed-by: telo-agent`, owned by that Service alone and
 leading at most to one pod of the release namespace; a dry run of a slice labelled for
-another Service is refused by it. In an application's namespace the only slice it admits is `app-activator`, labelled `kubernetes.io/service-name: app` and leading at most to one pod of the release namespace, which is there while the environment [sleeps](scale-to-zero.md#kubernetes). `helm uninstall` removes the Service and Kubernetes
+another Service is refused by it. Beside an application the only slice it admits is its Service's:
+`app-activator`, labelled `kubernetes.io/service-name: app`, in a namespace `<prefix>-app-…`, and
+`app-<app label>-activator`, labelled with the Service `app-<app label>`, in a stage's. It leads at
+most to one pod of the release namespace, and is there while the app
+[sleeps](scale-to-zero.md#kubernetes). `helm uninstall` removes the Service and Kubernetes
 removes the slices with it.
 
 Watches are streams of HTTP/2 connections to the API server, at most 200 to a
-connection, so a cluster of a thousand environments holds a few dozen connections.
+connection, so a cluster of a thousand namespaces holds a few dozen connections.
 
 ## What the agent's pod needs
 
@@ -284,29 +349,29 @@ connection, so a cluster of a thousand environments holds a few dozen connection
 
 ## Volumes
 
-A volume is a PersistentVolumeClaim in its environment's namespace, named
-`volume-<hash of the volume's id>`, which the cluster provisions from `storage.storageClass`,
+A volume is a PersistentVolumeClaim in its app's namespace, named
+`volume-<hash of the volume's id>`, or `app-<app label>-volume-<hash>` in a stage's, which the cluster provisions from `storage.storageClass`,
 or from its default StorageClass where that is left out; it is never bound to a volume that
 was there before. The target reports this as its one storage offering, `claim`, and a
 volume asked for in any other offering is refused with `storage_unavailable`. A volume one
-instance writes alone is `ReadWriteOnce`, and its environment runs as a StatefulSet of one
+instance writes alone is `ReadWriteOnce`, and its app runs as a StatefulSet of one
 replica; a shared one is `ReadWriteMany`, which its StorageClass must provision, or the
 claim stays pending and so does the volume. A claim's size is what the volume asks for,
 and is not changed afterwards.
 
 An instance sees the claim's `files/` directory at the volume's place below `/state`; the
 init container `volumes` (the agent's own image, as the instance's user) makes `files/` and
-`copy/` there first. The claim outlives every version and the environment itself: an
-environment that goes leaves its namespace holding its claims alone, until each volume is
-deleted or the environment is purged. A volume is ready once its claim is bound, at the
+`copy/` there first. The claim outlives every version and the app itself: an app that goes
+leaves its claims alone of what was its own, and with them its namespace, until each volume is
+deleted or the app is purged. A volume is ready once its claim is bound, at the
 capacity the claim was given.
 
-### Moving an environment with its volumes
+### Moving an app with its volumes
 
-A move of an environment to another target copies its volumes, round after round, from
+A move of an app to another target copies its volumes, round after round, from
 either end: a cluster sends its claims' files and receives a volume into a new claim, as a
-machine does. Each step of a copy runs as a Job `copy-<hash of the volume's id>` in the
-environment's namespace: the agent's own image running as the instance's user under
+machine does. Each step of a copy runs as a Job `copy-<hash of the volume's id>`
+(`app-<app label>-copy-<hash>` in a stage's namespace) beside the app: the agent's own image running as the instance's user under
 `restricted`, with no service-account token, the claim mounted, and a Secret of its name
 holding a token of its own. Its pod reaches nothing but the agent's relay (the NetworkPolicy
 `copies`), and the relay passes on only that copy's chunks, writes from a sender and reads
@@ -315,44 +380,44 @@ in the agent's records before the Job goes on, and what the copy knows of the fi
 beside them, in the claim's `copy/`, so a Job that is killed or evicted is followed by
 another that goes on from there: chunks a receiver applied are not read again.
 
-- A round while the environment runs reads the claim beside its instance: a claim one
+- A round while the app runs reads the claim beside its instance: a claim one
   instance writes alone is mounted on one node at a time, so that round's Job runs on the
   instance's node.
 - The final round is sent only once no instance mounts the claim.
-- A receiving environment starts its first instance only once the final round is verified.
+- A receiving app starts its first instance only once the final round is verified.
 - Once the copy is over, a last Job empties `copy/`; the volume's files stay.
 
 ## Forwards
 
-An environment moved to another target keeps answering at its hosts here until DNS leads
+An app moved to another target keeps answering at its hosts here until DNS leads
 them there: each host is forwarded to the other target's edge. A target moved to is
 reached the same way. The operator sets nothing for either.
 
 - **Forwarding from the cluster.** The agent runs a proxy, the Caddy release it is pinned
   to, as Deployment and Service `proxy` in `telo-edge`, and the routing layer leads each
-  forwarded host there in place of the environment's own route. The proxy runs under
+  forwarded host there in place of the app's own route. The proxy runs under
   `restricted` with no service-account token, takes connections only from the routing
   layer's data plane, and verifies the other edge by the authority it is named with. It
   takes the client's address from the entry the routing layer added to
   `X-Forwarded-For`, and tells the other edge that address alone.
-- **Back while still forwarded.** An environment moved back to the cluster while the other
+- **Back while still forwarded.** An app moved back to the cluster while the other
   target still forwards to it answers here what that target forwards, never sending it
-  back. Once the forward is no longer asked for, the environment's own route object is
+  back. Once the forward is no longer asked for, the app's own route object is
   made, and the proxy's route at that host goes only once the routing layer took the
-  environment's.
+  app's.
 - **Forwarded to the cluster.** The control plane gives the target a host of its own below
   its default base domain, and the routing layer leads it to the proxy, which answers there
   who a forwarding target is to it. The target reports `https://<that host>` as where it
   is reached — with the authority of `certificates.internalIssuer` where that issuer
   certifies the host on Ingress, and none otherwise, the public authorities verifying it —
   only once the route is taken and the host answers through it. Forwarded requests then
-  reach each environment's own route as any client's do. With no default base domain no
+  reach each app's own route as any client's do. With no default base domain no
   other target is sent here; with `routing.mode: none` neither is any, and a forward from
   the cluster is refused.
 - **`https` and `grpc` ports.** The proxy asks for everything over HTTP/1.1, so a `grpc` port
   is not reached while its host is forwarded. An `https` port is, where the other target is a
   cluster that routes it by Ingress. Back while still forwarded, neither is reached until the
-  environment's own route takes the host, as the proxy asks the Service in the clear.
+  app's own route takes the host, as the proxy asks the Service in the clear.
 
 The agent's own pod runs as user 65532, never root, with a read-only root filesystem
 (its state directory and `/tmp` are `emptyDir` volumes), every capability dropped, no
@@ -360,7 +425,7 @@ privilege escalation and the runtime's default seccomp profile, so it passes `re
 
 ## What an application runs as
 
-Each environment's namespace enforces the `restricted` Pod Security standard. An
+Every namespace of applications enforces the `restricted` Pod Security standard. An
 instance is a pod that:
 
 - runs as user and group 1000, never root, with every capability dropped, no privilege
@@ -377,19 +442,19 @@ instance is a pod that:
 
 Its values are an immutable Secret of its namespace, named after the deployment.
 
-**Rollouts.** An environment is a Deployment that surges one pod and never has fewer
+**Rollouts.** An app is a Deployment that surges one pod and never has fewer
 ready than asked (`maxUnavailable: 0`). A new pod takes traffic once `/readyz` has
 answered for 10 seconds. A pod that is replaced stops taking new connections first,
-waits the deployment's `drainSeconds`, and is then asked to end. An environment with a
+waits the deployment's `drainSeconds`, and is then asked to end. An app with a
 volume only one instance may write to is a StatefulSet of one replica instead. Its
 replacement is made only after the pod it replaces is gone, even when that pod's node
 cannot be reached, so the volume never has two writers.
 
-**Network.** Each namespace denies all traffic, then admits:
+**Network.** Each namespace denies all traffic, then admits for each app's pods:
 
 - out: the cluster's DNS, the closure store's read port, and any address except
   link-local ones and the ranges in `network.egressExcept`. Another application's pods
-  are kept out by their own deny-all policy; list ranges there that an application must
+  are kept out by their namespace's deny-all policy, those of the same stage too; list ranges there that an application must
   not reach and Telo does not make, such as a database outside the cluster;
 - in: its routed ports, from the routing layer's data plane and the proxy of
   `telo-edge`. The data plane is the Gateway's `dataPlaneNamespaces` where they are
@@ -403,30 +468,34 @@ Three more policies, and two more ways out, come with [need offerings](#need-off
 
 ## Need offerings
 
-An environment that holds a [need offering](need-offerings.md) is reached at its Service `app`,
-`app.<prefix>-app-<release>.svc`, which has an entry for every port open to the network but the
+An app that holds a [need offering](need-offerings.md) is reached at its Service,
+`app.<prefix>-app-<app label>.svc`, or `app-<app label>.<namespace>.svc` in a stage's namespace, which has an entry for every port open to the network but the
 provisioner's. An entry's number is the one the port was first declared with, and stays the same
-for the life of the environment whatever later versions declare; it changes only where a port
+for the life of the app whatever later versions declare; it changes only where a port
 with a public address has to have that number, and claims are then made again. The provisioner's
 own port has no entry: the agent calls it on a pod, and a deployment that gives it a public
 address fails with `routing_unavailable`.
 
 | NetworkPolicy | There while | Selects | Admits |
 | --- | --- | --- | --- |
-| `offering` | the environment holds an offering | the application's pods | in: the agent's pod to the provisioner's port, the namespaces of the environments that claim from it to the other ports |
+| `offering` | the app holds an offering | the application's pods | in: the agent's pod to the provisioner's port, the apps that claim from it to the other ports |
 | `provisioned` | a version that runs has namespace access | every pod the agent did not make: those a provisioner has made there | in: that namespace and the claimants'; out: the cluster's DNS, that namespace and the API server |
-| `egress` | always | the application's pods | gains the namespaces of the offerings the environment claims from, with the agent's pod at ports 10000 to 29999, and, with namespace access, the API server |
+| `egress` | always | the application's pods | gains the apps of the offerings it claims from, with the agent's pod at ports 10000 to 29999, and, with namespace access, the API server |
+
+In a stage's namespace each of these is named `app-<app label>-…`. An app that claims, or that is
+claimed from, is named in them by its namespace, and in a stage's namespace by its pods there too:
+of two apps of one stage, one claiming, only that one is admitted.
 
 - A deployment that uses a claim starts only once the offering's policies admit its application,
   what runs going on meanwhile, and fails with `apply_failed` after 15 minutes. It waits only for
   the offerings of the claims it uses: one that drops a need, or takes it from another offering, is
   not held back by the offering it leaves. Nobody but the claiming applications reaches the
   offering, sessions included.
-- **An offering whose environment [scales to zero](scale-to-zero.md#kubernetes) sleeps** while
+- **An offering whose app [scales to zero](scale-to-zero.md#kubernetes) sleeps** while
   nobody is connected to it, and a connection of an application that claims from it starts it, as a
   call of the agent's to its provisioner does. Meanwhile the connections are led to the agent's pod,
   which admits those applications by a NetworkPolicy of its own per offering,
-  `<helm release>-offering-<16 hex digits>` in the release namespace: their namespaces, at the TCP
+  `<helm release>-offering-<16 hex digits>` in the release namespace, which names them the same way, at the TCP
   ports held for that offering and no other. It is owned by the Service `<helm release>-relay`, so it
   goes with the chart and is written again after an install, and a teardown that leaves the chart
   removes it. A connection held while it starts is carried by the agent until it closes, so an update
@@ -438,8 +507,8 @@ address fails with `routing_unavailable`.
 
 An application that declares the need
 [`Kubernetes.NamespaceAccess`](https://github.com/telorun/telo/blob/main/modules/kubernetes/docs/namespace-access.md)
-acts in its environment's own namespace, as a provisioner that drives an operator does. It is
-given only to environments of the projects the target lists, by id; with none listed, to nobody:
+acts in a namespace of its own, `<prefix>-app-<app label>`, as a provisioner that drives an operator does. It is
+given only to apps of the projects the target lists, by id; with none listed, to nobody:
 
 ```sh
 telo deploy targets update k8s-1 --set 'namespaceAccess.allowedProjectIds=["prj_3kLm8NbV0x2Qa7Rt5Yw1Ze"]'
@@ -452,6 +521,23 @@ version asks for, and the RoleBinding `app`. The version's pods run as that acco
 the kubelet replaces mounted into the application's container alone, and read the need's fields
 from their variables. An application that does not declare the need runs as any other: no token
 and no rights.
+
+**It is not given in a stage's namespace**, where an app would read every neighbour's Secrets with
+it: an app whose first version declares the need has a namespace of its own from then on. Where a later version of an app that is there adds the need, its
+deployment fails with `inputs_missing`, and what served goes on serving (where the need is
+optional, it goes on without it):
+
+```console
+$ telo deploy ./todo
+failed  dpl_6RmC1yUf8KsA3bGj7Xh4Dv
+  The app needs values it does not have in this stage.  inputs_missing
+  cluster (Kubernetes.NamespaceAccess): this app runs in its stage's namespace, where namespace access is not given: deploy it as a new app
+$ telo deploy ./todo --name todo-operator --create --accept-source
+healthy  dpl_9sVb3NcX7mKq1RtY5wZe2L
+```
+
+The new app starts with values, volumes and addresses of its own. Until the old one is deleted, each
+deploy names the one it means with `--name`.
 
 - **Listing a project is trusting it with its namespaces.** An application allowed to read Secrets
   also reads those the agent copies there: the image pull secrets, and with
@@ -485,7 +571,7 @@ and no rights.
   `default` is not there, the ports are not known and the deployment fails with `apply_failed`.
 - **Taking a project off the list** removes the Role and the RoleBinding at once. Pods run on, and
   what they ask of the API server is answered 403. What a provisioner made keeps serving, since
-  `provisioned` stays until a version without the need runs or the environment is deleted, and new
+  `provisioned` stays until a version without the need runs or the app is deleted, and new
   claims wait. Listing it again gives the rights back. Neither restarts a pod.
 - **An agent that updated itself under a chart from before this** has no right to give it: its
   target offers no namespace access until `helm upgrade`, which the agent notices by itself.
@@ -504,7 +590,7 @@ The agent watches what it made. A deleted object is applied again on the next ev
 and so is a deleted namespace with everything in it. A watch that starts again lists
 what it watches and applies what drifted meanwhile. A cluster
 whose applications do not change sees no write from the agent. Objects that carry an
-environment's label and are no longer wanted are removed.
+app's label and are no longer wanted are removed.
 
 The agent's records are Secrets of `telo-state`. One record is one Secret, or one
 Secret naming immutable Secrets of its content when it is larger than one Secret may
@@ -566,7 +652,7 @@ from a volume copy's pods (`deploy.telo.run/role: copy` in a namespace of
 (`deploy.telo.run/role: session-slot` in a namespace of `deploy.telo.run/role: session`, see
 [Session containers](#session-containers)) alone, every one of those namespaces labelled
 `deploy.telo.run/install: <helm release>` too.
-It also admits ports 20000 to 29999, where the agent holds the connections of environments that [sleep](scale-to-zero.md#kubernetes), from the routing layer's data plane and `telo-edge` alone. The applications that claim from an
+It also admits ports 20000 to 29999, where the agent holds the connections of apps that [sleep](scale-to-zero.md#kubernetes), from the routing layer's data plane and `telo-edge` alone. The applications that claim from an
 offering reach the ports of that offering there by a policy the agent keeps beside this one (see
 [Need offerings](#need-offerings)).
 The agent answers there only the address of a preparation pod it knows to be running,
@@ -668,7 +754,7 @@ wildcard above it, or none (that listener holds the certificate; the agent reads
 tends); on Ingress, `certificates.external`
 (with `routing.ingressTlsSecret`, a Secret whose certificate covers `*.<base domain>`), a
 `certificates.dns01Issuer` for a public base domain, or a `certificates.internalIssuer` for one no
-public authority vouches for. `routing.mode: none`, an HTTP-01 issuer alone, or an environment
+public authority vouches for. `routing.mode: none`, an HTTP-01 issuer alone, or an app
 routing `*.<base domain>` itself leaves it unavailable, naming the value to set. Capability `shares`
 is judged the same way.
 
@@ -696,7 +782,7 @@ neither capability is available, and `telo-edge` with them where no forward need
 
 ## Routing
 
-`routing.mode` decides which layer routes an environment's hosts:
+`routing.mode` decides which layer routes an app's hosts:
 
 | Mode | Routes on |
 | --- | --- |
@@ -715,7 +801,7 @@ error: routing.mode auto found two usable layers, IngressClass nginx and Gateway
 Both layers route `http` ports. `https` and `grpc` ports are routed by Ingress alone,
 through the annotation `nginx.ingress.kubernetes.io/backend-protocol`, which ingress-nginx
 reads; on a Gateway such a host is refused, with that reason. A Gateway's listener must admit
-routes from the `telo-app-*` namespaces and from `telo-edge`. The route objects of `telo-edge`
+routes from the `telo-stage-*` and `telo-app-*` namespaces and from `telo-edge`. The route objects of `telo-edge`
 are named after the Service they lead to: `router` for the session hosts, `proxy-…` for the proxy's.
 
 **A deployment keeps the protocol it rolled out with.** An agent up to 0.9.0 routed every port
@@ -726,7 +812,7 @@ refused. An Ingress is of one protocol, and the old one is removed before the ne
 a controller may refuse two that name one host. So the one deployment that changes a port's
 protocol leaves its host unrouted for a moment.
 
-**Timeouts.** An environment that [scales to zero](scale-to-zero.md#timeouts-in-front-of-the-app)
+**Timeouts.** An app that [scales to zero](scale-to-zero.md#timeouts-in-front-of-the-app)
 holds its first connection until the app is ready, which a routing layer's own timeout may cut
 short: Envoy Gateway after 15 seconds, ingress-nginx after 60. The agent sets none on a route.
 
@@ -740,8 +826,16 @@ ClusterIssuer:
 
 With `certificates.external`, certificates are held outside Telo, and
 `routing.ingressTlsSecret` names a `kubernetes.io/tls` Secret of the agent's namespace.
-Every environment's namespace gets a copy of it. Under a Gateway, the Gateway's listener
+Every namespace of applications gets a copy of it. Under a Gateway, the Gateway's listener
 holds the certificate.
+
+**The Secrets certificates are issued into** are cert-manager's, and are named
+`app-<app label>-tls-<12 hex digits>` in a stage's namespace and `tls-<12 hex digits>` in an app's own. A host
+that passes from one app of a stage to another gets a certificate of the new app's at once. By
+default cert-manager keeps such a Secret, with the certificate and its private key, after the host
+or the app is gone, and the agent does not delete it: in a stage's namespace it stays until that
+goes. Once its host is gone you can delete it. Where cert-manager runs with
+`--enable-certificate-owner-ref`, it goes by itself.
 
 **Route health** is reported apart from whether the application answers. A route is
 `routed` once its layer took it: an Ingress whose controller wrote an address, or an
@@ -773,6 +867,28 @@ back: install the chart with `image.digest`.
 With `update: manual` the agent changes nothing and is reported as unsupported until you
 upgrade its chart. Choose it where a GitOps controller (Argo CD, Flux) owns the
 Deployment: an image the agent set would be reverted at the controller's next sync.
+
+## Upgrading from 0.11.0 or older
+
+One `helm upgrade` of the agent's chart. Apps deployed for the first time after it share
+[their stage's namespace](#one-namespace-for-a-stage). Those already there stay in the namespaces
+they have and are not restarted. An agent that updated itself before its chart was upgraded gives new
+apps a namespace of their own, which they keep.
+
+**There is no way back past this release once an app runs in a stage's namespace.** An agent up to
+0.11.0, as after `helm rollback`, refuses to start and touches nothing:
+
+```console
+$ helm -n telo-agent rollback telo-agent
+Rollback was a success! Happy Helming!
+$ kubectl -n telo-agent logs deploy/telo-agent --previous
+the ledger: runs/env_3KfP7sLm9QwX2vBn5RtZ8c does not read
+```
+
+Running apps run on, and Kubernetes restarts them where they crash. Apps that were
+[scaled to zero](scale-to-zero.md#upgrading-and-going-back), in any namespace, answer nobody until an
+agent of this release or a newer one runs, when the next connection starts each. Upgrade again to
+have it, and turn scale to zero off before you try an older chart or agent.
 
 ## Checks
 
@@ -1036,7 +1152,7 @@ interrupt the control plane. Deployed applications keep running in every case. A
 **Uninstalling** keeps the state claim, the database (the Cluster
 `<release>-control-plane-db`, which goes on running), the encryption key's Secret and everything
 the agent made, so installing again under the same release name
-brings them back; environments that were scaled to zero stay asleep until an agent runs there
+brings them back; apps that were scaled to zero stay asleep until an agent runs there
 (see [Scale to zero](scale-to-zero.md#upgrading-and-going-back)). Argo CD neither prunes nor
 deletes the claim, the Cluster or the key's Secret. To remove everything:
 
@@ -1111,6 +1227,7 @@ chart writes it from its values, so the names are the chart's:
 ```yaml
 kubernetes:
   namespacePrefix: telo
+  stageNamespaces: true                              # the apps of a stage share a namespace
   install: telo-agent                                # <helm release>
   image: { pullSecrets: [acme-pull] }                # what pulls the agent's own image
   relayService: telo-agent-relay                     # <helm release>-relay
@@ -1136,7 +1253,9 @@ The agent's own image, which the checks, the closure store and each preparation'
 and `pack` run, is its pod's, never the configuration's. `image.pullSecrets` and
 `runtimeImage.pullSecrets` name Secrets of the agent's namespace that are copied into
 every namespace running those images. `relayService` is the chart's relay Service, and
-`namespaceRole` the ClusterRole the agent binds in each namespace it makes.
+`namespaceRole` the ClusterRole the agent binds in each namespace it makes. `stageNamespaces` is no
+value of the chart's: it says that the chart's admission policy knows
+[stages' namespaces](#one-namespace-for-a-stage), and without it each new app has one of its own.
 
 The top-level `update` (`automatic` unless set) says whether the agent updates itself.
 

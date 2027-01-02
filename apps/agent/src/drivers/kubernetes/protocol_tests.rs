@@ -262,7 +262,7 @@ async fn the_last_output_of_an_app_that_starts_again_as_it_is_read_is_the_ended_
             world.fake.log(APPLICATIONS, "app-1", "2026-12-07T10:00:02Z", "Error: DATABASE_URL is not set");
             let redactor = Redactor::new(&Inputs { values: Default::default() });
             // What its watch had shown: ended, and not started again yet.
-            let said = last_words(&driver, APPLICATIONS, &pod(0, ended, json!({})), &redactor).await;
+            let said = last_words(&driver, &super::places::Place::Own(super::driver_tests::LABEL.into()), &pod(0, ended, json!({})), &redactor).await;
             assert_eq!(said.as_deref(), Some("Error: DATABASE_URL is not set"));
         })
         .await;

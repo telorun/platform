@@ -1,0 +1,4 @@
+units:
+  apps/control-plane: Fixed
+body: A registry whose token service is busy or failing is reported as unreachable, not
+  as holding nothing there.

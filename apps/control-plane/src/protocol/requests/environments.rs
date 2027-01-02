@@ -180,8 +180,8 @@ pub async fn scale(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
     let limit = limit_of_scale(&target);
     if let Some(asked) = scale_to_zero {
         let why = match (&asked, &limit) {
-            (false, LimitsScaleToZero::Required) => Some("this placement scales every environment to zero"),
-            (true, LimitsScaleToZero::Unavailable) => Some("this placement cannot scale an environment to zero"),
+            (false, LimitsScaleToZero::Required) => Some("this placement scales every app to zero"),
+            (true, LimitsScaleToZero::Unavailable) => Some("this placement cannot scale an app to zero"),
             _ => None,
         };
         if let Some(why) = why {
@@ -204,7 +204,7 @@ pub async fn scale(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
         if let Some(facts) = facts_of(&target)? {
             if environment.memory_mib.saturating_mul(replicas) > facts.capacity.memory_mib {
                 let refusal = Refusal::outcome(OutcomeCode::CapacityExceeded);
-                return Err(refusal.detail("The instances asked for would not fit where the environment runs.").into());
+                return Err(refusal.detail("The instances asked for would not fit where the app runs.").into());
             }
         }
     }
@@ -228,7 +228,7 @@ pub async fn scale(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
 
 pub async fn suspend(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
     let environment = call.scope.environment()?;
-    finish_queued(tx, &environment.id, DeploymentStatus::Canceled, "The environment was suspended.").await?;
+    finish_queued(tx, &environment.id, DeploymentStatus::Canceled, "The app was suspended in this stage.").await?;
     let mut next = environment.clone();
     next.suspended = true;
     // Nothing runs, asleep or not.
@@ -294,7 +294,7 @@ pub async fn delete(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
     if !purge && environment.deleted_at.is_some() {
         return get(tx, call).await;
     }
-    refuse_held(tx, "id", &environment.id, "The environment holds the need offering").await?;
+    refuse_held(tx, "id", &environment.id, "The app in this stage holds the need offering").await?;
     let (view, action) = if purge {
         let mut view = environment_view(tx, environment).await?;
         view.deleted_at = Some(instant(environment.deleted_at.unwrap_or(tx.now)));

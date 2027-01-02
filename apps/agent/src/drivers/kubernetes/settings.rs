@@ -20,6 +20,9 @@ const CLOSURE_STORE_SIZE: &str = "20Gi";
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub namespace_prefix: String,
+    /// Whether the apps of a stage share a namespace, which the chart's rules have to know of: one from before it
+    /// writes nothing here, and there every new app has a namespace of its own.
+    pub stage_namespaces: bool,
     /// The Helm release name, which every namespace the agent makes carries as `deploy.telo.run/install`: the
     /// install's identity, told by the chart and never derived.
     pub install: String,
@@ -67,6 +70,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             namespace_prefix: PREFIX.to_owned(),
+            stage_namespaces: false,
             install: String::new(),
             image: AgentImage::default(),
             own_image: None,
@@ -273,12 +277,12 @@ impl Settings {
         self.namespace_role().map(drop)
     }
 
-    /// Whether a namespace is one the agent makes: `<prefix>-state`, `-closures`, `-edge`, `-app-*`, `-session-*`
-    /// and `-check-a|b|c`, and nothing else.
+    /// Whether a namespace is one the agent makes: `<prefix>-state`, `-closures`, `-edge`, `-app-*`, `-stage-*`,
+    /// `-session-*` and `-check-a|b|c`, and nothing else.
     pub fn owns(&self, namespace: &str) -> bool {
         let Some(rest) = namespace.strip_prefix(&format!("{}-", self.namespace_prefix)) else { return false };
         let below = |prefix: &str| rest.strip_prefix(prefix).is_some_and(|name| !name.is_empty());
-        matches!(rest, "state" | "closures" | "edge" | "check-a" | "check-b" | "check-c") || below("app-") || below("session-")
+        matches!(rest, "state" | "closures" | "edge" | "check-a" | "check-b" | "check-c") || ["app-", "stage-", "session-"].into_iter().any(below)
     }
 
     /// Why a namespace of the agent's own naming that carries another install's label (or none) is not the agent's,
@@ -333,13 +337,18 @@ impl Settings {
         self.namespace("edge")
     }
 
-    /// An environment's, by the label it was given once and for good.
     pub fn session_namespace(&self, id: &str) -> String {
         self.namespace(&format!("session-{id}"))
     }
 
-    pub fn app_namespace(&self, release: &str) -> String {
-        self.namespace(&format!("app-{release}"))
+    /// The one an app has to itself, by the label it was given once and for good.
+    pub fn app_namespace(&self, label: &str) -> String {
+        self.namespace(&format!("app-{label}"))
+    }
+
+    /// The one the apps of a stage share, by what names the stage (`places::stage_namespace`).
+    pub(super) fn stage_namespace(&self, stage: &str) -> String {
+        self.namespace(&format!("stage-{stage}"))
     }
 
     /// One of the network check's three.
@@ -375,7 +384,8 @@ mod tests {
         assert_eq!(images.pull_secrets(true, true), ["agent-pull", "both", "runtime-pull"]);
         assert_eq!(images.pull_secrets(true, false), ["agent-pull", "both"]);
         assert_eq!(images.relay_service.as_deref(), Some("telo-agent-relay"));
-        assert_eq!(images.activator_port_range, None);
+        assert_eq!((&images.activator_port_range, images.stage_namespaces), (&None, false));
+        assert!(of("kubernetes: { stageNamespaces: true }").unwrap().stage_namespaces);
         let ranges = of("kubernetes: { activatorPortRange: 20000-29999, claimantPortRange: 10000-19999 }").unwrap();
         assert_eq!((ranges.activator_port_range, ranges.claimant_port_range), (Some(20_000..=29_999), Some(10_000..=19_999)));
         images.namespace_role = None;
@@ -384,7 +394,7 @@ mod tests {
         assert!(images.required().unwrap_err().contains("kubernetes.install"));
         for (namespace, owned) in [
             ("telo-state", true), ("telo-closures", true), ("telo-edge", true), ("telo-app-shop-x7", true),
-            ("telo-session-s1", true), ("telo-check-b", true), ("telo-check-d", false), ("telo-app-", false),
+            ("telo-stage-acme-production-x7k2p9", true), ("telo-stage-", false), ("telo-session-s1", true), ("telo-check-b", true), ("telo-check-d", false), ("telo-app-", false),
             ("kube-system", false), ("telo-agent", false), ("acme-app-shop", false),
         ] {
             assert_eq!(images.owns(namespace), owned, "{namespace}");
@@ -400,6 +410,7 @@ mod tests {
             ("kubernetes: { routing: { mode: gateway, ingressTlsSecret: t }, gateway: { name: g } }", "listener holds"),
             ("kubernetes: { certificates: { external: true, http01Issuer: le } }", "either held outside"),
             ("kubernetes: { namespacePrefix: Telo }", "/kubernetes/namespacePrefix"),
+            ("kubernetes: { stageNamespaces: always }", "/kubernetes/stageNamespaces"),
             ("kubernetes: { routing: { mode: mesh } }", "/kubernetes/routing/mode"),
             ("kubernetes: { closures: { size: 50GB } }", "/kubernetes/closures/size"),
             ("kubernetes: { activatorPortRange: 20000 }", "/kubernetes/activatorPortRange"),

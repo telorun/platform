@@ -51,7 +51,7 @@ pub async fn delete(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
         // A target with no agent has no machine left to hear from: deleting here is the admin's word for it.
         let agent = "SELECT 1 AS found FROM agents WHERE target_id = ?";
         if awaits_machine(tx, &environment.id).await? && tx.exists(agent, values![&environment.target_id]).await? {
-            let detail = "The environment's machine has not yet said what it runs since the restore. Where that \
+            let detail = "The app's machine has not yet said what it runs since the restore. Where that \
                           machine is gone for good, revoke its target's agent.";
             return Err(attached(detail.to_owned()));
         }

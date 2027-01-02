@@ -1,0 +1,7 @@
+units:
+  apps/studio-server: Added
+body: >-
+  This computer runs apps on telo 0.153.0, which the server bundles.
+
+  - Breaking: an app run on that telo or later reads a need as `needs.<name>`;
+  `resources.<name>` is refused.

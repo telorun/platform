@@ -1,7 +1,7 @@
 //! A volume's copy in a cluster, as its item names it: one task per volume, level-triggered as on a machine
 //! (`machine/copies.rs`), its work on files done by a Job per step in the volume's namespace — `copy-<16 hex of the
 //! volume's id>`, the agent's own image running the hidden `copy` (`copy_steps.rs`), no account token, `restricted`,
-//! the claim at `/volume` — and a Secret of its name it owns, holding its token. The agent decides each step from its
+//! the claim at `/volume`, each named after the app too in its stage's namespace — and a Secret of its name it owns, holding its token. The agent decides each step from its
 //! ledger and the item, makes the Job with the record it holds, admits the Job's pod at the relay, writes each record
 //! the pod keeps to the ledger before it answers, and removes the Job once its pod ended, so a Job killed anywhere is
 //! the same step again from what the ledger and the claim hold. A final round is sent only once no instance mounts
@@ -22,10 +22,10 @@ use super::api::{ApiError, Resource};
 use super::cluster_relay::Reported;
 use super::copy_steps::{CopyStep, TOKEN_DIRECTORY, TOKEN_FILE, VOLUME};
 use super::driver::Kubernetes;
-use super::environments::ClusterRun;
-use super::objects::{claim_name, restricted_container, INSTANCE_USER, VOLUME_ANNOTATION, WORKLOAD, WORKLOAD_LABEL};
+use super::objects::{claim_name, restricted_container, volume_hash, INSTANCE_USER, VOLUME_ANNOTATION};
+use super::places::Place;
 use super::preparation::job_token;
-use super::{COPY_ROLE, MACHINE_LABEL, ROLE_LABEL};
+use super::{APP_LABEL, COPY_ROLE, MACHINE_LABEL, ROLE_LABEL};
 use crate::bounds::{CLUSTER_STEP_CPU_MILLICORES, CLUSTER_STEP_MEMORY_MIB, COPY_JOB_GONE_WITHIN, PREPARATION_POLL, RECONCILE};
 use crate::control_plane::Backoff;
 use crate::ledger::{read_document, write_document, Kind};
@@ -43,13 +43,14 @@ pub struct CopyTask {
     wake: Rc<Notify>,
 }
 
-/// The hash a volume's claim and its copy's Job are named by.
-fn hash_of(volume_id: &str) -> String {
-    claim_name(volume_id).trim_start_matches("volume-").to_owned()
+/// The Job of a volume's copy, and its token's Secret.
+fn job_name(place: &Place, volume_id: &str) -> String {
+    place.named(&format!("copy-{}", volume_hash(volume_id)))
 }
 
-pub fn job_name(volume_id: &str) -> String {
-    format!("copy-{}", hash_of(volume_id))
+/// What selects that Job's pods.
+fn job_pods(volume_id: &str) -> String {
+    format!("{COPY_LABEL}={}", volume_hash(volume_id))
 }
 
 /// Whether `pod` mounts `claim` and has not ended.
@@ -96,12 +97,12 @@ enum JobStep<'a> {
 impl Kubernetes {
     /// The Job of a copy's step, in the volume's namespace; `beside` where it is to run on the node of the instance
     /// that mounts a claim one writer mounts.
-    fn copy_job(&self, namespace: &str, volume_id: &str, what: &JobStep, beside: bool) -> Result<Value, String> {
-        let (name, hash) = (job_name(volume_id), hash_of(volume_id));
+    fn copy_job(&self, place: &Place, volume_id: &str, what: &JobStep, beside: bool) -> Result<Value, String> {
+        let (name, hash) = (job_name(place, volume_id), volume_hash(volume_id));
         let mut arguments = vec![json!("copy"), json!("--volume"), json!(VOLUME)];
         let mut mounts = vec![json!({ "name": "volume", "mountPath": VOLUME }), json!({ "name": "tmp", "mountPath": "/tmp" })];
         let mut volumes = vec![
-            json!({ "name": "volume", "persistentVolumeClaim": { "claimName": claim_name(volume_id) } }),
+            json!({ "name": "volume", "persistentVolumeClaim": { "claimName": claim_name(place, volume_id) } }),
             json!({ "name": "tmp", "emptyDir": {} }),
         ];
         match what {
@@ -118,7 +119,10 @@ impl Kubernetes {
             restricted_container("copy", self.agent_image(), CLUSTER_STEP_MEMORY_MIB, CLUSTER_STEP_CPU_MILLICORES, json!(arguments));
         container["volumeMounts"] = json!(mounts);
         container["terminationMessagePolicy"] = json!("FallbackToLogsOnError");
-        let labels = json!({ MACHINE_LABEL: self.machine, ROLE_LABEL: COPY_ROLE, COPY_LABEL: hash });
+        let mut labels = json!({ MACHINE_LABEL: self.machine, ROLE_LABEL: COPY_ROLE, COPY_LABEL: hash });
+        if place.in_stage().is_some() {
+            labels[APP_LABEL] = json!(place.label());
+        }
         let placement = &self.settings.instances;
         let mut node_selector = json!({ "kubernetes.io/os": "linux" });
         for (key, value) in &placement.node_selector {
@@ -140,7 +144,7 @@ impl Kubernetes {
         if beside {
             // A claim one node mounts at a time: its earlier rounds are read where its instance runs.
             pod["affinity"] = json!({ "podAffinity": { "requiredDuringSchedulingIgnoredDuringExecution": [{
-                "labelSelector": { "matchLabels": { WORKLOAD_LABEL: WORKLOAD } },
+                "labelSelector": { "matchLabels": place.pods() },
                 "topologyKey": "kubernetes.io/hostname",
             }] } });
         }
@@ -154,7 +158,7 @@ impl Kubernetes {
         Ok(json!({
             "apiVersion": "batch/v1", "kind": "Job",
             "metadata": {
-                "name": name, "namespace": namespace, "labels": labels,
+                "name": name, "namespace": place.namespace(&self.settings), "labels": labels,
                 "annotations": { VOLUME_ANNOTATION: volume_id },
             },
             "spec": { "backoffLimit": 0, "template": { "metadata": { "labels": labels }, "spec": pod } },
@@ -218,22 +222,6 @@ impl Kubernetes {
         }
     }
 
-    /// The namespace a volume's environment is or was in.
-    async fn volume_namespace(&self, item: &PresentVolume) -> Result<Option<String>, String> {
-        let holdings = self.holdings()?;
-        let named = holdings.environments.get(&item.environment_id).and_then(|head| head.names).map(|names| names.label);
-        let label = match named {
-            Some(label) => Some(label),
-            None => {
-                let run: Option<ClusterRun> = read_document(holdings.ledger(), Kind::Run, &item.environment_id)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                run.and_then(|run| run.label)
-            }
-        };
-        Ok(label.map(|label| self.settings.app_namespace(&label)))
-    }
-
     async fn copy_step(&self, volume: &str, wake: &Notify) -> Result<Next, String> {
         let holdings = self.holdings()?;
         let unread = |error: crate::ledger::LedgerError| error.to_string();
@@ -243,9 +231,10 @@ impl Kubernetes {
             // Its claim goes with its item: nothing of the copy is left to empty.
             _ => return self.forget_copy(volume, None).await.map(|()| Next::Done),
         };
-        let Some(namespace) = self.volume_namespace(&item).await? else { return Ok(Next::Wait(RECONCILE)) };
+        // Where its environment is or was; its task decides it, and makes the claim.
+        let Some(place) = self.places.get(&item.environment_id) else { return Ok(Next::Wait(RECONCILE)) };
         let Some(copy) = item.copy.clone() else {
-            return self.forget_copy(volume, Some(&namespace)).await.map(|()| Next::Done);
+            return self.forget_copy(volume, Some(&place)).await.map(|()| Next::Done);
         };
         let record: Option<CopyRecord> = read_document(holdings.ledger(), Kind::Copy, volume).await.map_err(unread)?;
         self.show_copy(volume, &copy, record.as_ref());
@@ -259,33 +248,33 @@ impl Kubernetes {
         if !remains {
             return Ok(Next::Wait(RECONCILE));
         }
-        let claim = claim_name(volume);
-        let shown = self.applier.shown(&Resource::persistent_volume_claims(), Some(&namespace), &claim);
+        let claim = claim_name(&place, volume);
+        let shown = self.applier.shown(&Resource::persistent_volume_claims(), Some(&place.namespace(&self.settings)), &claim);
         if shown.is_none() {
             // Its environment's task makes the claim.
             return Ok(Next::Wait(RECONCILE));
         }
-        let mounted = self.mounted(&namespace, &claim).await?;
+        let mounted = self.mounted(&place, &claim).await?;
         if sends && copy.r#final && mounted {
             return Ok(Next::Wait(UNMOUNTED_PAUSE));
         }
         let beside = sends && mounted && item.access == VolumeAccess::SingleWriter;
         let step = CopyStep { copy, record };
-        let progressed = self.copy_job_step(volume, &namespace, &step, beside, wake).await?;
+        let progressed = self.copy_job_step(volume, &place, &step, beside, wake).await?;
         Ok(if progressed { Next::Now } else { Next::Wait(RECONCILE) })
     }
 
     /// Whether a pod of the volume's environment mounts `claim` and has not ended.
-    async fn mounted(&self, namespace: &str, claim: &str) -> Result<bool, String> {
-        let selector = format!("{MACHINE_LABEL}={},{WORKLOAD_LABEL}={WORKLOAD}", self.machine);
-        let listed = self.cluster.list(&Resource::pods(), Some(namespace), &selector).await;
+    async fn mounted(&self, place: &Place, claim: &str) -> Result<bool, String> {
+        let namespace = place.namespace(&self.settings);
+        let listed = self.cluster.list(&Resource::pods(), Some(&namespace), &place.pods_of(&self.machine)).await;
         let listed = listed.map_err(|error| format!("what mounts {claim} cannot be read: {}", error.why()))?;
         Ok(listed.items.iter().any(|pod| mounts(pod, claim)))
     }
 
     /// Removes a copy Job of an earlier step, and waits until it is gone with its pod, so no two write the claim.
-    async fn clear_copy_job(&self, namespace: &str, volume: &str) -> Result<(), String> {
-        let (name, selector) = (job_name(volume), format!("{COPY_LABEL}={}", hash_of(volume)));
+    async fn clear_copy_job(&self, place: &Place, volume: &str) -> Result<(), String> {
+        let (namespace, name, selector) = (&*place.namespace(&self.settings), job_name(place, volume), job_pods(volume));
         let failed = |error: ApiError| format!("the copy's Job {name} of {namespace}: {}", error.why());
         let until = Instant::now() + COPY_JOB_GONE_WITHIN;
         loop {
@@ -308,16 +297,17 @@ impl Kubernetes {
     }
 
     /// Makes a Job of one copy step, follows it to its end and removes it: whether it kept anything.
-    async fn copy_job_step(&self, volume: &str, namespace: &str, step: &CopyStep, beside: bool, wake: &Notify) -> Result<bool, String> {
-        self.clear_copy_job(namespace, volume).await?;
+    async fn copy_job_step(&self, volume: &str, place: &Place, step: &CopyStep, beside: bool, wake: &Notify) -> Result<bool, String> {
+        self.clear_copy_job(place, volume).await?;
+        let namespace = &*place.namespace(&self.settings);
         let what = JobStep::Step { step, relay: self.relay.authority() };
-        let job = self.copy_job(namespace, volume, &what, beside)?;
+        let job = self.copy_job(place, volume, &what, beside)?;
         let made = self.create_copy_job(namespace, &job).await?;
         let labels = json!({ MACHINE_LABEL: self.machine, ROLE_LABEL: COPY_ROLE });
         let token = job_token(&self.cluster, namespace, &made, labels).await;
         let token = token.map_err(|error| format!("the copy's token: {}", error.why()))?;
-        let name = job_name(volume);
-        let followed = self.follow_copy(volume, namespace, step, &token, wake).await;
+        let name = job_name(place, volume);
+        let followed = self.follow_copy(volume, place, step, &token, wake).await;
         self.relay_admission.dismiss(&name);
         if let Err(error) = self.cluster.delete(&Resource::jobs(), Some(namespace), &name, None).await {
             // The next step removes it before it makes its own.
@@ -341,9 +331,8 @@ impl Kubernetes {
 
     /// Follows a copy Job's pod to its end, keeping each record it puts: whether it kept any. A Job its item names no
     /// more is given up.
-    async fn follow_copy(&self, volume: &str, namespace: &str, step: &CopyStep, token: &str, wake: &Notify) -> Result<bool, String> {
-        let name = job_name(volume);
-        let selector = format!("{COPY_LABEL}={}", hash_of(volume));
+    async fn follow_copy(&self, volume: &str, place: &Place, step: &CopyStep, token: &str, wake: &Notify) -> Result<bool, String> {
+        let (namespace, name, selector) = (&*place.namespace(&self.settings), job_name(place, volume), job_pods(volume));
         let control_plane = self.session()?.control_plane.address().to_owned();
         let sends = step.copy.role == CopyRole::Send;
         let mut admitted: Option<(IpAddr, tokio::sync::mpsc::UnboundedReceiver<Reported>)> = None;
@@ -434,16 +423,16 @@ impl Kubernetes {
     }
 
     /// Lets go of a volume's copy: what it left on the claim, where the claim is there still, then its record.
-    async fn forget_copy(&self, volume: &str, namespace: Option<&str>) -> Result<(), String> {
+    async fn forget_copy(&self, volume: &str, place: Option<&Place>) -> Result<(), String> {
         let holdings = self.holdings()?;
         let ledger = holdings.ledger();
         if ledger.read(Kind::Copy, volume).await.map_err(|error| error.to_string())?.is_some() {
-            let claim = claim_name(volume);
-            let claimed = namespace.filter(|namespace| {
-                self.applier.shown(&Resource::persistent_volume_claims(), Some(namespace), &claim).is_some()
+            let claimed = place.filter(|place| {
+                let claims = Resource::persistent_volume_claims();
+                self.applier.shown(&claims, Some(&place.namespace(&self.settings)), &claim_name(place, volume)).is_some()
             });
-            if let Some(namespace) = claimed {
-                self.forget_on_claim(namespace, volume).await?;
+            if let Some(place) = claimed {
+                self.forget_on_claim(place, volume).await?;
             }
             ledger.remove(Kind::Copy, volume).await.map_err(|error| error.to_string())?;
         }
@@ -454,11 +443,12 @@ impl Kubernetes {
     }
 
     /// Runs a Job that empties the claim's `copy/`, to its end.
-    async fn forget_on_claim(&self, namespace: &str, volume: &str) -> Result<(), String> {
-        self.clear_copy_job(namespace, volume).await?;
-        let job = self.copy_job(namespace, volume, &JobStep::Forget, false)?;
+    async fn forget_on_claim(&self, place: &Place, volume: &str) -> Result<(), String> {
+        self.clear_copy_job(place, volume).await?;
+        let job = self.copy_job(place, volume, &JobStep::Forget, false)?;
+        let namespace = &*place.namespace(&self.settings);
         self.create_copy_job(namespace, &job).await?;
-        let (name, selector) = (job_name(volume), format!("{COPY_LABEL}={}", hash_of(volume)));
+        let (name, selector) = (job_name(place, volume), job_pods(volume));
         let ended = loop {
             let pods = self.cluster.list(&Resource::pods(), Some(namespace), &selector).await;
             let pods = pods.map_err(|error| format!("the copy's Job {name}: {}", error.why()))?;

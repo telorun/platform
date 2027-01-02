@@ -30,6 +30,7 @@ use tokio::net::TcpListener;
 use tokio::time::sleep;
 
 use super::objects::restricted_container;
+use super::places::Place;
 use super::settings::Settings;
 use crate::bounds::{
     CLOSURE_STORE_LIST_PAGE, CLOSURE_STORE_PART_STALE, CLUSTER_STEP_CPU_MILLICORES, CLUSTER_STEP_MEMORY_MIB,
@@ -131,9 +132,9 @@ pub fn closure_init_container(image: &str, store: &str, digest: &str, token_secr
     container
 }
 
-/// The Secret of an application's namespace holding the token of a closure it runs.
-pub fn token_secret(namespace: &str, digest: &str, token: &str) -> (String, Value) {
-    let name = format!("closure-{}", hex_of(digest).map_or(digest, |hex| &hex[..16]));
+/// The Secret of an application holding the token of a closure it runs.
+pub fn token_secret(place: &Place, namespace: &str, digest: &str, token: &str) -> (String, Value) {
+    let name = place.named(&format!("closure-{}", hex_of(digest).map_or(digest, |hex| &hex[..16])));
     let secret = json!({
         "apiVersion": "v1", "kind": "Secret", "type": "Opaque", "immutable": true,
         "metadata": { "name": name, "namespace": namespace },

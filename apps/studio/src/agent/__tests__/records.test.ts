@@ -308,6 +308,27 @@ describe("records → transcript", () => {
     });
   });
 
+  it("shows one card for a text call announced before its result", () => {
+    const [, reply] = transcriptFromTurns([
+      {
+        turnId: "t1",
+        status: "finished",
+        error: null,
+        records: [
+          { id: 1, data: { type: "user-message", content: "rename it", model: "m" } },
+          { id: 2, data: { type: "step-finish", finishReason: "stop" } },
+          { id: 3, data: { type: "tool-call", origin: "text", toolCall: { id: "block_1", name: "apply_changes", arguments: {} } } },
+          { id: 4, data: { type: "tool-result", toolResult: { toolCallId: "block_1", name: "apply_changes", origin: "text", content: "wrote a.yaml" } } },
+          { id: 5, data: { type: "finish", finishReason: "stop" } },
+        ],
+      },
+    ]);
+
+    expect((reply as AssistantMessage).parts).toMatchObject([
+      { kind: "tool", tool: { toolCallId: "block_1", state: "done", output: "wrote a.yaml" } },
+    ]);
+  });
+
   it("takes a turn's summary and recorded revert from the records route, and neither while it runs", () => {
     const summary: TurnSummary = {
       files: [

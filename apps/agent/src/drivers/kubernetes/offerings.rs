@@ -1,6 +1,7 @@
-//! **Need offerings in a cluster**: an offering's environment is reached at its Service `app`, an entry for each port
-//! open to the network but the provisioner's, by the claimants' namespaces alone (the policy `offering`), and the
-//! agent calls the provisioner on a pod itself. A claimant's `egress` names the namespaces it claims from, and no
+//! **Need offerings in a cluster**: an offering's environment is reached at its Service, an entry for each port
+//! open to the network but the provisioner's, by its claimants alone (the policy `offering`), and the
+//! agent calls the provisioner on a pod itself. An app in its stage's namespace is named by its pods there, one in a
+//! namespace of its own by that (`Place::peer`). A claimant's `egress` names those it claims from, and no
 //! instance of a version is made before the offerings it claims from admit it. Where the offering sleeps, its
 //! claimants alone reach the activator at that offering's ports: a policy per offering in the agent's own namespace,
 //! `<release>-offering-<16 hex>`, there for as long as somebody claims from what scales to zero, asleep or not. No Node twin.
@@ -20,9 +21,11 @@ use super::api::Resource;
 use super::closure_objects::agent_peer;
 use super::driver::Kubernetes;
 use super::environments::{failed, ClusterEnvironment, ClusterRun, Failure, PUT_IN_PLACE};
-use super::objects::{policy, ServicePort, APP, WORKLOAD, WORKLOAD_LABEL};
+use super::objects::{policy, ServicePort};
+use super::places::{peers, Place};
 use super::pods::ready;
 use super::scale_to_zero::{address_of, lives, runs};
+use super::settings::Settings;
 use super::{AGENT_ROLE, INSTALL_LABEL, ROLE_LABEL};
 use crate::bounds::FETCH_WITHIN;
 use crate::driver::{OfferingView, Offerings};
@@ -53,12 +56,11 @@ pub struct ActivatedPort {
     pub claimed: bool,
 }
 
-/// What admits `claimants`, namespaces of this install, to the agent's pod at the activator's `ports` of one offering.
+/// What admits `claimants`, in namespaces of this install, to the agent's pod at the activator's `ports` of one offering.
 /// It is the relay Service's, of the uid `owner`, and goes with it.
-fn activator_policy(own_namespace: &str, install: &str, service: &str, owner: &str, name: &str, claimants: &[String], ports: &BTreeSet<u16>) -> Value {
-    let from = claimants.iter().map(|claimant| {
-        json!({ "namespaceSelector": { "matchLabels": { "kubernetes.io/metadata.name": claimant, INSTALL_LABEL: install } } })
-    });
+fn activator_policy(own_namespace: &str, settings: &Settings, owner: &str, name: &str, claimants: &[Place], ports: &BTreeSet<u16>) -> Value {
+    let (install, service) = (settings.install.as_str(), settings.relay_service.as_deref().unwrap_or_default());
+    let from = claimants.iter().map(|claimant| claimant.peer(settings, Some(install)));
     let ports = ports.iter().map(|port| json!({ "protocol": "TCP", "port": port }));
     let mut admits = policy(
         own_namespace,
@@ -71,12 +73,6 @@ fn activator_policy(own_namespace: &str, install: &str, service: &str, owner: &s
     );
     admits["metadata"]["ownerReferences"] = json!([{ "apiVersion": "v1", "kind": "Service", "name": service, "uid": owner }]);
     admits
-}
-
-/// The namespaces, as the peers of a policy.
-pub fn namespace_peers(namespaces: &[String]) -> Vec<Value> {
-    let peer = |name: &String| json!({ "namespaceSelector": { "matchLabels": { "kubernetes.io/metadata.name": name } } });
-    namespaces.iter().map(peer).collect()
 }
 
 impl ClusterRun {
@@ -178,14 +174,15 @@ impl ClusterRun {
         self.network_ports.get(deployment_id).map(|ports| ports.provisioners.clone()).unwrap_or_default()
     }
 
-    /// Who reaches an offering's instances while `versions` run: the agent its provisioner's port, and the claimants'
-    /// namespaces the others.
+    /// Who reaches an offering's instances while `versions` run: the agent its provisioner's port, and the claimants
+    /// the others.
     pub(super) fn offering_policy(
         &self,
-        namespace: &str,
+        place: &Place,
+        settings: &Settings,
         versions: &[&Version],
         agent: &super::closure_objects::AgentPlace,
-        claimants: &[String],
+        claimants: &[Place],
     ) -> Value {
         let (mut called, mut claimed) = (BTreeSet::new(), BTreeSet::new());
         for version in versions {
@@ -201,13 +198,13 @@ impl ClusterRun {
         if !claimed.is_empty() && !claimants.is_empty() {
             let protocol = |udp: bool| if udp { "UDP" } else { "TCP" };
             let ports: Vec<Value> = claimed.iter().map(|(port, udp)| json!({ "protocol": protocol(*udp), "port": port })).collect();
-            ingress.push(json!({ "from": namespace_peers(claimants), "ports": ports }));
+            ingress.push(json!({ "from": peers(settings, claimants), "ports": ports }));
         }
         policy(
-            namespace,
-            "offering",
+            &place.namespace(settings),
+            &place.named("offering"),
             json!({
-                "podSelector": { "matchLabels": { WORKLOAD_LABEL: WORKLOAD } },
+                "podSelector": { "matchLabels": place.pods() },
                 "policyTypes": ["Ingress"],
                 "ingress": ingress,
             }),
@@ -245,7 +242,7 @@ impl ClusterEnvironment {
     /// connections at, for as long as somebody claims from it and it scales to zero, or is still led there.
     pub(super) async fn admit_to_activator(&self, environment: &PresentEnvironment, run: &ClusterRun) -> Result<(), String> {
         let driver = &self.driver;
-        let claimants: Vec<String> = match driver.scales(environment) || !driver.activator.listens(&self.id).is_empty() {
+        let claimants: Vec<Place> = match driver.scales(environment) || !driver.activator.listens(&self.id).is_empty() {
             true => driver.claimants_of(&self.id)?.into_values().collect(),
             false => Vec::new(),
         };
@@ -263,7 +260,7 @@ impl ClusterEnvironment {
         self.admit_at(run, false, &[], &BTreeSet::new()).await
     }
 
-    async fn admit_at(&self, run: &ClusterRun, offers: bool, claimants: &[String], ports: &BTreeSet<u16>) -> Result<(), String> {
+    async fn admit_at(&self, run: &ClusterRun, offers: bool, claimants: &[Place], ports: &BTreeSet<u16>) -> Result<(), String> {
         let driver = &self.driver;
         // One that never held an offering has none to take away.
         if !driver.leads_claimants() || !(offers || !run.claimed_ports.is_empty()) {
@@ -276,9 +273,8 @@ impl ClusterEnvironment {
         let admitted = match claimants.is_empty() || ports.is_empty() {
             true => driver.applier.forget(&name).await,
             false => {
-                let service = driver.settings.relay_service.as_deref().unwrap_or_default();
                 let owner = driver.relay_uid().await?;
-                let object = activator_policy(own, &driver.settings.install, service, &owner, &name, claimants, ports);
+                let object = activator_policy(own, &driver.settings, &owner, &name, claimants, ports);
                 driver.applier.want(&name, std::slice::from_ref(&policies), vec![(policies.clone(), object)]).await
             }
         };
@@ -298,7 +294,7 @@ impl ClusterEnvironment {
         let mut public = environment.routes.iter().filter(|route| route.r#use == RouteUse::Address);
         match public.any(|route| provisioners.contains(&route.port)) {
             true => {
-                let message = "The addresses of this environment could not be routed.";
+                let message = "The addresses of the app in this stage could not be routed.";
                 Err(failed(OutcomeCode::RoutingUnavailable, message, PROVISIONER_PORT_UNROUTED))
             }
             false => Ok(()),
@@ -326,7 +322,7 @@ impl ClusterEnvironment {
         match left(rolling.since.max(self.began), FETCH_WITHIN) {
             Some(left) => Ok(Some(left)),
             None => {
-                let detail = format!("the environment {offering}, whose offering it claims from, does not admit it yet");
+                let detail = format!("the offering's app ({offering}), which it claims from, does not admit it yet");
                 Err(failed(OutcomeCode::ApplyFailed, PUT_IN_PLACE, detail))
             }
         }
@@ -349,19 +345,20 @@ impl ClusterEnvironment {
         let pods = self.pods();
         let mut ready = pods.iter().filter(|pod| lives(pod) && runs(pod, &serving.deployment) && ready(pod).is_some());
         let provisioner = match (ports.next().flatten(), ports.next()) {
-            _ if environment.suspended => Err("The offering's environment is suspended.".to_owned()),
+            _ if environment.suspended => Err("The offering's app is suspended.".to_owned()),
             (Some(port), None) => ready.find_map(address_of).map(|address| SocketAddr::new(address, port)).ok_or_else(|| {
                 match run.asleep.as_ref().map(|asleep| &asleep.failure) {
                     Some(Some(failure)) => {
-                        format!("The offering's environment is asleep, and could not be started: {}", failure.message)
+                        format!("The offering's app is asleep, and could not be started: {}", failure.message)
                     }
-                    Some(None) => "The offering's environment is asleep, and is started for this.".to_owned(),
-                    None => "No instance of the offering's environment is ready.".to_owned(),
+                    Some(None) => "The offering's app is asleep, and is started for this.".to_owned(),
+                    None => "No instance of the offering's app is ready.".to_owned(),
                 }
             }),
             _ => Err(format!("The version that serves declares no single {PROVISIONER_PROTOCOL} port.")),
         };
-        let host = format!("{APP}.{}.svc", self.driver.settings.app_namespace(run.label.as_deref()?));
+        let place = run.place.as_ref()?;
+        let host = format!("{}.{}.svc", place.app(), place.namespace(&self.driver.settings));
         let at = |port: Claimable| {
             let claimed = run.claimed_ports.get(port.name)?;
             Some((port.name.clone(), Address { host: host.clone(), port: claimed.port }))
@@ -387,16 +384,16 @@ impl Kubernetes {
         Some(json!({ "to": [agent_peer(&self.agent_place())], "ports": ports }))
     }
 
-    /// The claimants of an environment's offering here, each with its namespace.
-    pub(super) fn claimants_of(&self, id: &str) -> Result<BTreeMap<String, String>, String> {
+    /// The claimants of an environment's offering here, each with where it is: one of which nothing was made yet is none.
+    pub(super) fn claimants_of(&self, id: &str) -> Result<BTreeMap<String, Place>, String> {
         let claimants = self.holdings()?.claimants().remove(id).unwrap_or_default();
-        Ok(claimants.into_iter().filter_map(|id| Some((id.clone(), self.namespace_of(&id)?))).collect())
+        Ok(claimants.into_iter().filter_map(|id| Some((id.clone(), self.place_of(&id)?))).collect())
     }
 
-    /// The namespaces of the offerings an environment claims from here.
-    pub(super) fn claimed_from(&self, id: &str) -> Result<Vec<String>, String> {
+    /// Where the offerings an environment claims from here are.
+    pub(super) fn claimed_from(&self, id: &str) -> Result<Vec<Place>, String> {
         let claimed = self.holdings()?.claimed_by(id);
-        Ok(claimed.iter().filter_map(|id| self.namespace_of(id)).collect())
+        Ok(claimed.iter().filter_map(|id| self.place_of(id)).collect())
     }
 
     /// Takes how an offering's environment stands; `None` for one that is none, or is gone.

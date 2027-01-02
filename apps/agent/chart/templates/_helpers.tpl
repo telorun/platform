@@ -169,7 +169,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
      `controlPlane`. */}}
 {{- define "telo-agent.config" -}}
 {{- $v := .Values -}}
-{{- $kubernetes := dict "namespacePrefix" $v.namespacePrefix "install" .Release.Name "relayService" (printf "%s-relay" .Release.Name) "namespaceRole" (printf "%s-namespace" .Release.Name) "confinementPolicy" (printf "%s-confinement" .Release.Name) "activatorPortRange" (include "telo-agent.activatorPortRange" .) "claimantPortRange" (include "telo-agent.claimantPortRange" .) -}}
+{{- $kubernetes := dict "namespacePrefix" $v.namespacePrefix "stageNamespaces" true "install" .Release.Name "relayService" (printf "%s-relay" .Release.Name) "namespaceRole" (printf "%s-namespace" .Release.Name) "confinementPolicy" (printf "%s-confinement" .Release.Name) "activatorPortRange" (include "telo-agent.activatorPortRange" .) "claimantPortRange" (include "telo-agent.claimantPortRange" .) -}}
 {{- $sections := dict
   "image" (dict "pullSecrets" $v.image.pullSecrets)
   "instances" (dict "architecture" $v.instances.architecture "nodeSelector" $v.instances.nodeSelector "tolerations" $v.instances.tolerations "runtimeClassName" $v.instances.runtimeClassName)
@@ -194,7 +194,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{/* A CEL test that the string expression `var` is a namespace of the agent's grammar. */}}
 {{- define "telo-agent.allowedNamespace" -}}
 {{- $prefix := .root.Values.namespacePrefix -}}
-({{ .var }} in [{{ range $index, $suffix := list "state" "closures" "edge" "check-a" "check-b" "check-c" }}{{ if $index }}, {{ end }}'{{ $prefix }}-{{ $suffix }}'{{ end }}] || {{ .var }}.startsWith('{{ $prefix }}-app-') || {{ .var }}.startsWith('{{ $prefix }}-session-'))
+({{ .var }} in [{{ range $index, $suffix := list "state" "closures" "edge" "check-a" "check-b" "check-c" }}{{ if $index }}, {{ end }}'{{ $prefix }}-{{ $suffix }}'{{ end }}] || {{ .var }}.startsWith('{{ $prefix }}-app-') || {{ .var }}.startsWith('{{ $prefix }}-stage-') || {{ .var }}.startsWith('{{ $prefix }}-session-'))
 {{- end -}}
 
 {{/* A CEL test that the namespace object `var` carries this install's label: the Helm release name. */}}

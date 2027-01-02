@@ -240,7 +240,7 @@ export function RegisterOfferingForm({
         }}
       />
       <Choice
-        label="Environment"
+        label="Stage"
         value={environment}
         disabled={busy || environments.environments.length === 0}
         options={environments.environments.map((one) => ({

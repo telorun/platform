@@ -250,7 +250,7 @@ impl NeedClaims {
     async fn callable(&self, environment: &str, turn: &mut Turn, wake: &Notify) -> Result<Callable, Option<String>> {
         if !self.context.holdings.environments.get(environment).is_some_and(|head| head.present) {
             *turn = Turn::default();
-            return Err(Some("The target does not run the offering's environment.".to_owned()));
+            return Err(Some("The target does not run the offering's app.".to_owned()));
         }
         if turn.environment != environment {
             *turn = Turn { environment: environment.to_owned(), ..Turn::default() };
@@ -260,7 +260,7 @@ impl NeedClaims {
         }
         let Some(view) = self.view(environment) else {
             turn.give_up();
-            return Err(Some("The offering's environment has served no provisioner here yet.".to_owned()));
+            return Err(Some("The offering's app has served no provisioner here yet.".to_owned()));
         };
         let at = match (&view.provisioner, &view.addresses) {
             (Ok(at), Some(_)) => *at,
@@ -270,7 +270,7 @@ impl NeedClaims {
             }
             (_, None) => {
                 turn.give_up();
-                return Err(Some("The addresses of the offering's environment are not known yet.".to_owned()));
+                return Err(Some("The addresses of the offering's app are not known yet.".to_owned()));
             }
         };
         if turn.permit.is_none() {

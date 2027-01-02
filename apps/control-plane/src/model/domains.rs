@@ -201,7 +201,7 @@ async fn assignable(
     let bases: Vec<BaseDomainRow> = select(tx, base, values![&environment.target_id]).await?;
     let label = bases.iter().find_map(|base| domain.strip_suffix(&base.domain)?.strip_suffix('.'));
     let Some(label) = label.filter(|label| !label.contains('.') && !label.contains('*')) else {
-        return Err(unassignable(pointer, "domain_not_found", "The environment has no such domain.").into());
+        return Err(unassignable(pointer, "domain_not_found", "The app has no such domain in this stage.").into());
     };
     fits(need, domain, r#use, pointer)?;
     if domain == own_host(host) || reserved_under_base_domain(tx, label, &environment.id).await? {
@@ -209,7 +209,7 @@ async fn assignable(
     }
     match held {
         Some(held) if held.environment_id != environment.id => {
-            Err(address_in_use("The name is another environment's.").into())
+            Err(address_in_use("The name belongs to another app in a stage.").into())
         }
         Some(held) if held.need != need.need => {
             Err(unassignable(pointer, "assigned_to_other_need", "The name is another need's.").into())

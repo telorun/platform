@@ -1,7 +1,6 @@
 import {
   editDeployMarker,
   isExactTeloVersion,
-  normalizeControlPlane,
   readWorkspaceConfig,
   resolveDeployTarget,
   teloVersionFor,
@@ -9,6 +8,7 @@ import {
   type DeploySettings,
   type TeloSettings,
 } from "@telorun/analyzer";
+import { sameAddress } from "@telorun/deploy-protocol";
 
 export const WORKSPACE_MARKER = "telo-workspace.yaml";
 
@@ -62,9 +62,7 @@ export function deployEnvironments(settings: DeploySettings | undefined, remoteS
 
 /** Whether two control plane addresses are one, in the spelling the marker keeps. */
 export function sameControlPlane(a: string, b: string): boolean {
-  const left = normalizeControlPlane(a);
-  const right = normalizeControlPlane(b);
-  return "url" in left && "url" in right && left.url === right.url;
+  return sameAddress(a, b);
 }
 
 /**

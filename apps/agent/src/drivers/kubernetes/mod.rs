@@ -1,6 +1,7 @@
-//! Kubernetes: the agent runs in a pod of the cluster it drives, and nowhere else. A deployed environment is a
-//! namespace of its own under the `restricted` Pod Security standard, holding a Deployment (`maxUnavailable: 0`)
-//! or, where a volume is written by one instance alone, a StatefulSet of one replica; objects are applied
+//! Kubernetes: the agent runs in a pod of the cluster it drives, and nowhere else. The apps of a stage share a
+//! namespace under the `restricted` Pod Security standard, and one that was there before, or has namespace access, has
+//! one of its own (`places.rs`); each is a Deployment (`maxUnavailable: 0`) or, where a volume is written by one
+//! instance alone, a StatefulSet of one replica; objects are applied
 //! server-side, and only where they drifted (`apply.rs`). The ledger is Secrets (`secret_store.rs`), routing an
 //! Ingress or a Gateway API route (`routing.rs`). The `Driver` is `driver.rs`, each environment a task of
 //! `environments.rs`. Nothing here is known elsewhere. No Node twin.
@@ -34,7 +35,10 @@ pub mod objects;
 pub mod offerings;
 #[cfg(test)]
 mod offerings_tests;
+#[cfg(test)]
+mod own_namespace_tests;
 pub mod pod_output;
+pub mod places;
 pub mod pods;
 pub mod preparation;
 pub mod preparation_steps;
@@ -56,6 +60,9 @@ pub mod session_objects;
 mod session_tests;
 pub mod sessions;
 pub mod settings;
+pub mod stage_namespaces;
+#[cfg(test)]
+mod stage_namespaces_tests;
 pub mod state;
 pub mod stored_closures;
 pub mod superseded_routes;
@@ -70,10 +77,17 @@ pub const APPLIED_HASH: &str = "deploy.telo.run/applied-hash";
 pub const MACHINE_LABEL: &str = "deploy.telo.run/machine";
 /// On every namespace the agent makes and on its own pod: the Helm release name, which says whose a namespace is.
 pub const INSTALL_LABEL: &str = "deploy.telo.run/install";
-/// What an applied object belongs to (`app-<release>`, `check`), which pruning goes by.
+/// What an applied object belongs to (`app-<label>`, `stage-<16 hex>`, `edge`), which pruning goes by.
 pub const SCOPE_LABEL: &str = "deploy.telo.run/scope";
 /// What a thing is, as on a machine.
 pub const ROLE_LABEL: &str = "deploy.telo.run/role";
+/// On everything that runs of an app in its stage's namespace: the app's label.
+pub const APP_LABEL: &str = "deploy.telo.run/app-label";
+/// On a stage's namespace: the slugs of its project and of the stage, which a rename changes, and the stage's id, by
+/// which the namespace is found.
+pub const PROJECT_LABEL: &str = "deploy.telo.run/project";
+pub const STAGE_LABEL: &str = "deploy.telo.run/stage";
+pub const STAGE_ID_LABEL: &str = "deploy.telo.run/stage-id";
 /// The roles of the pods the agent's NetworkPolicies name: the agent's own (the chart labels it so), the closure
 /// store's, a preparation's, a volume copy's and the proxy's.
 pub const AGENT_ROLE: &str = "agent";
@@ -82,7 +96,7 @@ pub const PREPARATION_ROLE: &str = "preparation";
 pub const COPY_ROLE: &str = "copy";
 /// The cluster's proxy, in `<prefix>-edge`.
 pub const PROXY_ROLE: &str = "proxy";
-/// The environment's id, which a label cannot hold.
+/// On a namespace of an app's own: its environment's id, which a label cannot hold.
 pub const ENVIRONMENT_ANNOTATION: &str = "deploy.telo.run/environment";
 /// On the agent's own pod template: its image, by digest, which the pod reads back through the downward API, and
 /// the release that image is.

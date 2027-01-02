@@ -21,14 +21,15 @@ metadata:
     (10 / 8 = 1), while the agent's own calls keep the configured effort.
     Truncating the turn that holds a summary removes the summary, so the next
     turn summarizes again from the one before it. A branch remaps the summary it
-    copies onto its own turns and continues from it.
+    copies onto its own turns and continues from it. A call whose arguments could
+    not be read is summarized as the model is sent it, with empty arguments.
 imports:
   App: oci://ghcr.io/telorun/app@0.12.1#sha256-wH6E93o9pdEsGmLb0x1S7uMdBUXr7GdtrqveTdKSAdE
-  Fs: oci://ghcr.io/telorun/fs@0.17.1#sha256-yTpLX4hliPcCTwkwKi3U_KakbMIsogUa_P33JiT13PM
+  Fs: oci://ghcr.io/telorun/fs@0.17.2#sha256-A01iAcFEKhOd9SG4LoA-TbdW1cxjZA3ErB881EiW5JE
   HttpClient: oci://ghcr.io/telorun/http-client@0.30.0#sha256-xtS3fDpBsmyIZo7WgMoNlYLMldA3GcG225wKWN_rBwI
-  Sse: oci://ghcr.io/telorun/sse-codec@0.19.0#sha256-s_uF7fi4J7ZATdYgeIRhAXhbX7QMp7FeK4jeAvnBMcE
+  Sse: oci://ghcr.io/telorun/sse-codec@0.20.0#sha256-u_YRW9LqZgaacHTlrKkshRuk6ZQc7sxcm3j1Ay2pRgU
   Stream: oci://ghcr.io/telorun/stream@0.16.1#sha256-cu9FmcehPfL9yfZDpgh4eweuN9mW1OpbZyJRTNAj1kY
-  Assert: oci://ghcr.io/telorun/assert@0.26.2#sha256-FTuCbnqsYdPSL8wys7tsoOPJ_ohQNQCx0OPA1LUct3g
+  Assert: oci://ghcr.io/telorun/assert@0.26.3#sha256-5ZiF6dfMgkl64MzudBUV5OZZTz4RuEchm8M-FDZzBjY
 variables:
   scratch:
     env: CHAT_TEST_CONTEXT_COMPACTION_SCRATCH
@@ -494,3 +495,31 @@ steps:
               fContinued: [ 200, finished, [ ERR_SUMMARY_INCOMPLETE, stub summary ] ]
               summaryCalls: [ "1 disabled low" ]
               agentCalls: [ "adaptive summarized high" ]
+        # ── a covered turn held a call whose arguments could not be read ─────
+        - name: g
+          invoke: !ref create
+        - name: g1
+          invoke: !ref turn
+          inputs:
+            conversationId: !cel "steps.g.result.id"
+            message: !cel >-
+              'message g1 STUB_CALLS:' + base64Encode(json([{'name': 'list_dir', 'arguments': []}]))
+        - name: g2
+          invoke: !ref turn
+          inputs: { conversationId: !cel "steps.g.result.id", message: message g2 }
+        - name: gSent
+          invoke: !ref call
+          inputs: { url: !interpolate "http://127.0.0.1:${{ ports.http }}/requests"}
+        - name: gRecords
+          invoke: !ref read
+          inputs: { path: !interpolate "/conversations/${{ steps.g.result.id }}/records" }
+        - name: brokenCallSummarized
+          invoke: { kind: Assert.Equals }
+          inputs:
+            actual:
+              statuses: !cel "steps.gRecords.result.body.turns.map(t, t.status)"
+              transcribed: !cel >-
+                steps.gSent.result.body.requests.exists(r,
+                  string(r.instructions).startsWith('You summarize conversations')
+                    && json(r.input).contains('TOOL CALL list_dir {}'))
+            expected: { statuses: [finished, finished], transcribed: true }

@@ -1127,7 +1127,7 @@ impl Deploying {
     /// A deployment once it is over.
     pub async fn settled(&self, deployment: &Value) -> Value {
         let path = format!("deployments/{}", text(deployment, "id"));
-        let until = Instant::now() + Duration::from_secs(90);
+        let until = Instant::now() + DEPLOYED_WITHIN;
         loop {
             let now = self.admin.get(&path).await;
             if now["finishedAt"].is_string() {
@@ -1150,6 +1150,9 @@ impl Deploying {
         settled
     }
 }
+
+/// How long a deployment is given: its first one on a cold engine has its images to load, beside the other tests'.
+pub const DEPLOYED_WITHIN: Duration = Duration::from_secs(90);
 
 pub async fn eventually<F: Future<Output = bool>>(what: &str, mut is_so: impl FnMut() -> F) {
     let until = Instant::now() + Duration::from_secs(30);

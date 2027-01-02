@@ -16,6 +16,7 @@ use super::driver_tests::{
     tear_down, until, view, volume, world, World, APPLICATIONS, ENVIRONMENT, OWN, RELAY, ROLE, VOLUME,
 };
 use super::environments::{pod_failure, ClusterRun};
+use super::places::stage_namespace;
 use super::preparation::tests::AGENT_IMAGE;
 use super::scale_to_zero_tests::{
     activating as activating_parts, agent as activating, connect, held_at, instances, item_with, pods_come_up, slice, sleeps, workload, Loopback,
@@ -27,16 +28,16 @@ use crate::machine::run::{network_ports, Version, PROVISIONER_PROTOCOL};
 
 const FIRST: &str = "dpl_aaaaaaaaaa";
 const SECOND: &str = "dpl_bbbbbbbbbb";
-const CLAIMANT: &str = "env_cccccccccc";
-const CLAIMANT_NAMESPACE: &str = "telo-app-web-k2";
+pub(super) const CLAIMANT: &str = "env_cccccccccc";
+pub(super) const CLAIMANT_NAMESPACE: &str = "telo-app-web-k2";
 const CLAIM: &str = "clm_a0000000";
-const PROJECT: &str = "prj_platform1";
+pub(super) const PROJECT: &str = "prj_platform1";
 
-fn port(name: &str, number: u16, protocol: PortProtocol) -> ApplicationPort {
+pub(super) fn port(name: &str, number: u16, protocol: PortProtocol) -> ApplicationPort {
     ApplicationPort { name: name.into(), port: number, protocol }
 }
 
-fn declared(name: &str, transport: &str, protocol: Option<&str>) -> Value {
+pub(super) fn declared(name: &str, transport: &str, protocol: Option<&str>) -> Value {
     json!({ "name": name, "transport": transport, "exposure": "network", "protocol": protocol })
 }
 
@@ -55,7 +56,7 @@ fn claiming(deployment: Deployment) -> Deployment {
     Deployment { need_claim_ids: Some(claims.into()), ..deployment }
 }
 
-fn environment(desired: &mut Desired) -> &mut PresentEnvironment {
+pub(super) fn environment(desired: &mut Desired) -> &mut PresentEnvironment {
     match &mut desired.deployments[0] {
         DesiredEnvironment::Present(item) => item,
         DesiredEnvironment::Absent(_) => panic!("it is there"),
@@ -71,7 +72,7 @@ fn offering(generation: u64, deployment: &Deployment) -> Desired {
 }
 
 /// The same, with the environment that claims from it and its claim.
-fn claimed(generation: u64, deployment: &Deployment, claimant: &Deployment, claim: DesiredNeedClaim) -> Desired {
+pub(super) fn claimed(generation: u64, deployment: &Deployment, claimant: &Deployment, claim: DesiredNeedClaim) -> Desired {
     let mut desired = offering(generation, deployment);
     let mut item = environment(&mut desired).clone();
     (item.environment_id, item.names.label) = (CLAIMANT.into(), "web-k2".into());
@@ -81,7 +82,7 @@ fn claimed(generation: u64, deployment: &Deployment, claimant: &Deployment, clai
     desired
 }
 
-fn claim() -> DesiredNeedClaim {
+pub(super) fn claim() -> DesiredNeedClaim {
     DesiredNeedClaim::Present(PresentNeedClaim {
         need_claim_id: CLAIM.into(),
         generation: 1,
@@ -101,7 +102,7 @@ fn namespace(name: &str) -> Value {
     json!({ "namespaceSelector": { "matchLabels": { "kubernetes.io/metadata.name": name } } })
 }
 
-fn deployed(driver: &Kubernetes, id: &str) -> bool {
+pub(super) fn deployed(driver: &Kubernetes, id: &str) -> bool {
     driver.environment(id).and_then(|view| view.deployment).is_some_and(|last| last.status == DeploymentProgress::Healthy)
 }
 
@@ -207,7 +208,7 @@ async fn an_offering_only_the_agent_calls_sleeps_and_is_started_by_its_call_and_
             take(&driver, &context, &item(1, &provisioner, true)).await;
             until("it sleeps", || healthy(&driver, FIRST) && sleeps(&driver)).await;
             let why = driver.offering(ENVIRONMENT).unwrap().provisioner.unwrap_err();
-            assert_eq!(why, "The offering's environment is asleep, and is started for this.");
+            assert_eq!(why, "The offering's app is asleep, and is started for this.");
             let calling = driver.calling(ENVIRONMENT);
             until("an instance to call", || driver.offering(ENVIRONMENT).unwrap().provisioner.is_ok()).await;
             until("it is awake", || !sleeps(&driver)).await;
@@ -224,7 +225,7 @@ async fn an_offering_only_the_agent_calls_sleeps_and_is_started_by_its_call_and_
 }
 
 /// What an agent whose chart lets it admit claimants to its activator is opened with.
-async fn leading(world: &World, loopback: Loopback) -> Parts {
+pub(super) async fn leading(world: &World, loopback: Loopback) -> Parts {
     let mut parts = activating_parts(world, AGENT_IMAGE, "telo-agent-x2k8p", &loopback.agent()).await;
     parts.settings = Settings { claimant_port_range: Some(10_000..=19_999), ..parts.settings };
     parts
@@ -244,11 +245,16 @@ fn sleeping(generation: u64, deployment: &Deployment, claimant: Option<&Deployme
 fn offered_and_claimant(world: &World) -> (Deployment, Deployment) {
     let ports = [declared("api", "tcp", Some(PROVISIONER_PROTOCOL)), declared("http", "tcp", None)];
     let (bytes, closure) = closure_declaring("1.0.0", &json!({ "ports": ports }));
-    let (others, claiming) = closure_declaring("2.0.0", &json!({}));
-    world.serves([(bytes, closure.clone()), (others, claiming.clone())]);
+    world.serves([(bytes, closure.clone())]);
     let ports = vec![port("api", 8099, PortProtocol::Tcp), port("http", 8080, PortProtocol::Tcp)];
-    let offered = Deployment { ports, main_port: None, ..deployment(FIRST, &closure) };
-    (offered, self::claiming(Deployment { ports: Vec::new(), main_port: None, ..deployment("dpl_cccccccccc", &claiming) }))
+    (Deployment { ports, main_port: None, ..deployment(FIRST, &closure) }, claimant_of(world))
+}
+
+/// A version of an environment that claims.
+pub(super) fn claimant_of(world: &World) -> Deployment {
+    let (bytes, closure) = closure_declaring("2.0.0", &json!({}));
+    world.serves([(bytes, closure.clone())]);
+    claiming(Deployment { ports: Vec::new(), main_port: None, ..deployment("dpl_cccccccccc", &closure) })
 }
 
 /// The one policy the agent wrote in its own namespace.
@@ -357,6 +363,66 @@ async fn a_claimant_s_connection_starts_what_sleeps_by_a_policy_that_is_there_be
 }
 
 #[tokio::test]
+async fn an_offering_and_its_claimant_are_led_to_each_other_by_their_pods_where_they_are_in_a_stage_s_namespace() {
+    const STAGE: &str = "stg_aaaaaaaaaa";
+    for (loopback, offering_shares, claimant_shares) in [(Loopback(46), true, true), (Loopback(47), true, false), (Loopback(48), false, true)] {
+        let world = world(true).await;
+        pods_come_up(&world, loopback, |_| running(true));
+        let (offered, claimant) = offered_and_claimant(&world);
+        LocalSet::new()
+            .run_until(async {
+                let fake = &world.fake;
+                instances(loopback, FIRST).await.idle.set(1000);
+                let mut parts = leading(&world, loopback).await;
+                parts.settings.stage_namespaces = true;
+                let (driver, context) = agent_of(&world, parts).await;
+                let mut both = sleeping(1, &offered, Some(&claimant));
+                let mut stage = String::new();
+                for (item, shares) in both.deployments.iter_mut().zip([offering_shares, claimant_shares]) {
+                    let DesiredEnvironment::Present(item) = item else { panic!("it is there") };
+                    item.stage_id = shares.then(|| STAGE.to_owned());
+                    stage = stage_namespace(&Settings::default(), &item.names.project, &item.names.stage, STAGE);
+                }
+                take(&driver, &context, &both).await;
+                until("the claimant healthy and the offering asleep", || deployed(&driver, CLAIMANT) && sleeps(&driver)).await;
+
+                // One in a namespace of its own is named by that alone, as before stages had any.
+                let named = |label: &str, shares: bool| match shares {
+                    true => (stage.clone(), format!("app-{label}"), format!("app-{label}-")),
+                    false => (format!("telo-app-{label}"), "app".to_owned(), String::new()),
+                };
+                let peer = |label: &str, shares: bool, install: bool| {
+                    let mut peer = namespace(&named(label, shares).0);
+                    if install {
+                        peer["namespaceSelector"]["matchLabels"]["deploy.telo.run/install"] = json!("acme");
+                    }
+                    if shares {
+                        peer["podSelector"] = json!({ "matchLabels": { "deploy.telo.run/workload": "app", "deploy.telo.run/app-label": label } });
+                    }
+                    peer
+                };
+                let (at, app, prefix) = named("shop-x7", offering_shares);
+                let admits = policy(&world, &at, &format!("{prefix}offering"));
+                assert_eq!(admits["ingress"][1]["from"], json!([peer("web-k2", claimant_shares, false)]));
+                let (claims, _, its) = named("web-k2", claimant_shares);
+                assert_eq!(policy(&world, &claims, &format!("{its}egress"))["egress"][3], json!({ "to": [peer("shop-x7", offering_shares, false)] }));
+                assert_eq!(to_activator(&world).unwrap()["spec"]["ingress"][0]["from"], json!([peer("web-k2", claimant_shares, true)]));
+                let addresses = driver.offering(ENVIRONMENT).unwrap().addresses.unwrap();
+                assert_eq!(addresses["http"], Address { host: format!("{app}.{at}.svc"), port: 8080 });
+
+                // Its connection starts it, by the slice beside its own Service.
+                let slice = || fake.object(&Resource::endpoint_slices(), Some(&at), &format!("{app}-activator"));
+                let leads = slice().unwrap();
+                assert_eq!(leads["metadata"]["labels"]["kubernetes.io/service-name"], *app);
+                let port = leads["ports"][0]["port"].as_u64().unwrap();
+                assert_eq!(connect(format!("{}:{port}", loopback.agent()).parse().unwrap()).await, FIRST);
+                until("it is awake", || !sleeps(&driver) && slice().is_none()).await;
+            })
+            .await;
+    }
+}
+
+#[tokio::test]
 async fn an_offering_whose_claimants_cannot_be_admitted_to_the_activator_runs_on_and_who_claims_anew_waits() {
     let world = world(true).await;
     let loopback = Loopback(44);
@@ -425,7 +491,7 @@ async fn an_offering_that_never_admits_holds_back_a_version_that_claims_from_it_
 const ACCESS_MODULE: &str =
     "./../cache/manifests/oci/ghcr.io/telorun/kubernetes/sha256-04232c9503eeaf28c5d24db378e7c1d8551bfaf2ce8df357cfefc7f7395fe084";
 
-fn access(rules: Value) -> Value {
+pub(super) fn access(rules: Value) -> Value {
     json!({
         "path": "access",
         "type": { "module": ACCESS_MODULE, "name": "NamespaceAccess" },
@@ -437,7 +503,7 @@ fn access(rules: Value) -> Value {
     })
 }
 
-fn rule(resource: &str) -> Value {
+pub(super) fn rule(resource: &str) -> Value {
     json!({ "apiGroups": ["acme.example"], "resources": [resource], "verbs": ["get", "create", "patch", "delete"] })
 }
 
@@ -448,13 +514,13 @@ fn needing(world: &World, number: &str, needs: Value) -> ClosureReference {
 }
 
 /// The API server's endpoints, as it keeps them itself.
-fn api_server_answers(world: &World) {
+pub(super) fn api_server_answers(world: &World) {
     let slice = json!({ "metadata": { "name": "kubernetes" }, "ports": [{ "name": "https", "port": 6443, "protocol": "TCP" }] });
     world.fake.put(&Resource::endpoint_slices(), Some("default"), slice);
 }
 
 /// Lists the projects given namespace access, as an answer with other settings and no other item does.
-fn allow(driver: &Kubernetes, context: &Context, projects: &[&str]) {
+pub(super) fn allow(driver: &Kubernetes, context: &Context, projects: &[&str]) {
     let values = json!({ "namespaceAccess": { "allowedProjectIds": projects } });
     let mut settings = desired(1, None, false).settings;
     settings.values = values.as_object().unwrap().clone();

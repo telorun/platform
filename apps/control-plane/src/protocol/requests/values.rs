@@ -47,7 +47,7 @@ async fn check_total(tx: &Tx<'_>, environment: &str) -> Result<(), Failure> {
         None => 0,
     };
     if total > SAVED_VALUES_BYTES {
-        let message = format!("makes the values the environment saves larger than {SAVED_VALUES_BYTES} bytes");
+        let message = format!("makes the values the app saves in this stage larger than {SAVED_VALUES_BYTES} bytes");
         return Err(Refusal::unprocessable("/body", &message).into());
     }
     Ok(())
@@ -232,7 +232,7 @@ pub async fn set_need(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
             let open = if open.is_empty() { "none".to_owned() } else { open.join(", ") };
             let own = every.iter().any(|one| &one.row.name == offering && one.is_of(&environment.id));
             let message = match own {
-                true => format!("Offering {offering} is this environment's own; open are {open}."),
+                true => format!("Offering {offering} is this app's own; open are {open}."),
                 false => format!("No offering {offering} is open to this project; open are {open}."),
             };
             return Err(Refusal::unprocessable("/body/offering", &message).into());

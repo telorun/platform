@@ -11,7 +11,7 @@ targets:
 ---
 kind: Telo.Value
 metadata: { name: address }
-value: !cel "resources.db.url"
+value: !cel "needs.db.url"
 ---
 kind: Http.Api
 metadata: { name: api }

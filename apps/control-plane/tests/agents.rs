@@ -558,6 +558,40 @@ async fn stored_closure(running: &Running, key: &str) -> bool {
 }
 
 #[tokio::test]
+async fn an_item_names_its_stage_one_published_without_it_included_once_the_control_plane_starts() {
+    let state = support::state_dir();
+    let options = |port| Options { state: Some(state.path().to_owned()), port, ..Options::default() };
+    let running = started(options(None)).await;
+    let port: u16 = running.address.rsplit(':').next().unwrap().parse().unwrap();
+    let mut of = Stepped::start(&running, FakeAgentOptions::default()).await;
+    let one = of.deploy("one").await;
+    let stage = text(&of.environment().await, "stageId");
+    let sent = of.present().clone();
+    assert_eq!(sent.stage_id.as_deref(), Some(stage.as_str()));
+
+    // As a release before this member kept it.
+    let sql = "UPDATE desired_items SET item_json = replace(item_json, ?, '') WHERE kind = 'environment'";
+    run_sql(&running, sql, telo_control_plane::values![format!("\"stageId\":\"{stage}\",")]).await;
+    // And one that cannot be published, ahead of it: of no environment, on a target whose agent is not looked at.
+    enrolled_agent(&of.admin, "spare", FakeAgentOptions::default()).await;
+    let sql = "INSERT INTO desired_items (target_id, kind, id, generation, present, item_json, changed_at_revision, listed, item_bytes) \
+               SELECT targets.id, kind, 'env_', generation, present, item_json, changed_at_revision, listed, item_bytes \
+               FROM desired_items CROSS JOIN targets WHERE kind = 'environment' AND targets.id <> desired_items.target_id";
+    run_sql(&running, sql, telo_control_plane::values![]).await;
+    running.killed().await;
+    let running = started(options(Some(port))).await;
+    of.host = Arc::downgrade(&running.host);
+    of.catch_up().await;
+
+    // Added in place: a higher generation of the same deployment.
+    let upgraded = of.present();
+    assert_eq!((upgraded.stage_id.as_deref(), &upgraded.deployment), (Some(stage.as_str()), &sent.deployment));
+    assert!(upgraded.generation > sent.generation);
+    assert_eq!(of.environment().await["currentDeploymentId"], one["id"]);
+    drop(running);
+}
+
+#[tokio::test]
 async fn a_closure_the_store_lacks_is_taken_back_from_its_agent_as_its_deployment_recorded_it() {
     let state = support::state_dir();
     let options = |port| Options { state: Some(state.path().to_owned()), port, ..Options::default() };

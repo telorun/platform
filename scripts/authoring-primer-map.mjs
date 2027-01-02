@@ -76,8 +76,12 @@ export const primerMap = {
       headings: ["Durable execution — work that survives process death", "Waiting"],
     },
     metrics: {
-      about: "counters, histograms and gauges of the application's own",
-      headings: ["Application metrics — the `metrics` module"],
+      about: "fields of your own on each request's record, and counters, histograms and gauges of the application's own",
+      headings: ["One record per request — put your fields on it", "Application metrics — the `metrics` module"],
+    },
+    charts: {
+      about: "charts, the datasets behind them, dashboards and reports",
+      headings: ["Charts, datasets, dashboards and reports"],
     },
     alerts: {
       about: "an alert manager, notifications, and alerting and recording rules",

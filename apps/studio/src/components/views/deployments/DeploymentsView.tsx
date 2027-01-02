@@ -84,7 +84,7 @@ function Deployments({
         </p>
       ))}
       {state.views.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{name} runs in none of this workspace&apos;s environments yet.</p>
+        <p className="text-sm text-muted-foreground">{name} runs at none of this workspace&apos;s destinations yet.</p>
       ) : (
         state.views.map((view) => <EnvironmentPanel key={view.key} view={view} onChanged={reload} rootDir={context.rootDir} />)
       )}

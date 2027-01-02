@@ -17,7 +17,7 @@ import { slugOf } from "./deploy-block";
 /** Where a deploy goes: a stage of a project. A null stage is the project's default. */
 export interface DeployDestination {
   stage: string | null;
-  /** Null where nothing names it yet. */
+  /** Null where the deploy makes the project. */
   project: string | null;
 }
 
@@ -44,19 +44,24 @@ export interface DeployPlan {
   creation: Creation;
 }
 
-/** The control plane holds several projects and the marker names none: a person picks. */
-export class ProjectChoiceRequired extends Error {
-  constructor(readonly projects: readonly Project[]) {
-    super("The server holds more than one project and telo-workspace.yaml names none.");
-    this.name = "ProjectChoiceRequired";
+/** A project a person named for this deploy, made by it. */
+export interface NewProject {
+  name: string;
+  slug: string;
+}
+
+/** The host refused a new project's slug: another project took it since the list was read. */
+export class ProjectSlugTaken extends DeployRefusal {
+  constructor(readonly slug: string) {
+    super(409, "slug_taken", `The slug ${slug} is taken.`);
   }
 }
 
 export interface PlanInput {
   destination: DeployDestination;
   application: DeployApplication;
-  /** What a project made by this deploy is called. */
-  projectName: string;
+  /** The project to make where the destination names none; null where it names one. */
+  newProject: NewProject | null;
   /** The recorded source paths of the project's apps that this workspace does not hold. */
   missingPaths: (apps: readonly App[]) => Promise<string[]>;
   signal?: AbortSignal;
@@ -103,10 +108,6 @@ export async function planDeploy(client: DeployClient, input: PlanInput): Promis
   let project: Project | null = null;
   if (destination.project !== null) {
     project = (await client.call("getProject", { path: { project: destination.project }, signal })).body;
-  } else {
-    const projects = await listProjects(client, signal);
-    if (projects.length === 1) project = projects[0]!;
-    else if (projects.length > 1) throw new ProjectChoiceRequired(projects);
   }
   const named = application.name;
   const displayName = named.slice(0, 100);
@@ -117,13 +118,14 @@ export async function planDeploy(client: DeployClient, input: PlanInput): Promis
     ...(missingPaths !== undefined ? { missingPaths } : {}),
   });
   if (!project) {
+    if (!input.newProject) throw new Error("No project was chosen to deploy to.");
     return {
       project: null,
       stage: null,
       app: null,
       environment: null,
       creation: {
-        project: { name: input.projectName.slice(0, 100), slug: slugOf(input.projectName), stage: destination.stage },
+        project: { ...input.newProject, stage: destination.stage },
         app: request(),
         environment: true,
       },
@@ -177,18 +179,23 @@ export async function realizePlan(
   if (!project) {
     client.requireFor("createProject");
     const made = creation.project!;
-    project = (
-      await client.call("createProject", {
-        body: {
-          name: made.name,
-          slug: made.slug,
-          ...(placement ? { placement } : {}),
-          ...(made.stage !== null ? { stage: { name: made.stage, slug: made.stage } } : {}),
-        },
-        idempotencyKey: crypto.randomUUID(),
-        signal,
-      })
-    ).body;
+    try {
+      project = (
+        await client.call("createProject", {
+          body: {
+            name: made.name,
+            slug: made.slug,
+            ...(placement ? { placement } : {}),
+            ...(made.stage !== null ? { stage: { name: made.stage, slug: made.stage } } : {}),
+          },
+          idempotencyKey: crypto.randomUUID(),
+          signal,
+        })
+      ).body;
+    } catch (error) {
+      if (error instanceof DeployRefusal && error.code === "slug_taken") throw new ProjectSlugTaken(made.slug);
+      throw error;
+    }
     created.push(`project ${project.slug}`);
   }
   if (creation.stage) {

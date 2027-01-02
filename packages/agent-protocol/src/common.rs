@@ -8,6 +8,9 @@ use crate::shape::{
     List, Reading, Shape, Text, Word, Words, MAX_SAFE_INTEGER,
 };
 
+/// The sentence of the outcome `inputs_missing`, whichever side finds it.
+pub const INPUTS_MISSING: &str = "The app needs values it does not have in this stage.";
+
 /// The generation this crate specifies.
 pub const GENERATION: u64 = 1;
 

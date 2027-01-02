@@ -220,7 +220,7 @@ async fn a_version_running_when_the_limit_arrives_keeps_running_and_says_so_unti
     let back = of.operate("rollback", json!({ "deploymentId": second["id"] })).await;
     assert_eq!(text(&of.settle(&back).await, "status"), "healthy");
     assert_eq!(served(&of).await["code"], "version_not_wakeable");
-    failing(&of, Some(outcome("capacity_exceeded", "There is no room for this where the environment runs.", Some("memory"))));
+    failing(&of, Some(outcome("capacity_exceeded", "There is no room for this where the app runs.", Some("memory"))));
     scaled(&of, json!({ "replicas": 2 })).await.ok();
     of.catch_up().await;
     let now = served(&of).await;

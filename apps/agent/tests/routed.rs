@@ -287,13 +287,18 @@ async fn let_go(environment: &str, before: &[String]) {
 
 /// Writes `file` in the state directory of the instance of an environment that is none of `before`.
 async fn tell(environment: &str, before: &[String], file: &str) {
-    let mut instance = None;
-    eventually("an instance to tell", || {
-        instance = instances_of(environment).into_iter().find(|instance| !before.contains(instance));
-        std::future::ready(instance.is_some())
-    })
-    .await;
-    let found: serde_json::Value = serde_json::from_str(&docker(&["inspect", &instance.unwrap()])).unwrap();
+    let until = Instant::now() + DEPLOYED_WITHIN;
+    let instance = loop {
+        if let Some(instance) = instances_of(environment).into_iter().find(|instance| !before.contains(instance)) {
+            break instance;
+        }
+        if Instant::now() > until {
+            let there = docker(&["ps", "-a", "--format", "{{.Names}} {{.Image}} {{.Status}}"]);
+            panic!("no instance of {environment} to tell but {before:?}, among:\n{there}");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let found: serde_json::Value = serde_json::from_str(&docker(&["inspect", &instance])).unwrap();
     let mounts = found[0]["Mounts"].as_array().unwrap();
     let state = mounts.iter().find(|mount| mount["Destination"] == "/state").unwrap();
     std::fs::write(Path::new(state["Source"].as_str().unwrap()).join(file), "").unwrap();

@@ -1,0 +1,22 @@
+units:
+  apps/agent: Added
+body: >-
+  In a cluster, the apps of a stage share one namespace,
+  `<namespacePrefix>-stage-<project>-<stage>-<6 characters>`, each kept apart from the
+  others in it.
+
+  - An app that runs before the upgrade stays in its namespace and is not restarted; one
+  with namespace access has a namespace of its own.
+
+  - There is no way back to an older agent once an app runs in a stage's namespace: an
+  older agent refuses to start. Turn scale to zero off before trying an older chart.
+
+  - A first deployment that fails leaves the stage's namespace with the cluster's
+  events.
+
+  - Who may use `kubectl` in a stage's namespace reaches every app of the stage.
+
+  - The chart refuses a release namespace beginning `<namespacePrefix>-stage-`.
+
+  - What the agent reports of a deployment, offering or log says "the app" or "the app
+  in this stage", never that the app is an environment.

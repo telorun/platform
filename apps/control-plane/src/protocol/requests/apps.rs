@@ -104,7 +104,7 @@ pub async fn delete(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
     if !purge && app.deleted_at.is_some() {
         return answer(app);
     }
-    refuse_held(tx, "app_id", &app.id, "An environment of the app holds the need offering").await?;
+    refuse_held(tx, "app_id", &app.id, "The app holds, in one of its stages, the need offering").await?;
     let (row, action) = if purge {
         (destroy_app(tx, app).await?, "app.purged")
     } else {

@@ -158,9 +158,9 @@ export function deployFailureMessage(error: NonNullable<PublicationDeploy["error
     case "invalid_stage":
       return "The stage was deleted before the deployment could start. The version is published: deploy it to another stage.";
     case "environment_not_found":
-      return "The application has no environment in that stage. The version is published: a project admin adds the environment in the Telo Cloud console.";
+      return "The application is not in that stage. The version is published: a project admin adds it to the stage in the Telo Cloud console.";
     case "environment_suspended":
-      return "The application is stopped in that stage. The version is published: start the environment in the Telo Cloud console, then deploy it.";
+      return "The application is stopped in that stage. The version is published: start it in the Telo Cloud console, then deploy it.";
     case "insufficient_role":
       return "The stage became protected, and deploying to a protected stage needs the project role admin. The version is published: a project admin can deploy it.";
     case "subscription_ended":

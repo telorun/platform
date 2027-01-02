@@ -130,7 +130,7 @@ impl Agent {
         if options.config.requires_scale_to_zero() && !driver.scales_to_zero() {
             // Going on would leave the limit unenforced in silence.
             return Err(Refusal::other(format!(
-                "limits.scaleToZero is `required`, and driver {named} scales no environment to zero here"
+                "limits.scaleToZero is `required`, and driver {named} scales no app to zero here"
             )));
         }
         let certificates = options.certificates.as_deref();

@@ -95,7 +95,7 @@ pub async fn begin(ledger: &dyn Ledger, asked: Begun) -> Result<Begun, LedgerErr
 pub async fn announced(state: &AgentState, purge: bool) -> Result<String, Refusal> {
     let status = status(state).await?;
     let mut going = vec![format!(
-        "Everything this agent runs on the machine is stopped and removed: {} environments, with their networks, \
+        "Everything this agent runs on the machine is stopped and removed: {} apps, with their networks, \
          images and closures.{}",
         status.environments.len(),
         if status.running { " The agent that runs here does it, and then does nothing more." } else { "" },

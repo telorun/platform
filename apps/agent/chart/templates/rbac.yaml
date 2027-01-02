@@ -92,7 +92,7 @@ rules:
   - apiGroups: [gateway.networking.k8s.io]
     resources: [httproutes]
     verbs: [get, list, watch, create, patch, delete]
-  # What leads the connections of an environment that sleeps to the agent, beside Kubernetes' own.
+  # What leads the connections of an app that sleeps to the agent, beside Kubernetes' own.
   - apiGroups: [discovery.k8s.io]
     resources: [endpointslices]
     verbs: [get, list, watch, create, patch, delete]

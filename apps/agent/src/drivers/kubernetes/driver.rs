@@ -42,11 +42,13 @@ use super::namespace_access::{self, access_need, AccessNeed};
 use super::nodes::{self, Nodes};
 use super::objects::{copied_secrets, CopiedSecret, CLAIM_OFFERING};
 use super::offerings::ActivatedPort;
+use super::places::Place;
 use super::pod_output;
 use super::preparation::{relay_address, upload, Bounds, Preparer, RelayAddress};
 use super::replacement::ClusterReplacement;
 use super::routing::{self, Layer, EDGE_TLS_SECRET};
 use super::settings::{Settings, OWN_IMAGE_VARIABLE};
+use super::stage_namespaces::Places;
 use super::state;
 use super::stored_closures::StoredClosures;
 use super::session_objects::SESSION_ROLE;
@@ -107,8 +109,15 @@ pub enum Gate {
 /// Where a volume's claim is, and why it cannot be had, as its environment's task last read its item.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VolumeStanding {
-    pub namespace: String,
+    /// `None` while it is not decided.
+    pub at: Option<ClaimAt>,
     pub refused: Option<telo_agent_protocol::Outcome>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClaimAt {
+    pub namespace: String,
+    pub name: String,
 }
 
 /// What the cluster is to the driver, read as it opens.
@@ -190,6 +199,8 @@ pub struct Kubernetes {
     preparer: OnceCell<Preparer>,
     pub(super) relay_admission: Arc<Admission>,
     environments: RefCell<BTreeMap<String, Rc<ClusterEnvironment>>>,
+    /// Where each app is, and the namespaces its stage's share (`stage_namespaces.rs`).
+    pub(super) places: Places,
     /// A task per volume whose copy is tended, and what each copy shows of its volume.
     pub(super) copy_tasks: RefCell<BTreeMap<String, CopyTask>>,
     pub(super) copy_shown: RefCell<BTreeMap<String, CopyShown>>,
@@ -399,6 +410,7 @@ impl Kubernetes {
             preparer: OnceCell::new(),
             relay_admission: Arc::default(),
             environments: RefCell::default(),
+            places: Places::default(),
             copy_tasks: RefCell::default(),
             copy_shown: RefCell::default(),
             faults: parts.faults,
@@ -503,7 +515,7 @@ impl Kubernetes {
         self.settings.agent_image().unwrap_or_default()
     }
 
-    /// What an environment's namespace keeps, each kind watched there.
+    /// What a namespace of environments keeps, each kind watched there.
     pub(super) fn application_kinds(&self) -> Vec<Resource> {
         let mut kinds = vec![
             Resource::secrets(),
@@ -693,10 +705,10 @@ impl Kubernetes {
         Ok(why)
     }
 
-    /// The namespace an environment the ledger holds runs in.
-    pub(super) fn namespace_of(&self, id: &str) -> Option<String> {
-        let head = self.holdings().ok()?.environments.get(id).filter(|head| head.present)?;
-        Some(self.settings.app_namespace(&head.names?.label))
+    /// Where an environment that is present here is; `None` while nothing of it was made and that is not decided.
+    pub(super) fn place_of(&self, id: &str) -> Option<Place> {
+        self.holdings().ok()?.environments.get(id).filter(|head| head.present)?;
+        self.places.get(id)
     }
 
     /// The pods of an environment, as its task watches them.
@@ -713,6 +725,7 @@ impl Kubernetes {
         for id in &ids {
             let run: Option<ClusterRun> = read_document(&*self.ledger, Kind::Run, id).await.map_err(failed)?;
             let Some(run) = run else { continue };
+            run.place.iter().for_each(|place| self.places.keep(id, place));
             for port in run.activator_ports.values() {
                 let claimants = self.settings.claimant_port_range.as_ref().is_some_and(|range| range.contains(port));
                 self.ports_of(!claimants).0.borrow_mut().hold(id, *port);
@@ -1029,8 +1042,17 @@ impl Kubernetes {
                 }
                 Err(error) => tracing::warn!(why = error.why(), "the cluster's nodes cannot be read"),
             }
-            if let Err(why) = self.copy_secrets().await {
-                tracing::warn!(why, "the Secrets namespaces are given copies of cannot be read");
+            match self.copy_secrets().await {
+                // What is kept in a stage's namespace waited for them.
+                Ok(()) => {
+                    if self.places.read_copies() {
+                        self.wake_all();
+                    }
+                }
+                Err(why) => {
+                    tracing::warn!(why, "the Secrets namespaces are given copies of cannot be read");
+                    self.places.copies_failed(&why);
+                }
             }
             if let Err(why) = self.keep_relay_endpoint().await {
                 tracing::warn!(why, "the relay does not lead to this agent's pod");
@@ -1231,7 +1253,7 @@ impl Kubernetes {
     }
 
     /// Removes every namespace labelled with this machine but the one the agent's records are in, which the
-    /// teardown forgets last. Without purge an application's namespace that holds a volume's claim stays with its
+    /// teardown forgets last. Without purge a namespace of applications that holds a volume's claim stays with its
     /// claims, everything else of the agent's in it removed.
     async fn remove_everything(&self, purge: bool) -> Result<(), Refusal> {
         let failed = |error: super::api::ApiError| Refusal::other(format!("what the agent made cannot be removed: {}", error.why()));
@@ -1338,7 +1360,8 @@ impl Driver for Kubernetes {
             certificate_hosts: Vec::new(),
             refused_hosts: Vec::new(),
             details,
-            // Each environment is a namespace of its own, under the `restricted` standard, behind deny-all policies.
+            // Each app is under the `restricted` standard, behind deny-all policies, in a namespace it shares with no
+            // other project's or stage's.
             isolated: Some(true),
             sessions: Some(self.session_facts()),
             edge_intermediate_csr: None,
@@ -1495,14 +1518,14 @@ impl Driver for Kubernetes {
         if let Some(refused) = standing.refused {
             return Some(view(VolumeState::Failing, None, Some(refused)));
         }
-        let claim = super::objects::claim_name(id);
-        let shown = self.applier.shown(&Resource::persistent_volume_claims(), Some(&standing.namespace), &claim);
+        let Some(ClaimAt { namespace, name: claim }) = standing.at else { return Some(view(VolumeState::Pending, None, None)) };
+        let shown = self.applier.shown(&Resource::persistent_volume_claims(), Some(&namespace), &claim);
         let Some(shown) = shown else { return Some(view(VolumeState::Pending, None, None)) };
         let capacity = shown.status["capacity"]["storage"].as_str().and_then(|text| nodes::quantity(text, false));
         let mut seen = match shown.status["phase"].as_str() {
             Some("Bound") => view(VolumeState::Ready, capacity, None),
             Some("Lost") => {
-                let detail = format!("the claim {claim} of {} lost the volume it was bound to", standing.namespace);
+                let detail = format!("the claim {claim} of {namespace} lost the volume it was bound to");
                 let lost = outcome(OutcomeCode::StorageUnavailable, "The volume's storage is gone.", Some(detail));
                 return Some(view(VolumeState::Failing, None, Some(lost)));
             }

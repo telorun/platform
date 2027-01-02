@@ -120,7 +120,7 @@ pub async fn attach_volumes(
     let single = directories.iter().find(|directory| directory.access == "single-writer");
     if let (Some(directory), true) = (single, environment.replicas > 1) {
         let detail =
-            format!("{} is single-writer, and the environment runs {} instances", directory.need, environment.replicas);
+            format!("{} is single-writer, and the app in this stage runs {} instances", directory.need, environment.replicas);
         return Ok(Err(outcome(OutcomeCode::StorageSingleWriter, detail)));
     }
     let mut planned = Vec::with_capacity(directories.len());

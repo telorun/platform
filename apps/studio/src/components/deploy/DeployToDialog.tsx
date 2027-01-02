@@ -1,6 +1,7 @@
 import { Loader2 } from "lucide-react";
 import { useEffect, useRef } from "react";
 
+import { SLUG_MAX } from "../../cloud/new-project";
 import { usePageControlPlane } from "../../control-plane/context";
 import type { DeployHosts } from "../../deploy/control-planes";
 import { sameControlPlane } from "../../deploy/deploy-block";
@@ -8,7 +9,13 @@ import { sameControlPlane } from "../../deploy/deploy-block";
 import { creationWords } from "../../deploy/deploy-flow";
 import { NOT_ISOLATED_NOTICE } from "../../deploy/deploy-isolation";
 import type { WorkspaceCommit } from "../../deploy/workspace-commit";
-import { OTHER, useDeployDialog, type DeployContext } from "../../deploy/use-deploy-dialog";
+import {
+  NEW_PROJECT,
+  OTHER,
+  useDeployDialog,
+  type DeployContext,
+  type ProjectField,
+} from "../../deploy/use-deploy-dialog";
 import { Button } from "../ui/button";
 import { ErrorDetail } from "./ErrorDetail";
 import {
@@ -49,7 +56,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
  * from, and the deployment followed to its end. Targets, tokens and removing an app stay in the CLI.
  */
 export function DeployToDialog({ context, open, onOpenChange, onOpenDeployments, hosts }: DeployToDialogProps) {
-  const d = useDeployDialog(context, open, hosts.controlPlanes);
+  const d = useDeployDialog(context, open, hosts);
   const running = d.run.status === "running";
   const finished = d.run.status === "done" || d.run.status === "failed";
   const plan = d.planState.status === "ready" ? d.planState.plan : null;
@@ -123,9 +130,9 @@ export function DeployToDialog({ context, open, onOpenChange, onOpenDeployments,
 
         {d.marker && (d.controlPlanes.length > 0 || d.environments.length > 0) && !finished && (
           <div className="space-y-3">
-            <Field label="Environment">
+            <Field label="Destination">
               <Select value={d.selected} onValueChange={d.select} disabled={running}>
-                <SelectTrigger className="w-full">
+                <SelectTrigger className="w-full" aria-label="Destination">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -188,6 +195,16 @@ export function DeployToDialog({ context, open, onOpenChange, onOpenDeployments,
               </div>
             )}
 
+            {d.projectField && (
+              <ProjectFields
+                field={d.projectField}
+                disabled={running}
+                onChoose={d.chooseProject}
+                onName={d.setProjectName}
+                onSlug={d.setProjectSlug}
+              />
+            )}
+
             <Field label="Deploy">
               <Select value={d.from ?? WORKSPACE} onValueChange={(value) => d.setFrom(value === WORKSPACE ? null : value)} disabled={running}>
                 <SelectTrigger className="w-full">
@@ -223,14 +240,7 @@ export function DeployToDialog({ context, open, onOpenChange, onOpenDeployments,
               // What was read last stays while the next is read, so the dialog keeps its height as a stage is typed.
               <div className={reading ? "opacity-60" : undefined} aria-busy={reading} data-testid="deploy-plan">
                 {shown.status === "failed" ? (
-                  <div className="space-y-2">
-                    <p className="whitespace-pre-wrap text-sm text-destructive">{shown.message}</p>
-                    {shown.projects?.map((project) => (
-                      <Button key={project.id} variant="outline" size="sm" onClick={() => d.chooseProject(project.id)} disabled={reading}>
-                        Use project {project.name}
-                      </Button>
-                    ))}
-                  </div>
+                  <p className="whitespace-pre-wrap text-sm text-destructive">{shown.message}</p>
                 ) : (
                   <div className="space-y-1 text-sm">
                     {creates.length > 0 ? (
@@ -296,6 +306,89 @@ export function DeployToDialog({ context, open, onOpenChange, onOpenDeployments,
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** The project a deploy goes to: the marker's, else one of the server's or one named here. */
+function ProjectFields({
+  field,
+  disabled,
+  onChoose,
+  onName,
+  onSlug,
+}: {
+  field: ProjectField;
+  disabled: boolean;
+  onChoose: (project: string) => void;
+  onName: (name: string) => void;
+  onSlug: (slug: string) => void;
+}) {
+  if (field.kind === "failed") return <p className="whitespace-pre-wrap text-sm text-destructive">{field.message}</p>;
+  if (field.kind !== "unnamed") {
+    return (
+      <Field label="Project">
+        <p className="text-sm" data-testid="deploy-project">
+          {field.kind === "named" ? (field.name ?? field.id) : "Reading the projects…"}
+        </p>
+      </Field>
+    );
+  }
+  const { projects, choice, createRefusal, form, waiting } = field;
+  return (
+    <>
+      {projects.length > 0 && (
+        <Field label="Project">
+          <Select value={choice} onValueChange={onChoose} disabled={disabled}>
+            <SelectTrigger className="w-full" aria-label="Project">
+              <SelectValue placeholder="Choose" />
+            </SelectTrigger>
+            <SelectContent>
+              {projects.map((project) => (
+                <SelectItem key={project.id} value={project.id}>
+                  {project.name}
+                </SelectItem>
+              ))}
+              <SelectItem value={NEW_PROJECT} disabled={createRefusal !== null} description={createRefusal}>
+                New project…
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>
+      )}
+      {projects.length === 0 && createRefusal !== null && <p className="text-sm text-muted-foreground">{createRefusal}</p>}
+      {form && (
+        <div className="space-y-1">
+          <div className="grid grid-cols-2 gap-2">
+            <Field label="Project name">
+              <Input
+                aria-label="Project name"
+                autoComplete="off"
+                value={form.name}
+                maxLength={100}
+                disabled={disabled}
+                onChange={(event) => onName(event.target.value)}
+              />
+            </Field>
+            <Field label="Slug">
+              <Input
+                aria-label="Slug"
+                aria-describedby="deploy-project-slug-hint"
+                aria-invalid={form.slugError !== null}
+                autoComplete="off"
+                value={form.slug}
+                maxLength={SLUG_MAX}
+                disabled={disabled}
+                onChange={(event) => onSlug(event.target.value)}
+              />
+            </Field>
+          </div>
+          <p id="deploy-project-slug-hint" className={form.slugError ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+            {form.slugError ?? "Lowercase letters, digits and hyphens."}
+          </p>
+        </div>
+      )}
+      {waiting && <p className="text-sm text-muted-foreground">{waiting}</p>}
+    </>
   );
 }
 

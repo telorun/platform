@@ -483,7 +483,7 @@ async fn blocked(
     let row = record_move(tx, keys, environment, current, &destination.id, &drain.started_by).await?;
     let error = DeploymentError {
         code: code.to_owned(),
-        message: "The environment cannot be moved where its target is drained to.".to_owned(),
+        message: "The app cannot be moved where its target is drained to.".to_owned(),
         detail: Some(detail.chars().take(DETAIL_CHARACTERS).collect()),
         diagnostics: None,
     };

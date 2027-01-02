@@ -44,10 +44,10 @@ imports:
       # The repo's own CLI, relative to the workspace the tools run in.
       teloProgram: [bun, ../../../../../../../telo/cli/nodejs/bin/telo.ts]
   App: oci://ghcr.io/telorun/app@0.12.1#sha256-wH6E93o9pdEsGmLb0x1S7uMdBUXr7GdtrqveTdKSAdE
-  Fs: oci://ghcr.io/telorun/fs@0.17.1#sha256-yTpLX4hliPcCTwkwKi3U_KakbMIsogUa_P33JiT13PM
+  Fs: oci://ghcr.io/telorun/fs@0.17.2#sha256-A01iAcFEKhOd9SG4LoA-TbdW1cxjZA3ErB881EiW5JE
   HttpClient: oci://ghcr.io/telorun/http-client@0.30.0#sha256-xtS3fDpBsmyIZo7WgMoNlYLMldA3GcG225wKWN_rBwI
   Stream: oci://ghcr.io/telorun/stream@0.16.1#sha256-cu9FmcehPfL9yfZDpgh4eweuN9mW1OpbZyJRTNAj1kY
-  Assert: oci://ghcr.io/telorun/assert@0.26.2#sha256-FTuCbnqsYdPSL8wys7tsoOPJ_ohQNQCx0OPA1LUct3g
+  Assert: oci://ghcr.io/telorun/assert@0.26.3#sha256-5ZiF6dfMgkl64MzudBUV5OZZTz4RuEchm8M-FDZzBjY
 ports:
   http: { env: TELO_TEST_PORT, protocol: http, default: 0 }
   http2: { env: TELO_TEST_PORT_2, protocol: http, default: 0 }

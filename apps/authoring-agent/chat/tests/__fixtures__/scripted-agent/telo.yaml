@@ -21,7 +21,7 @@ imports:
       modelEndpoint: !cel "variables.stubUrl + '/v1'"
       # Stands in for the CLI, whose verdicts are not under test: every check is clean.
       teloProgram: [sh, -c, "echo '{\"ok\":true,\"errorCount\":0,\"warnCount\":0,\"diagnostics\":[]}'"]
-  Fs: oci://ghcr.io/telorun/fs@0.17.1#sha256-yTpLX4hliPcCTwkwKi3U_KakbMIsogUa_P33JiT13PM
+  Fs: oci://ghcr.io/telorun/fs@0.17.2#sha256-A01iAcFEKhOd9SG4LoA-TbdW1cxjZA3ErB881EiW5JE
   Run: oci://ghcr.io/telorun/run@0.39.0#sha256-Oy86lK7tmF9ZoW6ur-Map5fsxTbaMCbeNLN6ht4ziF0
   Stream: oci://ghcr.io/telorun/stream@0.16.1#sha256-cu9FmcehPfL9yfZDpgh4eweuN9mW1OpbZyJRTNAj1kY
 variables:

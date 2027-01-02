@@ -363,7 +363,7 @@ async fn moved_checks(tx: &Tx<'_>, targets: &[String]) -> Result<BTreeMap<String
                 code: "moved_environment".to_owned(),
                 status: TargetCheckStatus::Fail,
                 message: format!(
-                    "The environment {id} ({label}) is bound to this target, and its machine says it runs on {named} \
+                    "The app in a stage {id} ({label}) is bound to this target, and its machine says it runs on {named} \
                      now, which has not reported it since the store was restored. It stays bound here, keeping its \
                      addresses, until {named} reports it, it is deployed again, or it is deleted."
                 ),

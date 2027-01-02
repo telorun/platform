@@ -270,12 +270,12 @@ pub async fn delete(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
     if !bound.is_empty() || staged || volumes {
         let ids: Vec<String> = bound.into_iter().map(|row| row.id).collect();
         let refusal = Refusal::new(ProblemCode::EnvironmentExists);
-        let refusal = refusal.detail("Environments or volumes are on the target, or a stage names it.");
+        let refusal = refusal.detail("Apps or volumes are on the target, or a stage names it.");
         return Err(refusal.with("environmentIds", ids).into());
     }
     if is_destination(tx, &target.id).await? {
         let refusal = Refusal::new(ProblemCode::EnvironmentExists);
-        let refusal = refusal.detail("A drain of another target moves its environments to it.");
+        let refusal = refusal.detail("A drain of another target moves its apps to it.");
         return Err(refusal.with("environmentIds", Vec::<String>::new()).into());
     }
     give_base_domains(tx, &target.id).await?;
@@ -304,7 +304,7 @@ pub async fn delete(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
 pub async fn drain(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
     let target = named(tx, call).await?;
     let body: SetDrain = call.body()?;
-    refuse_held(tx, "target_id", &target.id, "The target holds the environment of the need offering").await?;
+    refuse_held(tx, "target_id", &target.id, "The target holds the app of the need offering").await?;
     drains::drain(tx, &target, &body, &call.caller.principal, call.origin).await?;
     let drained = target_by_id(tx, &target.id).await?.ok_or_else(|| Failure::internal("a target is gone"))?;
     let to = drained.drain_to_target_id.clone();

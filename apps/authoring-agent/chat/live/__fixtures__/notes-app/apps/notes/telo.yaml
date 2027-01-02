@@ -4,8 +4,8 @@ metadata:
   version: 1.0.0
   description: An HTTP API that keeps short text notes.
 imports:
-  Http: oci://ghcr.io/telorun/http-server@0.53.0#sha256-X-fi8H1PDLCIhoQomoRrCSQ79DkSvgCkcwXPCG0XrrE
-  SQLite: oci://ghcr.io/telorun/sqlite@0.20.3#sha256-HwovXkuIEphaPS6elUTH2IVBunlAiN6jarM4-WmQxvo
+  Http: oci://ghcr.io/telorun/http-server@0.54.1#sha256-g_yiqyFUXV_MMNvW81hrn7Zx_KCYfWqK8JswXTsa3Sg
+  SQLite: oci://ghcr.io/telorun/sqlite@0.21.0#sha256-vaXZyhF54P2VWCNRa7C7E5TOT994rzq08Ob9IF0QgYk
   NoteStore:
     source: ./store
     resources:

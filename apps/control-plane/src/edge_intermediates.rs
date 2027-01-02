@@ -232,7 +232,7 @@ async fn reserve(store: &Store, label: &str) -> Result<Option<&'static str>, Fai
             return Ok(None);
         }
         let holders = [
-            ("an environment", "SELECT 1 AS found FROM environments WHERE label = ?"),
+            ("an app in a stage", "SELECT 1 AS found FROM environments WHERE label = ?"),
             ("a session", "SELECT 1 AS found FROM sessions WHERE id = ?"),
             ("a share", "SELECT 1 AS found FROM shares WHERE id = ?"),
             ("a target's edge", "SELECT 1 AS found FROM edge_labels WHERE label = ?"),

@@ -6,7 +6,7 @@ metadata:
   description: >-
     Gives the applications of a Kubernetes host their own PostgreSQL databases on a
     CloudNativePG cluster it makes and keeps: one database and one login role per claim.
-requires: { telo: ">=0.150.0" }
+requires: { telo: ">=0.153.0" }
 imports:
   Http: oci://ghcr.io/telorun/http-server@0.52.0#sha256-uIm9HE3f_jnxy52PupReuz3kc-TJwgQh8fJQTEIB3ew
   Kubernetes: oci://ghcr.io/telorun/kubernetes@0.2.0#sha256-KOrEic4o7ae-gtrLjLwuVo3qo16HPIlMPzRiucySZCc
@@ -145,7 +145,7 @@ routes:
         - name: password
           invoke: { kind: Crypto.DeriveKey }
           inputs:
-            secret: !cel "resources.claimSecret.key"
+            secret: !cel "needs.claimSecret.key"
             info: !cel "inputs.claimId"
             length: 24
         - name: credentials
@@ -220,7 +220,7 @@ routes:
               ? 'the database is being changed'
               : steps.database.result.object.?status.?message.orValue('the database is being made'))
           : 'the service postgres-external has no address yet'
-        url: !interpolate "postgresql://${{ inputs.claimId }}:${{ steps.password.result.key }}@postgres-rw.${{ resources.access.namespace }}.svc:5432/${{ inputs.claimId }}?sslmode=require"
+        url: !interpolate "postgresql://${{ inputs.claimId }}:${{ steps.password.result.key }}@postgres-rw.${{ needs.access.namespace }}.svc:5432/${{ inputs.claimId }}?sslmode=require"
         external: !cel >-
           size(variables.externalSourceRanges) == 0 ? null
           : {'url': 'postgresql://' + inputs.claimId + ':' + steps.password.result.key + '@' + steps.externalHost.result + ':5432/' + inputs.claimId + '?sslmode=require'}

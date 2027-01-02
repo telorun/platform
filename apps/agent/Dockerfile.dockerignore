@@ -60,4 +60,6 @@
 !telo/packages/release-signature/test-release-keys.dsse.json
 !telo/packages/secret-seed/rust/Cargo.toml
 !telo/packages/secret-seed/rust/src
+!telo/packages/service-address/rust/Cargo.toml
+!telo/packages/service-address/rust/src
 **/target

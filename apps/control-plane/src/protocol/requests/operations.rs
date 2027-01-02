@@ -65,7 +65,7 @@ pub async fn promote(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
     };
     let source = source.filter(other).ok_or_else(|| {
         Refusal::new(ProblemCode::PromotionSourceInvalid)
-            .detail("The source is not another environment of the same app.")
+            .detail("The source is not the same app in another stage.")
     })?;
     let current = current_of(tx, &source).await?;
     if current.id != body.source_deployment_id {
@@ -92,7 +92,7 @@ pub async fn rollback(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
     let body: Rollback = call.body()?;
     let missing = || {
         let detail = match &body.deployment_id {
-            Some(_) => "The deployment named is no earlier healthy one of the environment.",
+            Some(_) => "The deployment named is no earlier healthy one of the app in this stage.",
             None => "There is no earlier healthy deployment.",
         };
         Refusal::new(ProblemCode::RollbackCandidateMissing).detail(detail)
@@ -126,7 +126,7 @@ pub async fn redeploy(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, Failure> {
         Some(id) => {
             let rest = "WHERE id = ? AND environment_id = ?";
             let source: Option<DeploymentRow> = select_one(tx, rest, values![id, &environment.id]).await?;
-            source.ok_or_else(|| Refusal::unprocessable("/body/deploymentId", "is no deployment of the environment"))?
+            source.ok_or_else(|| Refusal::unprocessable("/body/deploymentId", "is no deployment of the app in this stage"))?
         }
         None => current_of(tx, environment).await?,
     };

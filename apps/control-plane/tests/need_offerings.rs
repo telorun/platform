@@ -316,7 +316,7 @@ async fn an_offering_is_available_by_its_type_its_port_and_its_environment_and_a
     of.of.catch_up().await;
     let view = of.view().await;
     let why = format!(
-        "offering postgres supplies {POSTGRES} DatabaseAccess; its environment now answers oci://ghcr.io/telorun/mysql \
+        "offering postgres supplies {POSTGRES} DatabaseAccess; its app now answers oci://ghcr.io/telorun/mysql \
          MysqlAccess"
     );
     assert_eq!((read(&view), &view["type"]["module"]), ((false, why), &json!(POSTGRES)));
@@ -1025,7 +1025,7 @@ async fn kept(running: &Running, of: &Offered, claim: &Value, when: &str) {
     assert!(claims.iter().any(|one| one["id"] == claim["id"] && one["state"] == "ready"), "{when}: {claims:?}");
 }
 
-const NOT_HEARD: &str = "The environment's machine has not yet said what it runs since the restore. Where that \
+const NOT_HEARD: &str = "The app's machine has not yet said what it runs since the restore. Where that \
                          machine is gone for good, revoke its target's agent.";
 
 #[tokio::test]
@@ -1327,7 +1327,7 @@ async fn an_environment_is_supplied_nothing_by_the_offering_it_runs() {
     let refused = of.of.admin.json(Method::PUT, &format!("{path}/needs/db"), &[], body).await;
     assert_eq!(refused.refused(), (422, "validation_failed"));
     let error = &refused.body["errors"][0];
-    let message = "Offering postgres is this environment's own; open are none.";
+    let message = "Offering postgres is this app's own; open are none.";
     assert_eq!((&error["pointer"], &error["message"]), (&json!("/body/offering"), &json!(message)));
 }
 
@@ -1589,7 +1589,7 @@ async fn a_need_type_the_pinned_cli_writes_as_its_path_in_the_closure_is_claimed
         "kind: Telo.Application\nmetadata: {{ name: Shop, version: 1.0.0 }}\n\
          imports:\n  Postgres: oci://ghcr.io/telorun/postgres@1.0.0#{pin}\n\
          needs:\n  db: {{ kind: Postgres.DatabaseAccess }}\ntargets:\n  - !ref address\n\
-         ---\nkind: Telo.Value\nmetadata: {{ name: address }}\nvalue: !cel \"resources.db.url\"\n"
+         ---\nkind: Telo.Value\nmetadata: {{ name: address }}\nvalue: !cel \"needs.db.url\"\n"
     );
     let (digest, pin) = artifacts.publish("acme/shop", "1.0.0", &shop);
     let registry = artifacts.serve().await;

@@ -1,7 +1,6 @@
 import { PROBLEMS } from "@telorun/deploy-protocol";
 
 import { DeployFeatureMissing, DeployRefusal, DeployVersionTypeMissing } from "./deploy-client";
-import { ProjectChoiceRequired } from "./deploy-flow";
 import { SourceRefusal } from "./workspace-source";
 
 /** What a person should do next, for the refusals Studio can say something particular about. */
@@ -27,6 +26,5 @@ export function deployRefusalWords(error: unknown): string {
     return `${said}${next ? ` ${next}` : ""} (${error.code})`;
   }
   if (error instanceof DeployFeatureMissing || error instanceof DeployVersionTypeMissing || error instanceof SourceRefusal) return error.message;
-  if (error instanceof ProjectChoiceRequired) return `${error.message} Name one in telo-workspace.yaml (deploy.project) or choose it here.`;
   return error instanceof Error ? error.message : String(error);
 }

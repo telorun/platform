@@ -33,24 +33,29 @@ use super::closure_store::tests::{closure, started};
 use super::driver::{Kubernetes, Parts};
 use super::fake_cluster::{FakeCluster, Ownership};
 use super::lease::{Lost, Timing};
+use super::places::{InStage, Place};
 use super::preparation::tests::{kubelet as preparation_kubelet, item, preparing, Scenario, AGENT_IMAGE};
 use super::settings::Settings;
 use super::state::{self, ClusterState};
 use super::{INSTALL_LABEL, MACHINE_LABEL};
 use crate::agent_state::{AgentState, StateStore};
+use crate::config::{Config, Update};
 use crate::control_plane::ControlPlane;
 use crate::driver::{Context, Driver, EnvironmentView, Output, OutputRequest, Session};
 use crate::holdings::Holdings;
 use crate::identity::Identity;
 use crate::ledger::{contract_id, Kind, Ledger};
+use crate::preparations::Preparations;
+use crate::reporting::Reporting;
 use crate::state_lock::StateLock;
 use crate::teardown::{carry_out, Begun};
+use crate::update::Updates;
 
 pub(super) const OWN: &str = "telo-agent";
 const STATE: &str = "telo-state";
 const INSTALL: &str = "acme";
 pub(super) const ENVIRONMENT: &str = "env_aaaaaaaaaa";
-const LABEL: &str = "shop-x7";
+pub(super) const LABEL: &str = "shop-x7";
 pub(super) const APPLICATIONS: &str = "telo-app-shop-x7";
 pub(super) const RELAY: &str = "telo-agent-relay";
 pub(super) const NEXT_IMAGE: &str = "registry.example.com/telo-agent@sha256:2";
@@ -59,7 +64,7 @@ pub(super) const ROLE: &str = "telo-agent-namespace";
 const EDGE: &str = "telo-edge";
 
 #[derive(Default)]
-struct Plane {
+pub(super) struct Plane {
     /// The archive of each closure, by key.
     closures: Vec<(String, Vec<u8>)>,
     /// `(fencing token, digest)` of each closure stored.
@@ -191,21 +196,36 @@ async fn kubelet(fake: Rc<FakeCluster>, enforced: Arc<AtomicBool>, workloads: Rc
             fake.set_status(&pods, Some(namespace), name, status);
         }
         let namespaces = fake.names(&Resource::namespaces(), None);
-        for namespace in namespaces.iter().filter(|name| name.starts_with("telo-app-")) {
-            if let Some(deployment) = fake.object(&Resource::deployments(), Some(namespace), "app") {
-                run_workload(&fake, &workloads, namespace, &Resource::deployments(), &deployment);
+        for namespace in namespaces.iter().filter(|name| of_applications(name)) {
+            for kind in [Resource::deployments(), Resource::stateful_sets()] {
+                for workload in fake.names(&kind, Some(namespace)).iter().filter_map(|name| fake.object(&kind, Some(namespace), name)) {
+                    run_workload(&fake, &workloads, namespace, &kind, &workload);
+                }
             }
-            if let Some(set) = fake.object(&Resource::stateful_sets(), Some(namespace), "app") {
-                run_workload(&fake, &workloads, namespace, &Resource::stateful_sets(), &set);
+            for name in fake.names(&Resource::pods(), Some(namespace)) {
+                // One whose workload is gone goes after it.
+                let labels = fake.object(&Resource::pods(), Some(namespace), &name).map(|pod| pod["metadata"]["labels"].clone());
+                let Some(labels) = labels.filter(|labels| labels["deploy.telo.run/workload"] == "app") else { continue };
+                let runs = |kind: Resource| {
+                    fake.names(&kind, Some(namespace)).iter().any(|name| {
+                        let workload = fake.object(&kind, Some(namespace), name);
+                        workload.is_some_and(|workload| workload["spec"]["template"]["metadata"]["labels"] == labels)
+                    })
+                };
+                if !runs(Resource::deployments()) && !runs(Resource::stateful_sets()) {
+                    fake.remove(&Resource::pods(), Some(namespace), &name);
+                }
             }
             let slices = Resource::endpoint_slices();
-            if let Some(service) = fake.object(&Resource::services(), Some(namespace), "app") {
-                if fake.object(&slices, Some(namespace), KUBERNETES_SLICE).is_none() {
+            for name in fake.names(&Resource::services(), Some(namespace)) {
+                let slice = format!("{name}{OF_KUBERNETES}");
+                let service = fake.object(&Resource::services(), Some(namespace), &name);
+                if let Some(service) = service.filter(|_| fake.object(&slices, Some(namespace), &slice).is_none()) {
                     // It carries the Service's labels, the agent's among them.
                     let mut labels = service["metadata"]["labels"].clone();
-                    labels["kubernetes.io/service-name"] = json!("app");
+                    labels["kubernetes.io/service-name"] = json!(name);
                     labels["endpointslice.kubernetes.io/managed-by"] = json!("endpointslice-controller.k8s.io");
-                    let slice = json!({ "metadata": { "name": KUBERNETES_SLICE, "labels": labels }, "addressType": "IPv4", "endpoints": [], "ports": [] });
+                    let slice = json!({ "metadata": { "name": slice, "labels": labels }, "addressType": "IPv4", "endpoints": [], "ports": [] });
                     fake.put(&slices, Some(namespace), slice);
                 }
             }
@@ -224,18 +244,24 @@ async fn kubelet(fake: Rc<FakeCluster>, enforced: Arc<AtomicBool>, workloads: Rc
     }
 }
 
-/// The slice Kubernetes makes for a Service.
+/// The slice Kubernetes makes for a Service, and what its name adds to the Service's.
 pub(super) const KUBERNETES_SLICE: &str = "app-7k2xq";
+const OF_KUBERNETES: &str = "-7k2xq";
+
+fn of_applications(namespace: &str) -> bool {
+    namespace.starts_with("telo-app-") || namespace.starts_with("telo-stage-")
+}
 
 fn run_workload(fake: &FakeCluster, workloads: &Workloads, namespace: &str, resource: &Resource, deployment: &Value) {
     let template = &deployment["spec"]["template"];
     let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, template.to_string().as_bytes());
     let hash: String = digest.as_ref()[..5].iter().map(|byte| format!("{byte:02x}")).collect();
     let replicas = deployment["spec"]["replicas"].as_u64().unwrap_or(0);
-    let wanted: Vec<String> = (0..replicas).map(|at| format!("app-{hash}-{at}")).collect();
+    let of = deployment["metadata"]["name"].as_str().unwrap();
+    let wanted: Vec<String> = (0..replicas).map(|at| format!("{of}-{hash}-{at}")).collect();
     for name in fake.names(&Resource::pods(), Some(namespace)) {
         let of_workload = fake.object(&Resource::pods(), Some(namespace), &name)
-            .is_some_and(|pod| pod["metadata"]["labels"]["deploy.telo.run/workload"] == "app");
+            .is_some_and(|pod| pod["metadata"]["labels"] == template["metadata"]["labels"]);
         if of_workload && !wanted.contains(&name) {
             fake.remove(&Resource::pods(), Some(namespace), &name);
         }
@@ -262,11 +288,11 @@ fn run_workload(fake: &FakeCluster, workloads: &Workloads, namespace: &str, reso
         "observedGeneration": generation, "replicas": replicas, "updatedReplicas": replicas,
         "readyReplicas": ready, "availableReplicas": available, "currentRevision": hash, "updateRevision": hash,
     });
-    fake.set_status(resource, Some(namespace), "app", status);
+    fake.set_status(resource, Some(namespace), of, status);
 }
 
 /// A closure of `app/telo.yaml`, which `version` tells apart from another.
-fn closure_of(version: &str) -> (Vec<u8>, ClosureReference) {
+pub(super) fn closure_of(version: &str) -> (Vec<u8>, ClosureReference) {
     closure_declaring(version, &json!({}))
 }
 
@@ -328,6 +354,7 @@ pub(super) fn desired(generation: u64, deployment: Option<Deployment>, others: b
         replicas: 2,
         suspended: false,
         project_id: None,
+        stage_id: None,
         need_offering_id: None,
         scale_to_zero: None,
         routes: vec![Route {
@@ -382,8 +409,8 @@ pub(super) struct World {
     state: AgentState,
     pub(super) lock: Option<StateLock>,
     pub(super) ledger: Rc<dyn Ledger>,
-    machine: String,
-    plane: Arc<Mutex<Plane>>,
+    pub(super) machine: String,
+    pub(super) plane: Arc<Mutex<Plane>>,
     address: String,
     keys: Rc<SealingKeyPair>,
     enforced: Arc<AtomicBool>,
@@ -556,6 +583,17 @@ pub(super) async fn tear_down(world: &World, lock: StateLock, purge: bool) {
             carry_out(&world.state, &*world.ledger, begun, lock, remove, async |_| {}).await.unwrap();
         })
         .await;
+}
+
+/// What the agent reports of it, as the control plane reads it: refused, every later report is too.
+pub(super) async fn reported(world: &World, driver: &Rc<Kubernetes>, context: &Context) -> telo_agent_protocol::Observed {
+    let driver: Rc<dyn Driver> = Rc::clone(driver) as Rc<dyn Driver>;
+    let preparations = Preparations::load(Rc::clone(&driver), context.clone(), Rc::new(Config::default())).await;
+    let updates = Updates::load(&world.state, Update::Manual, None, context.clone()).await.unwrap();
+    let reporting =
+        Reporting::new(driver, context.clone(), preparations.into(), updates.into(), None, &world.state, "r".repeat(32)).await;
+    let report = reporting.next(true).await.unwrap().expect("a report that is due").observed;
+    telo_agent_protocol::read_observed(&serde_json::to_vec(&report).unwrap()).expect("a report the control plane takes")
 }
 
 pub(super) async fn take(driver: &Kubernetes, context: &Context, desired: &Desired) {
@@ -874,7 +912,7 @@ async fn a_kept_volume_whose_namespace_another_install_owns_fails_naming_both() 
             }
             let kept = world.fake.object(&Resource::namespaces(), None, APPLICATIONS).unwrap();
             assert_eq!(kept["metadata"]["labels"][INSTALL_LABEL], "acme-app");
-            assert!(world.fake.object(&Resource::persistent_volume_claims(), Some(APPLICATIONS), &super::objects::claim_name(VOLUME)).is_none());
+            assert!(world.fake.object(&Resource::persistent_volume_claims(), Some(APPLICATIONS), &super::objects::claim_name(&super::places::Place::Own(LABEL.into()), VOLUME)).is_none());
         })
         .await;
     drop(local);
@@ -887,7 +925,7 @@ async fn a_volume_is_a_claim_that_outlives_its_environment_and_a_teardown_withou
     let lock = world.lock.take().unwrap();
     let (bytes, first) = closure_of("1.0.0");
     world.plane.lock().unwrap().closures = vec![(first.key.clone(), bytes)];
-    let claim = super::objects::claim_name(VOLUME);
+    let claim = super::objects::claim_name(&super::places::Place::Own(LABEL.into()), VOLUME);
     let claims = Resource::persistent_volume_claims();
     let workloads = [Resource::deployments(), Resource::stateful_sets(), Resource::services(), Resource::secrets(), Resource::ingresses(), Resource::network_policies()];
     let local = LocalSet::new();
@@ -961,12 +999,12 @@ async fn a_volume_is_a_claim_that_outlives_its_environment_and_a_teardown_withou
 /// The cluster's part for volume copies: each copy Job becomes a pod at 127.0.0.1 whose step runs here, over a
 /// directory of `disks` standing for its claim. Where `kill` names a chunk, the first Job's pod is killed while its
 /// read of that chunk is held. Each Job seen is kept in `jobs`.
-async fn copy_kubelet(fake: Rc<FakeCluster>, disks: Rc<tempfile::TempDir>, plane: Arc<Mutex<Plane>>, kill: Option<(String, u64)>, jobs: Rc<RefCell<Vec<Value>>>) {
+pub(super) async fn copy_kubelet(fake: Rc<FakeCluster>, disks: Rc<tempfile::TempDir>, plane: Arc<Mutex<Plane>>, kill: Option<(String, u64)>, jobs: Rc<RefCell<Vec<Value>>>) {
     let mut seen = BTreeSet::new();
     let kill = Rc::new(RefCell::new(kill));
     loop {
         let namespaces = fake.names(&Resource::namespaces(), None);
-        for namespace in namespaces.into_iter().filter(|name| name.starts_with("telo-app-")) {
+        for namespace in namespaces.into_iter().filter(|name| of_applications(name)) {
             for name in fake.names(&Resource::jobs(), Some(&namespace)) {
                 let Some(job) = fake.object(&Resource::jobs(), Some(&namespace), &name) else { continue };
                 if job["metadata"]["labels"]["deploy.telo.run/role"] != "copy" || !seen.insert(job["metadata"]["uid"].to_string()) {
@@ -1075,7 +1113,7 @@ async fn a_volume_is_sent_by_a_job_per_round_its_final_round_once_nothing_mounts
     let (bytes, first) = closure_of("1.0.0");
     world.plane.lock().unwrap().closures = vec![(first.key.clone(), bytes)];
     let disks = Rc::new(tempfile::tempdir().unwrap());
-    let claim = super::objects::claim_name(VOLUME);
+    let claim = super::objects::claim_name(&super::places::Place::Own(LABEL.into()), VOLUME);
     let local = LocalSet::new();
     local
         .run_until(async {
@@ -1139,6 +1177,16 @@ async fn a_volume_is_sent_by_a_job_per_round_its_final_round_once_nothing_mounts
 
 #[tokio::test]
 async fn a_volume_received_by_jobs_goes_on_from_what_a_killed_job_applied_and_its_instance_starts_once_verified() {
+    a_volume_is_received(None).await;
+}
+
+#[tokio::test]
+async fn a_volume_is_received_in_a_stage_s_namespace_as_in_one_of_its_own() {
+    a_volume_is_received(Some("stg_2WsX6cRf8VbG4nHy1JmK9p")).await;
+}
+
+/// An app of the stage `stage`, or one in a namespace of its own, whose volume another target sent.
+async fn a_volume_is_received(stage: Option<&str>) {
     let world = world(true).await;
     let (bytes, first) = closure_of("1.0.0");
     world.plane.lock().unwrap().closures = vec![(first.key.clone(), bytes)];
@@ -1163,23 +1211,35 @@ async fn a_volume_received_by_jobs_goes_on_from_what_a_killed_job_applied_and_it
         plane.held = Some((copy.clone(), 3));
     }
     let disks = Rc::new(tempfile::tempdir().unwrap());
-    let claim = super::objects::claim_name(VOLUME);
+    let place = match stage {
+        None => Place::Own(LABEL.into()),
+        Some(id) => Place::Stage(InStage {
+            app: LABEL.into(),
+            namespace: super::places::stage_namespace(&Settings::default(), "acme", "production", id),
+            stage_id: id.into(),
+        }),
+    };
+    let (namespace, claim) = (place.namespace(&Settings::default()), super::objects::claim_name(&place, VOLUME));
     let local = LocalSet::new();
     local
         .run_until(async {
-            let (driver, context) = agent(&world, AGENT_IMAGE).await;
+            let mut parts = parts(&world, AGENT_IMAGE).await;
+            parts.settings.stage_namespaces = stage.is_some();
+            let (driver, context) = agent_of(&world, parts).await;
             let jobs = Rc::new(RefCell::new(Vec::new()));
             let kill = Some((copy.clone(), 3));
             tokio::task::spawn_local(copy_kubelet(Rc::clone(&world.fake), Rc::clone(&disks), Arc::clone(&world.plane), kill, Rc::clone(&jobs)));
             let mut writing = deployment("dpl_aaaaaaaaaa", &first);
             writing.mounts = vec![VolumeMount { volume_id: VOLUME.into(), at: "needs/data".into(), access: VolumeAccess::SingleWriter }];
             let mut wanted = desired(1, Some(writing), false);
+            let Some(DesiredEnvironment::Present(item)) = wanted.deployments.first_mut() else { unreachable!() };
+            item.stage_id = stage.map(str::to_owned);
             wanted.volumes = vec![copied_volume(1, Some(copy_of(&copy, CopyRole::Receive, 1, true)))];
             take(&driver, &context, &wanted).await;
 
             // The first Job is killed while it waits for chunk 3, having applied two: nothing mounts the volume yet.
             until("chunk 3 asked for", || world.plane.lock().unwrap().reads.contains(&(copy.clone(), 3))).await;
-            assert!(world.fake.object(&Resource::stateful_sets(), Some(APPLICATIONS), "app").is_none());
+            assert!(world.fake.object(&Resource::stateful_sets(), Some(&namespace), &place.app()).is_none());
             until("the round verified", || round_done(&driver, 1)).await;
             until("the version healthy", || healthy(&driver, "dpl_aaaaaaaaaa")).await;
             // The next Job went on from chunk 3: nothing applied before was read again.
@@ -1188,6 +1248,7 @@ async fn a_volume_received_by_jobs_goes_on_from_what_a_killed_job_applied_and_it
                 assert_eq!(reads.iter().filter(|read| **read == (copy.clone(), chunk)).count(), 1, "{reads:?}");
             }
             assert!(jobs.borrow().len() >= 2);
+            assert!(world.fake.object(&Resource::persistent_volume_claims(), Some(&namespace), &claim).is_some());
             same_tree(&root, &disks.path().join(&claim).join("files"));
         })
         .await;

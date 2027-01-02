@@ -186,6 +186,7 @@ pub async fn open(config: Config, replaced: Replaced) -> Result<ControlPlane, St
         return Err(StartRefusal::other(crate::edge_intermediates::host_held_message(&host)));
     }
     crate::model::edge_hosts::ensure_every(&store).await?;
+    crate::model::publication::publish_without_stage(&store, &keys).await?;
     let studio = config.studio_url.as_deref().filter(|_| config.studio_enabled);
     keep_control_plane_hosts(&store, &config.address, studio).await?;
     if let Some(local) = &config.local_target {

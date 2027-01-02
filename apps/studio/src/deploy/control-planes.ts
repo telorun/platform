@@ -81,6 +81,8 @@ export function readDeployAccess(entry: DeployControlPlane, identity: WorkspaceI
 export interface DeployHosts {
   /** The signed-in control planes whose access lets the caller deploy. */
   controlPlanes: DeployControlPlane[];
+  /** Those of them whose caller is their host's admin, who alone creates projects there. */
+  adminHosts: DeployControlPlane[];
   /** Those of them that serve need offerings to a caller who is their host's admin. */
   offeringHosts: DeployControlPlane[];
   /** Each signed-in one that lets the caller deploy nothing, and what to say of it. */
@@ -151,12 +153,13 @@ export function deployHostsOf(
   verdicts: ReadonlyMap<DeployControlPlane, AccessVerdict>,
   cloudHere: boolean,
 ): DeployHosts {
-  const hosts: DeployHosts = { controlPlanes: [], offeringHosts: [], withoutAccess: [], failures: [], checking: false };
+  const hosts: DeployHosts = { controlPlanes: [], adminHosts: [], offeringHosts: [], withoutAccess: [], failures: [], checking: false };
   for (const entry of signedIn) {
     const verdict = verdicts.get(entry);
     if (!verdict) hosts.checking = true;
     else if (verdict.kind === "granted") {
       hosts.controlPlanes.push(entry);
+      if (verdict.hostAdmin) hosts.adminHosts.push(entry);
       if (verdict.hostAdmin && entry.client.supports("needOfferings")) hosts.offeringHosts.push(entry);
     }
     else if (verdict.kind === "none") hosts.withoutAccess.push({ address: entry.address, words: noDeployWords(entry.name, cloudHere) });

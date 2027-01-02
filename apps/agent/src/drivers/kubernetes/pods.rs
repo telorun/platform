@@ -1,4 +1,4 @@
-//! The pods of one namespace (an environment's, a session's), as a watch of that namespace shows them, and what
+//! The pods of one app or one session in its namespace, as a watch of that namespace shows them, and what
 //! each is as an instance: read with no write, and asked of the namespace alone, never of every namespace. Its
 //! watch is one of the driver's watch connections; a refusal there puts the agent's binding in the namespace again. No Node twin.
 
@@ -14,8 +14,8 @@ use tokio::task::JoinHandle;
 use super::api::{ApiError, Cluster, EventKind, Resource};
 use super::bindings::Bindings;
 use super::watches::{WatchConnections, WatchSlot};
-use super::objects::{APP, DEPLOYMENT_ANNOTATION, WORKLOAD, WORKLOAD_LABEL};
-use super::MACHINE_LABEL;
+use super::objects::{APP, DEPLOYMENT_ANNOTATION};
+use super::places::Place;
 use crate::control_plane::Backoff;
 
 /// What is kept of a pod: who it is and how it stands.
@@ -51,16 +51,15 @@ impl Drop for Pods {
 }
 
 impl Pods {
-    /// Watches the instances of `namespace`, waking `woken` at every change.
+    /// Watches the instances `selector` selects in `namespace`, waking `woken` at every change.
     pub fn watch(
         cluster: Rc<Cluster>,
         watches: &WatchConnections,
         bindings: Rc<Bindings>,
         namespace: &str,
-        machine: &str,
+        selector: String,
         woken: Rc<Notify>,
     ) -> Rc<Self> {
-        let selector = format!("{MACHINE_LABEL}={machine},{WORKLOAD_LABEL}={WORKLOAD}");
         Self::watch_selected(cluster, watches, bindings, namespace, selector, false, woken)
     }
 
@@ -253,8 +252,8 @@ pub fn exit_of(terminated: &Value) -> InstanceExit {
     }
 }
 
-/// A pod as an instance of its environment.
-pub fn instance_of(pod: &Value) -> Instance {
+/// A pod as an instance of the app at `place`.
+pub fn instance_of(place: &Place, pod: &Value) -> Instance {
     let app = container(pod, APP, false);
     let restarts = app.and_then(|app| app["restartCount"].as_u64()).unwrap_or(0);
     let running = app.map(|app| &app["state"]["running"]).filter(|running| running.is_object());
@@ -277,7 +276,7 @@ pub fn instance_of(pod: &Value) -> Instance {
     };
     let last = app.map(|app| &app["lastState"]["terminated"]).filter(|ended| ended.is_object());
     Instance {
-        label: name_of(pod).to_owned(),
+        label: place.instance(name_of(pod)),
         deployment_id: deployment_of(pod).unwrap_or_default().to_owned(),
         state,
         run: restarts,
@@ -294,6 +293,7 @@ mod tests {
 
     #[test]
     fn a_pod_is_the_instance_its_statuses_say() {
+        let own = Place::Own("shop-production-a1b2c3".into());
         let pod = |status: Value| {
             json!({ "metadata": { "name": "app-7c9-x2k4p", "annotations": { DEPLOYMENT_ANNOTATION: "dep_1" } }, "status": status })
         };
@@ -304,19 +304,19 @@ mod tests {
                 "state": { "running": { "startedAt": "2026-12-07T10:00:00Z" } },
                 "lastState": { "terminated": { "exitCode": 137, "reason": "OOMKilled", "finishedAt": "2026-12-07T09:59:58Z" } } }],
         }));
-        let instance = instance_of(&ready);
+        let instance = instance_of(&own, &ready);
         assert_eq!((instance.state, instance.run, instance.deployment_id.as_str()), (InstanceState::Ready, 1, "dep_1"));
         assert_eq!(instance.ready_at.as_deref(), Some("2026-12-07T10:00:12Z"));
         assert_eq!(instance.last_exit.unwrap().reason, ExitReason::OutOfMemory);
         let crashing = pod(json!({ "phase": "Running", "containerStatuses": [{ "name": APP, "restartCount": 3,
             "state": { "waiting": { "reason": "CrashLoopBackOff" } },
             "lastState": { "terminated": { "exitCode": 2, "finishedAt": "2026-12-07T10:00:00Z" } } }] }));
-        let crashed = instance_of(&crashing);
+        let crashed = instance_of(&own, &crashing);
         assert_eq!((crashed.state, crashed.last_exit.unwrap().code), (InstanceState::Exited, Some(2)));
-        assert_eq!(instance_of(&pod(json!({ "phase": "Pending" }))).state, InstanceState::Creating);
+        assert_eq!(instance_of(&own, &pod(json!({ "phase": "Pending" }))).state, InstanceState::Creating);
         let mut leaving = ready.clone();
         leaving["metadata"]["deletionTimestamp"] = json!("2026-12-07T10:01:00Z");
-        assert_eq!(instance_of(&leaving).state, InstanceState::Draining);
+        assert_eq!(instance_of(&own, &leaving).state, InstanceState::Draining);
         let pending = pod(json!({ "phase": "Pending", "conditions": [{ "type": "PodScheduled", "status": "False",
             "reason": "Unschedulable", "message": "0/3 nodes are available: 3 Insufficient memory." }] }));
         assert_eq!(unschedulable(&pending).as_deref(), Some("0/3 nodes are available: 3 Insufficient memory."));

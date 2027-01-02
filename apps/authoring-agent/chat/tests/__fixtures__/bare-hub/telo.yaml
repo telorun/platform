@@ -7,8 +7,8 @@ metadata:
     `search_resources` alone: no `get_kinds`, no `find_implementations` and no
     guide.
 imports:
-  Http: oci://ghcr.io/telorun/http-server@0.53.0#sha256-X-fi8H1PDLCIhoQomoRrCSQ79DkSvgCkcwXPCG0XrrE
-  Mcp: oci://ghcr.io/telorun/mcp-server@0.31.0#sha256-y4c-kh95D0wSHT656bCfl8cESj0x0uvAN2FfVOoq5YM
+  Http: oci://ghcr.io/telorun/http-server@0.54.1#sha256-g_yiqyFUXV_MMNvW81hrn7Zx_KCYfWqK8JswXTsa3Sg
+  Mcp: oci://ghcr.io/telorun/mcp-server@0.32.1#sha256-GnKtZqNmpfVNKXnrPXNd78Y5IyLVpaeR6EmY4pUKuFA
 ports: { http: { env: PORT, default: 0, protocol: http } }
 targets:
   - !ref server

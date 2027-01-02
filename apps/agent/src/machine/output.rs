@@ -55,7 +55,7 @@ async fn instances_of(machine: &Machine, request: &OutputRequest) -> Option<Vec<
 
 async fn read(machine: &Machine, request: &OutputRequest, sender: &Sender<Output>) {
     let Some(first) = instances_of(machine, request).await else {
-        let gone = "The environment is not on this target.".to_owned();
+        let gone = "The app in this stage is not on this target.".to_owned();
         drop(sender.send(Output::End(LogEndCode::EnvironmentDeleted, gone)).await);
         return;
     };
@@ -89,7 +89,7 @@ async fn read(machine: &Machine, request: &OutputRequest, sender: &Sender<Output
     loop {
         sleep(LOOK).await;
         let Some(now) = instances_of(machine, request).await else {
-            let gone = "The environment is gone from this target.".to_owned();
+            let gone = "The app in this stage is gone from this target.".to_owned();
             drop(sender.send(Output::End(LogEndCode::EnvironmentDeleted, gone)).await);
             return;
         };

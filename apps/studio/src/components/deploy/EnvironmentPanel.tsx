@@ -82,7 +82,7 @@ export function EnvironmentPanel({ view, onChanged, rootDir }: { view: Environme
     });
 
   return (
-    <section className="rounded-lg border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-950" aria-label={`${stage.name} environment`}>
+    <section className="rounded-lg border border-zinc-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-950" aria-label={`${view.app.name} in ${stage.name}`}>
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-sm font-semibold">{stage.name}</span>
         <span className="text-xs text-muted-foreground">

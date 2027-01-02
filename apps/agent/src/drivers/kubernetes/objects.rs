@@ -1,6 +1,7 @@
-//! What one environment is in the cluster, computed from what it runs and nothing else: its namespace under the
-//! `restricted` standard, the Secret of its values, its workload, its Service, its NetworkPolicies, the Secrets it
-//! is given copies of and its routes. No Node twin.
+//! What one environment is in the cluster, computed from what it runs and where it is (`places.rs`), and nothing else:
+//! the Secret of its values, its workload, its Service, its NetworkPolicies and its routes, and, in a namespace of its
+//! own, that namespace under the `restricted` standard with the Secrets it is given copies of. A stage's namespace is
+//! its apps' together (`stage_namespaces.rs`). No Node twin.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -8,25 +9,26 @@ use std::net::IpAddr;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use serde_json::{json, Map, Value};
-use telo_agent_protocol::{ApplicationPort, EnvironmentNames, PortProtocol, Resources, Timeouts, VolumeAccess};
+use telo_agent_protocol::{ApplicationPort, PortProtocol, Resources, Timeouts, VolumeAccess};
 
 use super::api::{ApiError, Cluster, Resource};
 use super::closure_objects::{agent_peer, AgentPlace};
 use super::cluster_relay::{MANAGED_BY_LABEL, MANAGER, SERVICE_NAME_LABEL};
 use super::namespace_access::Access;
 use super::closure_store::{FETCH_TREE, READ_PORT};
-use super::routing::{route_objects, Layer, RoutedPort};
+use super::places::Place;
+use super::routing::{route_objects, Layer, LedTo, RoutedPort};
 use super::settings::Settings;
 use super::{COPY_ROLE, ENVIRONMENT_ANNOTATION, INSTALL_LABEL, MACHINE_LABEL, PROXY_ROLE, ROLE_LABEL, STORE_ROLE};
 use crate::bounds::HEALTHY_FOR;
 use crate::machine::environment::CLOSURE_ROOT;
 
-/// What selects an environment's pods.
+/// What selects an environment's pods, with its label where others are beside them (`Place::pods`).
 pub const WORKLOAD_LABEL: &str = "deploy.telo.run/workload";
 pub const WORKLOAD: &str = "app";
 /// The deployment a pod runs, on its template.
 pub const DEPLOYMENT_ANNOTATION: &str = "deploy.telo.run/deployment";
-/// The name of its workload, its Service and its container.
+/// The name of its container and its account, and of its workload and its Service in a namespace of its own.
 pub const APP: &str = "app";
 /// An instance's state directory, where its volumes are too, as on a machine.
 pub const STATE_ROOT: &str = "/state";
@@ -62,12 +64,17 @@ pub const CLAIM_OFFERING: &str = "claim";
 pub const VOLUME_ANNOTATION: &str = "deploy.telo.run/volume";
 
 /// The claim of a volume, by its id.
-pub fn claim_name(volume_id: &str) -> String {
-    format!("volume-{}", &sha256_hex(volume_id.as_bytes())[..16])
+pub fn claim_name(place: &Place, volume_id: &str) -> String {
+    place.named(&format!("volume-{}", volume_hash(volume_id)))
+}
+
+/// What a volume's claim and its copy's Job are named by.
+pub fn volume_hash(volume_id: &str) -> String {
+    sha256_hex(volume_id.as_bytes())[..16].to_owned()
 }
 
 /// The claim of a volume in its environment's namespace: one writer's on one node at a time, or many writers'.
-pub fn volume_claim(settings: &Settings, namespace: &str, volume: &VolumeClaim) -> Value {
+pub fn volume_claim(settings: &Settings, place: &Place, volume: &VolumeClaim) -> Value {
     let mode = match volume.access {
         VolumeAccess::SingleWriter => "ReadWriteOnce",
         _ => "ReadWriteMany",
@@ -75,8 +82,8 @@ pub fn volume_claim(settings: &Settings, namespace: &str, volume: &VolumeClaim) 
     let mut claim = json!({
         "apiVersion": "v1", "kind": "PersistentVolumeClaim",
         "metadata": {
-            "name": claim_name(&volume.volume_id),
-            "namespace": namespace,
+            "name": claim_name(place, &volume.volume_id),
+            "namespace": place.namespace(settings),
             "annotations": { VOLUME_ANNOTATION: volume.volume_id },
         },
         "spec": {
@@ -123,7 +130,7 @@ pub struct CopiedSecret {
 /// One environment, as the driver decided it is to run. Its values are secrets, so it has no `Debug`.
 pub struct EnvironmentWorkload<'a> {
     pub environment_id: &'a str,
-    pub names: &'a EnvironmentNames,
+    pub place: &'a Place,
     pub deployment_id: &'a str,
     /// The runtime image, by digest.
     pub image: &'a str,
@@ -175,13 +182,11 @@ pub struct ServicePort {
     pub target: u16,
 }
 
-/// The slice beside an environment's Service that leads its connections to the agent.
-pub const ACTIVATOR_SLICE: &str = "app-activator";
-
-/// That slice, leading each routed port to where the activator listens for it in the agent's pod `pod` of
-/// `pod_namespace`: the Service and Kubernetes' own slices of it stay as they are. `ports` is each port of the
-/// Service with the activator's; `None` where it has none.
+/// The slice beside an environment's Service that leads its connections to the agent: each routed port to where the
+/// activator listens for it in the agent's pod `pod` of `pod_namespace`. The Service and Kubernetes' own slices of it
+/// stay as they are. `ports` is each port of the Service with the activator's; `None` where it has none.
 pub fn activator_slice(
+    place: &Place,
     namespace: &str,
     pod_namespace: &str,
     pod: &str,
@@ -196,8 +201,8 @@ pub fn activator_slice(
     Some(json!({
         "apiVersion": "discovery.k8s.io/v1", "kind": "EndpointSlice",
         "metadata": {
-            "name": ACTIVATOR_SLICE, "namespace": namespace,
-            "labels": { SERVICE_NAME_LABEL: APP, MANAGED_BY_LABEL: MANAGER },
+            "name": place.activator_slice(), "namespace": namespace,
+            "labels": { SERVICE_NAME_LABEL: place.app(), MANAGED_BY_LABEL: MANAGER },
         },
         "addressType": if address.is_ipv4() { "IPv4" } else { "IPv6" },
         "endpoints": [{
@@ -217,15 +222,8 @@ fn port_name(port: u16) -> String {
 /// The objects of one environment, and the hosts no route is made for, each with why.
 #[derive(Debug)]
 pub struct Rendered {
-    pub namespace: String,
-    /// What its objects are pruned by.
-    pub scope: String,
     pub objects: Vec<(Resource, Value)>,
     pub refused: Vec<(String, String)>,
-}
-
-pub fn scope_of(names: &EnvironmentNames) -> String {
-    scope_of_label(&names.label)
 }
 
 /// What an environment's objects are pruned by, from the label it was given once and for good.
@@ -233,12 +231,12 @@ pub fn scope_of_label(label: &str) -> String {
     format!("app-{label}")
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub fn sha256_hex(bytes: &[u8]) -> String {
     let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes);
     digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// The namespace of an environment: what is allowed of a pod is the `restricted` standard's, whatever it asks.
+/// A namespace of the agent's: what is allowed of a pod is the `restricted` standard's, whatever it asks.
 pub fn namespace(settings: &Settings, name: &str, machine: &str, role: &str, environment_id: Option<&str>) -> Value {
     let mut namespace = json!({
         "apiVersion": "v1", "kind": "Namespace",
@@ -309,8 +307,8 @@ pub fn copies(namespace: &str, copied: &[CopiedSecret]) -> Vec<(Resource, Value)
 }
 
 /// The values of a deployment, which never change for it, so the Secret is immutable and named after it.
-pub fn values_secret(namespace: &str, deployment_id: &str, values: &[(String, String)]) -> (String, Value) {
-    let name = format!("values-{}", &sha256_hex(deployment_id.as_bytes())[..16]);
+pub fn values_secret(place: &Place, namespace: &str, deployment_id: &str, values: &[(String, String)]) -> (String, Value) {
+    let name = place.named(&format!("values-{}", &sha256_hex(deployment_id.as_bytes())[..16]));
     let data: Map<String, Value> =
         values.iter().map(|(key, value)| (key.clone(), json!(STANDARD.encode(value)))).collect();
     let secret = json!({
@@ -425,21 +423,24 @@ fn workload(
     namespace: &str,
     values: &str,
 ) -> (Resource, Value) {
+    let (name, selected) = (workload.place.app(), workload.place.pods());
+    let mut labels = selected.clone();
+    labels[MACHINE_LABEL] = json!(machine);
     let template = json!({
         "metadata": {
-            "labels": { WORKLOAD_LABEL: WORKLOAD, MACHINE_LABEL: machine },
+            "labels": labels,
             "annotations": { DEPLOYMENT_ANNOTATION: workload.deployment_id },
         },
         "spec": pod(settings, workload, namespace, values),
     });
     let healthy_for = HEALTHY_FOR.as_secs();
-    let selector = json!({ "matchLabels": { WORKLOAD_LABEL: WORKLOAD } });
+    let selector = json!({ "matchLabels": selected });
     match workload.single_writer {
         false => (
             Resource::deployments(),
             json!({
                 "apiVersion": "apps/v1", "kind": "Deployment",
-                "metadata": { "name": APP, "namespace": namespace },
+                "metadata": { "name": name, "namespace": namespace },
                 "spec": {
                     "replicas": workload.replicas,
                     "selector": selector,
@@ -455,10 +456,10 @@ fn workload(
             Resource::stateful_sets(),
             json!({
                 "apiVersion": "apps/v1", "kind": "StatefulSet",
-                "metadata": { "name": APP, "namespace": namespace },
+                "metadata": { "name": name, "namespace": namespace },
                 "spec": {
                     "replicas": workload.replicas.min(1),
-                    "serviceName": APP,
+                    "serviceName": name,
                     "selector": selector,
                     "podManagementPolicy": "OrderedReady",
                     "updateStrategy": { "type": "RollingUpdate" },
@@ -479,7 +480,7 @@ pub fn policy(namespace: &str, name: &str, spec: Value) -> Value {
     })
 }
 
-/// What an environment's namespace holds while a volume of it may be copied, whatever runs there: nothing in or
+/// What a namespace of environments holds while a volume of it may be copied, whatever runs there: nothing in or
 /// out but a copy Job's way to the agent's relay.
 pub fn copy_policies(namespace: &str, agent: &AgentPlace) -> Vec<(Resource, Value)> {
     let copies = policy(
@@ -495,9 +496,9 @@ pub fn copy_policies(namespace: &str, agent: &AgentPlace) -> Vec<(Resource, Valu
     [deny, copies].into_iter().map(|policy| (Resource::network_policies(), policy)).collect()
 }
 
-/// The policies of an environment's namespace: nothing in or out but what follows. Out, from its instances: the
+/// The policies of an environment's instances, in a namespace that denies all else: out, the
 /// cluster's DNS, the closure store's read port (`closure-store` of `<prefix>-closures`), and any address but
-/// link-local ones and `network.egressExcept`, and what `EnvironmentWorkload::egress` adds; from a copy Job, the agent's relay alone (`copy_policies`). In: its
+/// link-local ones and `network.egressExcept`, and what `EnvironmentWorkload::egress` adds. In: its
 /// routed ports, from the routing layer's data plane — the Gateway's namespaces where they are named, otherwise any
 /// namespace that is not one of the agent's; and from the agent, where a connection starts it, the ports it is
 /// started by and its sidecar's (`wakeable`).
@@ -508,7 +509,8 @@ fn network_policies(
     routed_ports: &[u16],
     workload: &EnvironmentWorkload,
 ) -> Vec<Value> {
-    let policy = |name: &str, spec: Value| policy(namespace, name, spec);
+    let policy = |name: &str, spec: Value| policy(namespace, &workload.place.named(name), spec);
+    let instances = json!({ "matchLabels": workload.place.pods() });
     let mut egress = vec![
         dns(),
         json!({
@@ -524,7 +526,7 @@ fn network_policies(
     let mut policies = vec![policy(
         "egress",
         json!({
-            "podSelector": { "matchLabels": { WORKLOAD_LABEL: WORKLOAD } },
+            "podSelector": instances,
             "policyTypes": ["Egress"],
             "egress": egress,
         }),
@@ -540,7 +542,7 @@ fn network_policies(
         policies.push(policy(
             "routed",
             json!({
-                "podSelector": { "matchLabels": { WORKLOAD_LABEL: WORKLOAD } },
+                "podSelector": instances,
                 "policyTypes": ["Ingress"],
                 "ingress": [{ "from": data_plane, "ports": ports }],
             }),
@@ -551,7 +553,7 @@ fn network_policies(
         policies.push(policy(
             "wakeable",
             json!({
-                "podSelector": { "matchLabels": { WORKLOAD_LABEL: WORKLOAD } },
+                "podSelector": instances,
                 "policyTypes": ["Ingress"],
                 "ingress": [{ "from": [agent_peer(workload.agent)], "ports": ports }],
             }),
@@ -605,26 +607,29 @@ pub fn outside(settings: &Settings) -> Value {
 }
 
 /// The claims of an environment's volumes.
-pub fn volume_claims(settings: &Settings, namespace: &str, volumes: &[VolumeClaim]) -> Vec<(Resource, Value)> {
-    volumes.iter().map(|volume| (Resource::persistent_volume_claims(), volume_claim(settings, namespace, volume))).collect()
+pub fn volume_claims(settings: &Settings, place: &Place, volumes: &[VolumeClaim]) -> Vec<(Resource, Value)> {
+    volumes.iter().map(|volume| (Resource::persistent_volume_claims(), volume_claim(settings, place, volume))).collect()
 }
 
-/// Everything one environment is in the cluster.
+/// Everything one environment is in the cluster, but the namespace it shares with its stage's others.
 pub fn environment_objects(
     settings: &Settings,
     layer: &Layer,
     machine: &str,
     workload_of: &EnvironmentWorkload,
 ) -> Rendered {
-    let namespace_name = settings.app_namespace(&workload_of.names.label);
-    let mut objects = vec![(
-        Resource::namespaces(),
-        namespace(settings, &namespace_name, machine, "environment", Some(workload_of.environment_id)),
-    )];
-    let (values, secret) = values_secret(&namespace_name, workload_of.deployment_id, workload_of.values);
+    let place = workload_of.place;
+    let namespace_name = place.namespace(settings);
+    let mut objects = Vec::new();
+    if place.in_stage().is_none() {
+        let own = namespace(settings, &namespace_name, machine, "environment", Some(workload_of.environment_id));
+        objects.push((Resource::namespaces(), own));
+        objects.extend(copies(&namespace_name, workload_of.copied));
+        objects.extend(copy_policies(&namespace_name, workload_of.agent));
+    }
+    let (values, secret) = values_secret(place, &namespace_name, workload_of.deployment_id, workload_of.values);
     objects.push((Resource::secrets(), secret));
-    objects.extend(copies(&namespace_name, workload_of.copied));
-    objects.extend(volume_claims(settings, &namespace_name, workload_of.volumes));
+    objects.extend(volume_claims(settings, place, workload_of.volumes));
     objects.push(workload(settings, workload_of, machine, &namespace_name, &values));
     let mut routed_ports: Vec<u16> = workload_of.routes.iter().map(|route| route.port).collect();
     routed_ports.sort_unstable();
@@ -648,13 +653,12 @@ pub fn environment_objects(
             Resource::services(),
             json!({
                 "apiVersion": "v1", "kind": "Service",
-                "metadata": { "name": APP, "namespace": namespace_name },
-                "spec": { "type": "ClusterIP", "selector": { WORKLOAD_LABEL: WORKLOAD }, "ports": ports },
+                "metadata": { "name": place.app(), "namespace": namespace_name },
+                "spec": { "type": "ClusterIP", "selector": place.pods(), "ports": ports },
             }),
         ));
     }
     objects.extend(workload_of.activator.map(|slice| (Resource::endpoint_slices(), slice.clone())));
-    objects.extend(copy_policies(&namespace_name, workload_of.agent));
     objects.extend(
         network_policies(settings, layer, &namespace_name, &routed_ports, workload_of)
             .into_iter()
@@ -662,9 +666,10 @@ pub fn environment_objects(
     );
     let routes: Vec<RoutedPort> =
         workload_of.routes.iter().filter(|route| !workload_of.withheld.contains(&route.host)).cloned().collect();
-    let routed = route_objects(layer, settings, &namespace_name, APP, &routes);
+    let led_to = LedTo { namespace: &namespace_name, service: &place.app(), prefix: &place.prefix() };
+    let routed = route_objects(layer, settings, led_to, &routes);
     objects.extend(routed.objects);
-    Rendered { namespace: namespace_name, scope: scope_of(workload_of.names), objects, refused: routed.refused }
+    Rendered { objects, refused: routed.refused }
 }
 
 #[cfg(test)]
@@ -682,13 +687,12 @@ mod tests {
         &found.unwrap_or_else(|| panic!("no {kind} {name}")).1
     }
 
+    fn shop() -> Place {
+        Place::Own("shop-x7".into())
+    }
+
     fn render(settings: &Settings, layer: &Layer, single_writer: bool) -> Rendered {
-        let names = EnvironmentNames {
-            project: "acme".into(),
-            stage: "production".into(),
-            app: "shop".into(),
-            label: "shop-x7".into(),
-        };
+        let place = shop();
         let ports = [
             ApplicationPort { name: "web".into(), port: 8080, protocol: PortProtocol::Tcp },
             ApplicationPort { name: "dns".into(), port: 5353, protocol: PortProtocol::Udp },
@@ -703,7 +707,7 @@ mod tests {
             protocol: Protocol::Http,
             certificate: CertificateSource::Acme,
         }];
-        let claims = [ClaimMount { claim: claim_name("vol_0000000001"), at: "needs/data".into() }];
+        let claims = [ClaimMount { claim: claim_name(&shop(), "vol_0000000001"), at: "needs/data".into() }];
         let volumes = [VolumeClaim { volume_id: "vol_0000000001".into(), access: VolumeAccess::SingleWriter, size_mib: 1024 }];
         let arguments = ["run".to_owned(), "--no-input".to_owned(), "/telo/telo.yaml".to_owned()];
         let init = [json!({ "name": "closure", "image": "agent@sha256:1" })];
@@ -714,7 +718,7 @@ mod tests {
             "m1",
             &EnvironmentWorkload {
                 environment_id: "env_0000000000000001",
-                names: &names,
+                place: &place,
                 deployment_id: "dep_0000000000000001",
                 image: "registry.example.com/telo@sha256:abc",
                 arguments: &arguments,
@@ -748,7 +752,6 @@ mod tests {
             "kubernetes: { instances: { architecture: arm64, nodeSelector: { pool: apps }, runtimeClassName: gvisor }, certificates: { http01Issuer: le } }",
         );
         let rendered = render(&settings, &Layer::Ingress { class: Some("nginx".into()) }, false);
-        assert_eq!((rendered.namespace.as_str(), rendered.scope.as_str()), ("telo-app-shop-x7", "app-shop-x7"));
         let namespace = of_kind(&rendered, "Namespace", "telo-app-shop-x7");
         assert_eq!(namespace["metadata"]["labels"]["pod-security.kubernetes.io/enforce"], "restricted");
         assert_eq!(namespace["metadata"]["annotations"][ENVIRONMENT_ANNOTATION], "env_0000000000000001");
@@ -778,7 +781,7 @@ mod tests {
         );
         // A volume is a claim the cluster provisions, and an instance sees its `files/` alone.
         assert_eq!(container["volumeMounts"][3], json!({ "name": "volume-0", "mountPath": "/state/needs/data", "subPath": "files" }));
-        let claim = of_kind(&rendered, "PersistentVolumeClaim", &claim_name("vol_0000000001"));
+        let claim = of_kind(&rendered, "PersistentVolumeClaim", &claim_name(&shop(), "vol_0000000001"));
         assert_eq!(claim["spec"], json!({ "accessModes": ["ReadWriteOnce"], "resources": { "requests": { "storage": "1024Mi" } } }));
         assert_eq!(claim["metadata"]["annotations"][VOLUME_ANNOTATION], "vol_0000000001");
         let init = volumes_init_container("agent@sha256:1", &[ClaimMount { claim: "c".into(), at: "needs/data".into() }]).unwrap();
@@ -871,7 +874,7 @@ mod tests {
     #[test]
     fn the_activator_s_slice_leads_each_port_of_the_service_to_the_agent_s_pod() {
         let slice = |address: &str, ports: &[(u16, u16)]| {
-            activator_slice("telo-app-shop-x7", "telo", "telo-agent-x2k8p", address.parse().unwrap(), &ports.iter().copied().collect())
+            activator_slice(&shop(), "telo-app-shop-x7", "telo", "telo-agent-x2k8p", address.parse().unwrap(), &ports.iter().copied().collect())
         };
         assert_eq!(
             slice("10.42.0.17", &[(8080, 20000)]).unwrap(),

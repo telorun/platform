@@ -19,7 +19,7 @@ use super::api::Resource;
 use super::closure_objects::{agent_peer, AgentPlace};
 use super::objects::{copies, data_plane, dns, namespace, outside, restricted_container, CopiedSecret, WORKLOAD, WORKLOAD_LABEL};
 use super::router::{ROUTER, ROUTER_ANNOTATION, ROUTER_CONTROL_PORT, ROUTER_LISTEN_PORT, TOKEN_ENTRY};
-use super::routing::{route_objects, CertificateSource, Layer, Protocol, Routed, RoutedPort};
+use super::routing::{route_objects, CertificateSource, Layer, LedTo, Protocol, Routed, RoutedPort};
 use super::session_objects::{FRONT_ROLE, ROUTER_ROLE, SESSION_ROLE, SLOT_ROLE};
 use super::settings::Settings;
 use super::{MACHINE_LABEL, PROXY_ROLE, ROLE_LABEL};
@@ -54,7 +54,8 @@ fn named_after(service: &str, mut routed: Routed) -> Routed {
 
 /// The routing objects leading `hosts` to the proxy's Service.
 pub fn proxy_routes(layer: &Layer, settings: &Settings, hosts: &[RoutedPort]) -> Routed {
-    named_after(PROXY, route_objects(layer, settings, &settings.edge_namespace(), PROXY, hosts))
+    let led_to = LedTo { namespace: &settings.edge_namespace(), service: PROXY, prefix: "" };
+    named_after(PROXY, route_objects(layer, settings, led_to, hosts))
 }
 
 /// How `*.<base>` has its one certificate: as capability `sessions` judges it (`sessions::wildcard_route`).
@@ -77,7 +78,7 @@ pub fn router_route(layer: &Layer, settings: &Settings, base: &str) -> Routed {
         protocol: Protocol::Http,
         certificate: wildcard_certificate(settings, layer, base),
     };
-    let mut routed = route_objects(layer, settings, &settings.edge_namespace(), ROUTER, &[host]);
+    let mut routed = route_objects(layer, settings, LedTo { namespace: &settings.edge_namespace(), service: ROUTER, prefix: "" }, &[host]);
     for (_, object) in &mut routed.objects {
         object["metadata"]["name"] = json!(ROUTER);
     }

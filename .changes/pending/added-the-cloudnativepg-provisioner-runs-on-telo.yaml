@@ -1,0 +1,7 @@
+units:
+  provisioners/cnpg: Added
+body: >-
+  The CloudNativePG provisioner runs on telo 0.153.0.
+
+  - Breaking: an older telo no longer runs it; update one already deployed with `--telo
+  0.153.0` or later.

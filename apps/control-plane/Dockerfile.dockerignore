@@ -55,6 +55,8 @@
 !telo/packages/release-signature/test-release-keys.dsse.json
 !telo/packages/secret-seed/rust/Cargo.toml
 !telo/packages/secret-seed/rust/src
+!telo/packages/service-address/rust/Cargo.toml
+!telo/packages/service-address/rust/src
 **/target
 # Studio's web build is made by the image itself (the `web` stage): the same sources as the studio-web image's.
 !package.json
@@ -105,6 +107,7 @@
 !telo/packages/debug-wire
 !telo/packages/runner-protocol
 !telo/packages/deploy-protocol/nodejs
+!telo/packages/service-address/nodejs
 !telo/packages/application-archive/nodejs
 !telo/packages/glob/nodejs
 !telo/analyzer/nodejs

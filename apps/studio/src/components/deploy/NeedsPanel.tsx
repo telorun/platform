@@ -246,7 +246,7 @@ function Supply({
           <p className="text-muted-foreground">Values are never shown. Saving replaces every field and takes effect at the next deployment.</p>
         </form>
       ) : fitting.length === 0 ? (
-        <p className="text-muted-foreground">No offering open to this environment fits this need.</p>
+        <p className="text-muted-foreground">No offering open to this app fits this need.</p>
       ) : (
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">

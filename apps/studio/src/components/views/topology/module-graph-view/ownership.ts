@@ -33,6 +33,60 @@ export interface Dock {
   row?: GraphRow;
 }
 
+const atSites = new WeakMap<ModuleGraph, ModuleGraph>();
+
+/**
+ * The graph with each row's call at the site its declaration is written at.
+ *
+ * A row's `dispatch` names its primary site and lists the other spellings of
+ * the same call as `alternatives` — a boot target's `targets[0]` and
+ * `targets[0].invoke`. A declaration written at an alternative (its
+ * `ownerSite`) makes that the row's call, holding it: `inline`, the declaration
+ * as `targetNode`, and no `target`, since a name the row took from what the
+ * call's arguments read is not what it calls. A model from an older engine is
+ * returned as it is. Applying it twice changes nothing.
+ */
+export function declaredAtSites(graph: ModuleGraph): ModuleGraph {
+  const known = atSites.get(graph);
+  if (known) return known;
+  const declared = new Map<string, string>();
+  for (const node of graph.nodes) {
+    if (node.ownership === "inline" && node.owner) declared.set(`${node.owner}\0${node.ownerSite}`, node.id);
+  }
+  const moved = new Map<string, GraphNode>();
+  if (drawsSlots(graph)) {
+    for (const node of graph.root ? [graph.root, ...graph.nodes] : graph.nodes) {
+      let changed = false;
+      const rows = node.rows.map((row): GraphRow => {
+        if (!row.dispatch?.alternatives) return row;
+        const { alternatives, inline: _primary, ...primary } = row.dispatch;
+        const site = alternatives.find((alt) => declared.has(`${node.id}\0${alt.path}`));
+        if (!site) return row;
+        changed = true;
+        const { target: _read, ...rest } = row;
+        return {
+          ...rest,
+          targetNode: declared.get(`${node.id}\0${site.path}`)!,
+          dispatch: { ...site, inline: true, alternatives: [primary, ...alternatives.filter((alt) => alt !== site)] },
+        };
+      });
+      if (changed) moved.set(node.id, { ...node, rows });
+    }
+  }
+  const at = (node: GraphNode): GraphNode => moved.get(node.id) ?? node;
+  const result: ModuleGraph = moved.size
+    ? {
+        ...graph,
+        ...(graph.root ? { root: at(graph.root) } : {}),
+        nodes: graph.nodes.map(at),
+        nodeById: (id) => moved.get(id) ?? graph.nodeById(id),
+      }
+    : graph;
+  atSites.set(graph, result);
+  atSites.set(result, result);
+  return result;
+}
+
 /**
  * The slot holding this declaration, read off the owner's own docking marks
  * (`dispatch.inline` / a slot's `inline`, naming it as `targetNode`).
@@ -42,7 +96,7 @@ export interface Dock {
  */
 export function dockOf(graph: ModuleGraph, node: GraphNode): Dock | undefined {
   if (node.ownership !== "inline" || !node.owner) return undefined;
-  const owner = graph.nodeById(node.owner);
+  const owner = declaredAtSites(graph).nodeById(node.owner);
   if (!owner) return undefined;
   const row = owner.rows.find((r) => r.dispatch?.inline && r.targetNode === node.id);
   if (row) return { owner, path: row.dispatch!.path, row };

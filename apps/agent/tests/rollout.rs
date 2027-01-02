@@ -668,6 +668,7 @@ impl Wanted {
             suspended: self.suspended,
             need_offering_id: None,
             project_id: None,
+            stage_id: None,
             scale_to_zero: self.scale_to_zero.then_some(true),
             routes: self.routed.then(|| "http".to_owned()).into_iter()
                 .chain(self.more_routes.clone())

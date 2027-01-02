@@ -454,7 +454,7 @@ pub async fn create_base_domain(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, 
     for mut custom in tx.all("SELECT domain FROM domains", values![]).await? {
         let custom: String = custom.take("domain")?;
         if is_under(&domain, custom.strip_prefix("*.").unwrap_or(&custom)) {
-            return Err(address_in_use("A custom domain of an environment is under it.").into());
+            return Err(address_in_use("A custom domain of an app is under it.").into());
         }
     }
     let row = BaseDomainRow {
@@ -499,13 +499,13 @@ pub async fn delete_base_domain(tx: &Tx<'_>, call: &Call<'_>) -> Result<Answer, 
             address.host.as_deref().is_some_and(|host| is_under(&row.domain, host.strip_prefix("*.").unwrap_or(host)))
         };
         if addresses.iter().any(under) {
-            return Err(in_use("An environment has an address under the base domain.").into());
+            return Err(in_use("An app has an address under the base domain.").into());
         }
     }
     for mut assigned in tx.all("SELECT host FROM address_assignments", values![]).await? {
         let host: String = assigned.take("host")?;
         if is_under(&row.domain, host.strip_prefix("*.").unwrap_or(&host)) {
-            return Err(in_use("An environment has an address under the base domain.").into());
+            return Err(in_use("An app has an address under the base domain.").into());
         }
     }
     tx.run("DELETE FROM base_domains WHERE id = ?", values![&row.id]).await?;

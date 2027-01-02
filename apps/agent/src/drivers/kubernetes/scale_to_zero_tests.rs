@@ -21,7 +21,7 @@ use super::driver_tests::{
     APPLICATIONS, ENVIRONMENT, KUBERNETES_SLICE, NEXT_IMAGE, OWN,
 };
 use super::environments::ClusterRun;
-use super::objects::{ACTIVATOR_SLICE, DEPLOYMENT_ANNOTATION};
+use super::objects::DEPLOYMENT_ANNOTATION;
 use super::preparation::tests::AGENT_IMAGE;
 use super::settings::Settings;
 use crate::driver::{Context, Driver, Output, OutputRequest};
@@ -115,7 +115,7 @@ fn exited() -> Value {
     })
 }
 
-fn version(id: &str, number: &str) -> (Deployment, (Vec<u8>, telo_agent_protocol::ClosureReference)) {
+pub(super) fn version(id: &str, number: &str) -> (Deployment, (Vec<u8>, telo_agent_protocol::ClosureReference)) {
     let inputs = json!({ "ports": [{ "name": "http", "transport": "tcp", "exposure": "network" }] });
     let (bytes, closure) = closure_declaring(number, &inputs);
     (deployment(id, &closure), (bytes, closure))
@@ -151,7 +151,7 @@ pub(super) async fn activating(world: &World, image: &str, pod: &str, address: &
 }
 
 pub(super) fn slice(world: &World) -> Option<Value> {
-    world.fake.object(&Resource::endpoint_slices(), Some(APPLICATIONS), ACTIVATOR_SLICE)
+    world.fake.object(&Resource::endpoint_slices(), Some(APPLICATIONS), "app-activator")
 }
 
 /// Where the environment's slice leads a connection to its port 8080.

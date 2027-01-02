@@ -238,13 +238,14 @@ async fn a_real_clusters_volume_claim_is_provisioned_and_its_files_written_by_th
             let machine = unique("e2e");
             let text = format!("kubernetes: {{ namespacePrefix: {machine}, install: acme }}");
             let settings = Settings::of(&crate::config::Config::load(Some(&text)).unwrap()).unwrap();
-            let within = settings.app_namespace("volumes");
+            let place = super::places::Place::Own("volumes".into());
+            let within = place.namespace(&settings);
             cluster.create(&Resource::namespaces(), None, &namespace(&settings, &within, &machine, "environment", None)).await.unwrap();
             let volume = VolumeClaim { volume_id: "vol_e2e".into(), access: telo_agent_protocol::VolumeAccess::SingleWriter, size_mib: 64 };
-            let claim = volume_claim(&settings, &within, &volume);
+            let claim = volume_claim(&settings, &place, &volume);
             cluster.create(&Resource::persistent_volume_claims(), Some(&within), &claim).await.unwrap();
             // The instance's user writes below the claim's `files/`, which the init container made as that user.
-            let mounts = [ClaimMount { claim: claim_name("vol_e2e"), at: "needs/data".into() }];
+            let mounts = [ClaimMount { claim: claim_name(&place, "vol_e2e"), at: "needs/data".into() }];
             let mut writer = restricted_container("app", &image, 32, 50, json!(["directories", "/state/needs/data/written"]));
             writer["volumeMounts"] = json!([{ "name": "volume-0", "mountPath": "/state/needs/data", "subPath": "files" }]);
             let pod = json!({
@@ -259,7 +260,7 @@ async fn a_real_clusters_volume_claim_is_provisioned_and_its_files_written_by_th
                     },
                     "initContainers": [volumes_init_container(&image, &mounts).unwrap()],
                     "containers": [writer],
-                    "volumes": [{ "name": "volume-0", "persistentVolumeClaim": { "claimName": claim_name("vol_e2e") } }],
+                    "volumes": [{ "name": "volume-0", "persistentVolumeClaim": { "claimName": claim_name(&place, "vol_e2e") } }],
                 },
             });
             cluster.create(&Resource::pods(), Some(&within), &pod).await.unwrap();
@@ -270,7 +271,7 @@ async fn a_real_clusters_volume_claim_is_provisioned_and_its_files_written_by_th
                 phase.as_deref() == Some("Succeeded")
             })
             .await;
-            let bound = cluster.read(&Resource::persistent_volume_claims(), Some(&within), &claim_name("vol_e2e")).await.unwrap();
+            let bound = cluster.read(&Resource::persistent_volume_claims(), Some(&within), &claim_name(&place, "vol_e2e")).await.unwrap();
             assert_eq!(bound.unwrap()["status"]["phase"], "Bound");
             // A copy's step runs as that user on the whole claim, as its Job's pod does: here the one that empties
             // what a copy left in `copy/`.
@@ -280,7 +281,7 @@ async fn a_real_clusters_volume_claim_is_provisioned_and_its_files_written_by_th
             pod["metadata"]["name"] = json!("copier");
             pod["spec"]["initContainers"] = json!([]);
             pod["spec"]["containers"] = json!([copier]);
-            pod["spec"]["volumes"] = json!([{ "name": "volume", "persistentVolumeClaim": { "claimName": claim_name("vol_e2e") } }]);
+            pod["spec"]["volumes"] = json!([{ "name": "volume", "persistentVolumeClaim": { "claimName": claim_name(&place, "vol_e2e") } }]);
             cluster.create(&Resource::pods(), Some(&within), &pod).await.unwrap();
             until("the copier done", async || {
                 let pod = cluster.read(&Resource::pods(), Some(&within), "copier").await.unwrap();

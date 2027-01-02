@@ -1,0 +1,4 @@
+units:
+  apps/authoring-agent: Added
+body: "The authoring agent runs on telo 0.153.0, where 0.51.2 did not start, and its
+  guidance about Telo is that release's. Breaking: it no longer runs on an older telo."

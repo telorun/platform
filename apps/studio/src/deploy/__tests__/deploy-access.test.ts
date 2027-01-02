@@ -55,8 +55,8 @@ describe("where Deploy to… offers to deploy", () => {
   });
 });
 
-describe("whose need offerings are offered", () => {
-  it("is a host's that serves them to its admin, one limited to nothing", async () => {
+describe("whose need offerings are offered, and who creates projects", () => {
+  it("is a host's admin, one limited to nothing, and offerings only where the host serves them", async () => {
     const hosts = [
       controlPlane("Owner", access("admin"), ["needOfferings"]),
       controlPlane("Limited", access("admin", ["prj_1"]), ["needOfferings"]),
@@ -65,6 +65,7 @@ describe("whose need offerings are offered", () => {
     ];
     const verdicts = new Map(await Promise.all(hosts.map(async (host) => [host, await readDeployAccess(host, identity)] as const)));
     expect(deployHostsOf(hosts, verdicts, false).offeringHosts.map((host) => host.name)).toEqual(["Owner"]);
+    expect(deployHostsOf(hosts, verdicts, false).adminHosts.map((host) => host.name)).toEqual(["Owner", "Older"]);
   });
 });
 

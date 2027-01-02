@@ -21,7 +21,7 @@ imports:
       # Every command is this shell line, whatever the tool appends to it.
       teloProgram: [sh, -c, 'printf %s "${AGENT_TOKEN-unset}"', probe]
       allowManifestRuns: true
-  Assert: oci://ghcr.io/telorun/assert@0.26.2#sha256-FTuCbnqsYdPSL8wys7tsoOPJ_ohQNQCx0OPA1LUct3g
+  Assert: oci://ghcr.io/telorun/assert@0.26.3#sha256-5ZiF6dfMgkl64MzudBUV5OZZTz4RuEchm8M-FDZzBjY
 secrets: { agentToken: { env: AGENT_TOKEN, type: string } }
 variables:
   scratch:

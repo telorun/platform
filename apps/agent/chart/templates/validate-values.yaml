@@ -9,7 +9,7 @@
 {{- fail (printf "the release name %q is longer than 40 characters: the objects named after it add suffixes." .Release.Name) }}
 {{- end }}
 {{- $prefix := .Values.namespacePrefix }}
-{{- if or (has .Release.Namespace (list (printf "%s-state" $prefix) (printf "%s-closures" $prefix) (printf "%s-edge" $prefix) (printf "%s-check-a" $prefix) (printf "%s-check-b" $prefix) (printf "%s-check-c" $prefix))) (hasPrefix (printf "%s-app-" $prefix) .Release.Namespace) (hasPrefix (printf "%s-session-" $prefix) .Release.Namespace) }}
+{{- if or (has .Release.Namespace (list (printf "%s-state" $prefix) (printf "%s-closures" $prefix) (printf "%s-edge" $prefix) (printf "%s-check-a" $prefix) (printf "%s-check-b" $prefix) (printf "%s-check-c" $prefix))) (hasPrefix (printf "%s-app-" $prefix) .Release.Namespace) (hasPrefix (printf "%s-stage-" $prefix) .Release.Namespace) (hasPrefix (printf "%s-session-" $prefix) .Release.Namespace) }}
 {{- fail (printf "the release namespace %q is a name the agent makes namespaces under (prefix %q): install into another namespace, or set namespacePrefix." .Release.Namespace $prefix) }}
 {{- end }}
 {{- $gatewayLayer := include "telo-agent.gatewayLayer" . }}

@@ -570,7 +570,7 @@ pub fn wildcard_route(settings: &Settings, layer: &Layer, base: &str, judged: &J
     match layer {
         Layer::None => Err("routing.mode is none: nothing routes this cluster's hosts. Set routing.mode in the telo-agent chart's values.".to_owned()),
         _ if environment_routes => Err(format!(
-            "An environment of this target routes *.{base} itself, so no session host below {base} reaches a session. Give that environment another host."
+            "An app of this target routes *.{base} itself, so no session host below {base} reaches a session. Give that app another host."
         )),
         Layer::Gateway { name, namespace, .. } => match gateway_listeners {
             Some(Ok(listeners)) if serves_tls_below(listeners, base) => {

@@ -1,7 +1,7 @@
 import type { Environment } from "@telorun/deploy-protocol";
 
-export const SCALES_EVERY_ENVIRONMENT = "This placement scales every environment to zero";
-export const CANNOT_SCALE_TO_ZERO = "This placement cannot scale an environment to zero";
+export const SCALES_EVERY_ENVIRONMENT = "This placement scales every app to zero";
+export const CANNOT_SCALE_TO_ZERO = "This placement cannot scale an app to zero";
 
 /** What the control plane lists of scale to zero: `scale` itself and the member `scaleToZero` of its request. */
 export interface ScaleToZeroFeatures {

@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use telo_agent_protocol::{
     AbsentVolume, Deployment, Desired, DesiredEnvironment, DesiredForward, DesiredKind, DesiredNeedClaim, DesiredSession,
-    DesiredShare, DesiredVolume, EnvironmentNames, Preparation, Relation,
+    DesiredShare, DesiredVolume, EnvironmentNames, Preparation, PresentEnvironment, Relation,
 };
 use telorun_application_archive::to_hex;
 
@@ -42,6 +42,11 @@ pub trait Item: Serialize + DeserializeOwned + Clone {
     fn claim(&self) -> Option<ClaimOf> {
         None
     }
+    /// The item as an agent from before a member it ignored read it, where it holds one: a ledger such an agent wrote
+    /// holds the same content at the same generation.
+    fn without_ignored(&self) -> Option<Self> {
+        None
+    }
 }
 
 /// The two environments of a present need claim.
@@ -53,6 +58,15 @@ pub struct ClaimOf {
 
 impl Item for DesiredEnvironment {
     const KIND: Kind = Kind::Environment;
+
+    fn without_ignored(&self) -> Option<Self> {
+        match self {
+            Self::Present(item) if item.stage_id.is_some() => {
+                Some(Self::Present(PresentEnvironment { stage_id: None, ..item.clone() }))
+            }
+            Self::Present(_) | Self::Absent(_) => None,
+        }
+    }
 
     fn id(&self) -> &str {
         match self {
@@ -298,10 +312,17 @@ impl Heads {
             let (id, given) = (item.id(), item.generation());
             let fingerprint = fingerprint(item)?;
             let held = self.get(id);
-            let relation = held
-                .as_ref()
-                .map_or(Relation::Current, |head| relation(head.generation, given, head.fingerprint == fingerprint));
-            let newer = held.as_ref().is_none_or(|head| given > head.generation);
+            // The same content with a member the agent that wrote it down passed over: written down whole.
+            let gained = match (&held, item.without_ignored()) {
+                (Some(head), Some(before)) if given == head.generation && head.fingerprint != fingerprint => {
+                    head.fingerprint == self::fingerprint(&before)?
+                }
+                _ => false,
+            };
+            let relation = held.as_ref().map_or(Relation::Current, |head| {
+                relation(head.generation, given, gained || head.fingerprint == fingerprint)
+            });
+            let newer = gained || held.as_ref().is_none_or(|head| given > head.generation);
             let names = item.names().or_else(|| held.as_ref().and_then(|head| head.names.clone()));
             if newer {
                 let document = Held {
@@ -669,6 +690,7 @@ mod tests {
             replicas: 1,
             suspended: false,
             project_id: None,
+            stage_id: None,
             need_offering_id: None,
             scale_to_zero: None,
             routes: Vec::new(),
@@ -721,6 +743,33 @@ mod tests {
         let head = holdings.sessions.get("k3x9q2").unwrap();
         assert_eq!((head.generation, head.listed, head.relation), (2, false, Relation::Unlisted));
         assert!(holdings.session("k3x9q2").await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_stage_id_an_agent_before_passed_over_is_taken_at_the_same_generation() {
+        let item = |stage_id: Option<&str>| {
+            let mut item = serde_json::json!({
+                "state": "present", "environmentId": "env_aaaaaaaaaa", "generation": 4,
+                "names": { "project": "acme", "stage": "production", "app": "shop", "label": "shop-production-a1b2c3" },
+                "deployment": null, "retained": [], "replicas": 1, "suspended": false,
+                "routes": [], "holdSeconds": 30,
+            });
+            if let Some(stage_id) = stage_id {
+                item["stageId"] = stage_id.into();
+            }
+            let mut desired = answer(Vec::new(), None, &[]);
+            desired.deployments = vec![serde_json::from_value(item).unwrap()];
+            desired
+        };
+        let ledger: Rc<dyn Ledger> = Rc::new(MemoryLedger::default());
+        Holdings::load(Rc::clone(&ledger)).await.unwrap().take(&item(None)).await.unwrap();
+        // The agent that comes after it reads what the ledger holds, and then the whole of the item.
+        let holdings = Holdings::load(Rc::clone(&ledger)).await.unwrap();
+        holdings.take(&item(Some("stg_aaaaaaaaaa"))).await.unwrap();
+        assert_eq!(holdings.environments.get("env_aaaaaaaaaa").unwrap().relation, Relation::Current);
+        let held = holdings.environment("env_aaaaaaaaaa").await.unwrap();
+        let Some(DesiredEnvironment::Present(held)) = held else { panic!("{held:?}") };
+        assert_eq!(held.stage_id.as_deref(), Some("stg_aaaaaaaaaa"));
     }
 
     #[tokio::test]

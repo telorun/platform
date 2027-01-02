@@ -135,9 +135,9 @@ impl Offering {
     fn why_unavailable(&self) -> Option<String> {
         let name = &self.row.name;
         Some(match self.unavailable.as_ref()? {
-            Unavailable::Deleted => "its environment is deleted".to_owned(),
-            Unavailable::Suspended => "its environment is suspended".to_owned(),
-            Unavailable::NoPort => "its environment's version declares no provisioner port".to_owned(),
+            Unavailable::Deleted => "its app is deleted from its stage".to_owned(),
+            Unavailable::Suspended => "its app is suspended in its stage".to_owned(),
+            Unavailable::NoPort => "its app's version declares no provisioner port".to_owned(),
             Unavailable::Unserved(why) => (*why).to_owned(),
             Unavailable::Unanswered => {
                 self.row.read_message.clone().unwrap_or_else(|| "its provisioner has not answered yet".to_owned())
@@ -145,7 +145,7 @@ impl Offering {
             Unavailable::Another(other) => {
                 let (module, supplied) = self.supplies().unwrap_or_default();
                 format!(
-                    "offering {name} supplies {module} {supplied}; its environment now answers {} {}",
+                    "offering {name} supplies {module} {supplied}; its app now answers {} {}",
                     other.module, other.name
                 )
             }

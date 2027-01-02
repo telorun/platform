@@ -144,7 +144,7 @@ what every builder is told, what one role is told beside it, and the topics.
 wrap-up as for a spent step budget, and `Continue.` goes on from the files.
 
 **What the turn shows of a specialist** is its `run_subagent` call and its answer.
-Its own tool calls are not in the turn's records: the files it changed, its checks
+Its own text, reasoning and tool calls are not in the turn's records: the files it changed, its checks
 and its runs are in the turn's summary, and its model calls in the turn's usage. A
 turn cut off while a specialist worked keeps the files it had written.
 
@@ -860,7 +860,7 @@ the moment its id does. The turn then records, in order:
 | `conversation-title` | Right after the lead record of a new turn in an untitled conversation, in one of three forms: `{ title, model, usage }` — the conversation took `title`; `{ model, usage }` — the call returned a title, but the conversation was named meanwhile, so it was not applied; or `{ error: { code, message } }` (with `model` and `usage` when the call returned) when naming it failed. A `title` in the record is always one the conversation was given |
 | `context-summary` | Right after the lead record (and title) of an attempt that compacted the history: `{ throughTurnId, summary, model, usage }` — the summary covers every turn through `throughTurnId`. When the summary call returned an unusable reply, `{ throughTurnId, error: { code, message }, model, usage }` with no `summary`, right before the turn fails: it is no summary, and counts only for its usage |
 | `text-delta`, `reasoning-delta` | The reply and the model's summary of its thinking, as they stream |
-| `tool-call`, `tool-result` | A tool the model called, and what came back (`toolCall.id` = `toolResult.toolCallId`) |
+| `tool-call`, `tool-result` | A tool the model called, and what came back (`toolCall.id` = `toolResult.toolCallId`). A reply's `telo-edit` / `telo-file` blocks are one call, announced with `origin: "text"` after its model call's `step-finish`, which its result carries too. A call whose arguments could not be read has `argumentsError` in place of `arguments`, is never run, and its result is the refusal |
 | `provider-state` | The model's own replay material (encrypted reasoning); nothing to render |
 | `step-finish` | The end of one model call, with its usage |
 | `finish` | The end of the turn, with the usage of every call summed; `limit: "max-steps"` when the turn spent its step budget (below) |
@@ -973,7 +973,8 @@ projection still ends the turn with its error but never leaves the reservation
 held — and before any history read every turn whose
 journal holds records its projection has not seen is caught up. A tool call with
 no recorded result is left out, since the provider refuses a call with no
-answer. A `turn-continued` record closes the interrupted model call like the end
+answer. A reply's blocks are no such call: they stay in the reply's text, and
+their result follows as a part of a user message. A `turn-continued` record closes the interrupted model call like the end
 of a call does and adds its note as a user message, so a continued turn replays
 every attempt in order. The last recorded provider state is replayed only to an
 attempt running on the model that produced it, and never across a summary.

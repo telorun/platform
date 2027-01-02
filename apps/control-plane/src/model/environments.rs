@@ -157,7 +157,7 @@ pub async fn delete_environment(
     row: &EnvironmentRow,
     with_app: bool,
 ) -> Result<(), Failure> {
-    finish_unfinished(tx, &row.id, "The environment was deleted.").await?;
+    finish_unfinished(tx, &row.id, "The app was deleted from this stage.").await?;
     tx.run(
         "UPDATE environments SET deleted_at = ?, deleted_with_app = ?, restorable_until = ?, \
          address_change_by_json = NULL, version = version + 1, updated_at = ? WHERE id = ?",

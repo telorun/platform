@@ -156,7 +156,8 @@ jobs:
   # that programs routes), `both` (two usable layers: one configuration names its layer, one
   # leaves `auto` unconfigured and is refused at boot, and two releases of different prefixes
   # run side by side), `unenforced` (a CNI that does not enforce NetworkPolicy: nothing is
-  # scheduled) and `rwx` (ReadWriteMany closures on an NFS provisioner). Each install has a
+  # scheduled), `rwx` (ReadWriteMany closures on an NFS provisioner) and `upgrade` (the published agent
+  # chart upgraded to this tree's, rolled back and upgraded again, its applications left as they were). Each install has a
   # control plane built from this tree issue its token, runs the target's four checks, deploys
   # an application and asks it through its route, refuses what the agent's account may not do,
   # and uninstalls the chart with the application still able to restart. On `ingress` and
@@ -189,6 +190,7 @@ jobs:
           - { shape: both }
           - { shape: unenforced }
           - { shape: rwx }
+          - { shape: upgrade }
           - { shape: ingress, ipFamily: ipv6 }
 
     steps:
@@ -234,7 +236,8 @@ jobs:
           kind: Cluster
           apiVersion: kind.x-k8s.io/v1alpha4
           # Each kind node reports the runner's 4 CPUs, and the agent's own pods with a preparation request more:
-          # two schedulable nodes give room.
+          # two schedulable nodes give room. An application's pod takes a whole CPU of a node, its init container's:
+          # `upgrade` runs five at once, on three.
           nodes:
             - role: control-plane
               kubeadmConfigPatches:
@@ -243,6 +246,7 @@ jobs:
                   nodeRegistration:
                     taints: []
             - role: worker
+            ${{ matrix.shape == 'upgrade' && '- role: worker' || '' }}
           networking:
             disableDefaultCNI: ${{ matrix.shape == 'unenforced' }}
             ipFamily: ${{ matrix.ipFamily || 'ipv4' }}

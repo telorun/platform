@@ -281,19 +281,3 @@ vulnerabilities:
     statement: "Upstream image: golang.org/x/crypto v0.57.0 compiled into the pinned docker.io/library/caddy 2.11.9 binary; the advisory is about the unmaintained openpgp package, which is not among the packages caddy compiles in. Ends when a caddy release builds against a newer x/crypto and Renovate moves the pin."
     paths: [usr/bin/caddy]
     expired_at: 2027-03-26
-  - id: CVE-2026-162250
-    statement: &share-tunnel-ws "The ws 8.23.0 in the telo CLI images (telorun/node and the images built on it): only `telo run --share` loads it, as the client of its control plane's relay, so no other peer sends it a frame, and the authoring agent's image starts `telo telo.yaml` without --share. Telo moved to ws 8.23.4 after 0.151.1. Ends when the telo pin moves to a release holding it (0.152.0)."
-    paths: &share-tunnel-ws-path [opt/telo/node_modules/.pnpm/ws@8.23.0/node_modules/ws/package.json]
-    expired_at: 2027-01-31
-  - id: CVE-2026-162251
-    statement: *share-tunnel-ws
-    paths: *share-tunnel-ws-path
-    expired_at: 2027-01-31
-  - id: CVE-2026-162252
-    statement: *share-tunnel-ws
-    paths: *share-tunnel-ws-path
-    expired_at: 2027-01-31
-  - id: CVE-2026-162253
-    statement: *share-tunnel-ws
-    paths: *share-tunnel-ws-path
-    expired_at: 2027-01-31

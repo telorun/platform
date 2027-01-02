@@ -18,7 +18,7 @@ spec:
 {{- $activator := splitList "-" (include "telo-agent.activatorPortRange" .) }}
 # Preparation pods, volume copy pods and session slot pods (their session's
 # container engine) reach the relay and nothing else of the agent's pod. The
-# activator, which holds the connections of environments that sleep, is reached only
+# activator, which holds the connections of apps that sleep, is reached only
 # by whoever reaches the application's own ports: the routing layer and the agent's
 # edge for the routed ones, as said here, and, for a need offering, the applications
 # that claim from it, at that offering's ports alone, by a NetworkPolicy

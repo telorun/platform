@@ -475,13 +475,37 @@ With a control plane signed in, an Application has **Deploy to…** beside its t
 and a **Deployments** tab. A control plane that takes no deployments has neither: it only runs
 your apps while you edit them. Telo Cloud keeps its own Cloud tab; the two never mix.
 
-**Deploy to…** lists the environments of the workspace's `telo-workspace.yaml`:
-the default stage of its `deploy:` block and every stage it maps. **Another
-control plane or stage…** names a control plane you are signed in to and a stage
-(blank is the project's default). It shows what the deploy would create there —
-project, stage, app, the app's environment — and creates it behind the one
-button, as `telo deploy` does. Where the marker does not say yet, the deploy
-writes the lines that do:
+**Deploy to…** lists under **Destination** the stages of the workspace's
+`telo-workspace.yaml`: the default stage of its `deploy:` block and every stage it
+maps. **Another server or stage…** names a server you are signed in to and a stage
+(blank is the project's default). It shows what the deploy would create there
+(project, stage, app, the app in that stage) and creates it behind the one button,
+as `telo deploy` does. Nothing is created before you press **Deploy**.
+
+**Project** is always shown:
+
+- Where `telo-workspace.yaml` names the project, it is that one.
+- Otherwise you choose one of the server's projects or **New project…**. None is
+  chosen for you, even where the server holds only one, and **Deploy** waits:
+  "Choose a project." On a server with no project, only the new project's name is
+  asked for.
+- **New project…** asks for a **Project name**, which starts empty, and a
+  **Slug** of lowercase letters, digits and hyphens, made from the name as you
+  type and editable. Until it has a name, **Deploy** waits: "Name the project to
+  deploy." A slug another project holds is refused at the field ("The slug
+  default is taken."), never numbered, also when somebody else took it while you
+  were typing.
+- **New project…** is disabled, with the reason, for a sign-in that may not create
+  projects (only an admin of the whole server may), and on a server that does not
+  create them.
+
+The CLI differs: `telo deploy` still names a new project after the workspace's
+directory.
+
+The stage of a new project is `production` unless you name one, and the app is
+named by its manifest; both are shown before anything is created. Where the marker
+does not say yet, the deploy writes the lines that do, so the next one shows the
+project:
 
 ```yaml
 # telo-workspace.yaml
@@ -496,7 +520,7 @@ deploy:
 
 It deploys either **This workspace** — packed as a source archive, uploaded
 if the project does not hold it, built by the control plane, then followed to its end — or **What `<stage>`
-runs**, copied from another environment of the same control plane, as
+runs**, copied from another stage of the same server, as
 `telo deploy --from` does.
 
 | Where the workspace lives | What the deployment records |
@@ -521,28 +545,28 @@ failed deployment, each one that names a file of the workspace opening it at
 its line. When the app exits before it is healthy (`rollout_failed`), both show the
 last lines it wrote, since its instances, and their logs, are gone by then.
 
-The **Deployments** tab shows what runs in each environment of the marker:
+The **Deployments** tab shows what runs in each stage of the marker:
 health, instances and address, **Resume** for a suspended one, **Roll back** to
 the previous healthy deployment, the history (commit, or not from git), the logs
 followed live, the variables, and the [needs](#needs) and [need claims](#need-claims). A variable's value is typed to be set and is
 never shown; a change takes effect with the next deployment. Targets, tokens and
-removing an app stay in the CLI and on the host. Where an environment runs on a
+removing an app stay in the CLI and on the host. Where an app runs on a
 target that is not isolated (the host target), Studio says that sessions and
 deployments there run with your own access on that machine.
 
-Each environment has a **Scale to zero** switch, which stops its instances while nobody is
+Each app in a stage has a **Scale to zero** switch, which stops its instances while nobody is
 connected and starts them at the next connection (see [Scale to zero](scale-to-zero.md)). It moves
 only where the control plane takes the setting and its placement leaves the choice. Where the
 placement requires it, the switch is on and disabled, with "This placement scales every
-environment to zero"; where it cannot, the switch is off and disabled, with "This placement cannot
-scale an environment to zero". A control plane that serves nothing of the setting shows no switch.
+app to zero"; where it cannot, the switch is off and disabled, with "This placement cannot
+scale an app to zero". A control plane that serves nothing of the setting shows no switch.
 A refusal, such as `version_not_wakeable` for an app that declares no TCP port open to the network,
-appears at the switch. A sleeping environment reads **Scaled to zero** where the ready count would
+appears at the switch. A sleeping app reads **Scaled to zero** where the ready count would
 be, and one whose last start failed shows its message with what failed beneath it.
 
 #### Needs
 
-On a control plane that offers [need offerings](need-offerings.md), each environment has a **Needs** panel. It lists the
+On a control plane that offers [need offerings](need-offerings.md), each app in a stage has a **Needs** panel. It lists the
 needs the app declares, as its latest deployment there says them, so nothing is listed before the
 first deployment; a deployment that failed for missing values counts. Needs the server supplies
 itself, such as public addresses, durable directories and generated keys, are left out, as
@@ -563,7 +587,7 @@ says so before you save.
 
 #### Need claims
 
-**Need claims** lists what offerings made for the environment: the need, the offering, its state and
+**Need claims** lists what offerings made for the app in that stage: the need, the offering, its state and
 message, and, for a detached claim, when it is deleted. A project admin can **Delete** a detached
 claim at once, after a confirmation; its data and credentials are destroyed and cannot be restored.
 
@@ -572,13 +596,13 @@ claim at once, after a confirmation; its data and credentials are destroyed and 
 The host's admin, signed in to a server that offers need offerings, has a **Need offerings** button
 at the top of the Deployments tab; **This computer** counts. Where several servers qualify, the
 dialog asks which one's offerings to show. It lists each [need offering](need-offerings.md) with its
-environment, target, type, version, features, the projects that may use it, whether it takes new
+provisioner (project, app and stage), target, type, version, features, the projects that may use it, whether it takes new
 claims, and whether it is available, with the server's message when something is wrong. An offering
-whose environment is deleted stays listed, with the ids of the environment and target.
+whose provisioner is deleted stays listed, with the ids of both it and the target.
 
-- **Register offering** picks a provisioner's environment by project, app and stage, gives it a
-  name, and opens it to every project, to some, or to none. The server refuses an environment that
-  runs no healthy provisioner, and says why.
+- **Register offering** picks a provisioner by project, app and stage, gives it a
+  name, and opens it to every project, to some, or to none. The server refuses an app that
+  runs no healthy provisioner there, and says why.
 - **Change projects** opens an offering to every project or to some, or closes it to new claims.
   A project deleted since it was allowed is dropped when you save.
   Claims already made stay. Where two admins change it at once, the last change wins.

@@ -1,15 +1,15 @@
 # Need offerings
 
 An application can declare a **need** for something it cannot make itself, such as a queue
-and its login. Someone has to supply the values, for every application and every environment.
+and its login. Someone has to supply the values, for every application in every stage.
 A **need offering** does that for them: an application you deploy, the **provisioner**, makes
 what is asked for whenever an app is deployed, and nobody types a connection URL.
 
 | Term | What it is |
 | --- | --- |
 | Provisioner | An ordinary application that serves Telo's [provisioner protocol](https://github.com/telorun/telo/blob/main/docs/extend/need-provisioners.md) on one port. Anyone who knows a product can publish one. |
-| Offering | A host admin's registration of a provisioner's environment under a name. It supplies one need type. |
-| Claim | What one offering made for one need of one environment, such as a database and its role. It outlives the versions of the app. |
+| Offering | A host admin's registration of a provisioner, in the stage it runs in, under a name. It supplies one need type. |
+| Claim | What one offering made for one need of one app in a stage, such as a database and its role. It outlives the versions of the app. |
 
 Who does what:
 
@@ -39,7 +39,7 @@ Offerings are managed by an admin of the host, with `telo deploy offerings` or i
    telo deploy oci://ghcr.io/acme/provisioners/queue@<version> -s production --project platform
    ```
 
-2. **Register** that environment once its deployment is healthy. The first name is the
+2. **Register** that app once its deployment is healthy. The first name is the
    offering's (a lowercase DNS label of at most 24 characters, unique on the host), the second
    the app's:
 
@@ -80,7 +80,7 @@ telo deploy claims list shop -s production
 The deployment waits until the claim is ready before it starts an instance.
 
 **At a terminal, `telo deploy <path>` still asks for the values** of a required need that the
-environment has nothing saved for, even where an offering would supply it. What you type is
+app has nothing saved for, even where an offering would supply it. What you type is
 saved, and saved values win over every offering; an empty answer is saved as an empty value.
 End the input with Ctrl-D at the question and the deploy goes on with nothing saved. Once an
 offering is named for the need ([below](#naming-an-offering-or-values)), it is not asked again.
@@ -95,9 +95,9 @@ An offering fits when it:
 
 - supplies the need's type;
 - is open to the project;
-- is available (its environment is neither deleted nor suspended, it has answered, and the
+- is available (its app is neither deleted nor suspended, it has answered, and the
   agent of its machine makes claims);
-- is not the one the environment itself runs: a provisioner is supplied by another offering;
+- is not the one the app itself provides: a provisioner is supplied by another offering;
 - covers the need's `version:` range and every feature it asks for;
 - reaches the machine the app runs on (see [Reaching an offering](#reaching-an-offering)).
 
@@ -132,7 +132,7 @@ telo deploy needs unset shop jobs -s production --redeploy      # back to the ru
   detached once the new deployment is healthy, and kept 30 days. No data moves between
   offerings (see [Moving data](#moving-data-between-offerings)).
 
-[Studio](studio.md#needs) offers the same choice on each environment.
+[Studio](studio.md#needs) offers the same choice on each app in a stage.
 
 ## Claims
 
@@ -158,9 +158,9 @@ Without an app, `claims list` shows every claim of the project.
   beside the old one, and they swap once the deployment is healthy. A deployment that fails
   leaves the old one in place.
 - **A claim is detached** when a healthy deployment no longer uses it (the need is gone, values
-  were set over it, or another offering was named), or when its environment is deleted. It is
+  were set over it, or another offering was named), or when its app is deleted from the stage. It is
   kept **30 days** and then deleted with what it holds. A deployment that declares the need
-  again in that time takes it back, and so does restoring the environment.
+  again in that time takes it back, and so does restoring the app.
 - **Deleting a detached claim now** destroys its data and credentials, with no restore. It
   needs the project role `admin`:
 
@@ -168,7 +168,7 @@ Without an app, `claims list` shows every claim of the project.
   telo deploy claims delete shop clm_c8f3k2m1x7qz4n6t0w5y9r3hb2 -s production
   ```
 
-  Purging an environment or an app deletes its claims at once.
+  Purging an app, from one stage or altogether, deletes its claims at once.
 - A provisioner that cannot delete leaves the claim `deleting`: repair it or deploy it again.
   A claim it does not know counts as deleted.
 
@@ -180,19 +180,20 @@ offering reach it, and none reaches the provisioner's own port.
 | The app's machine | How it connects |
 | --- | --- |
 | [Docker](self-hosting.md) | Through a relay container beside the offering, by a host name `offering-<16 hex digits>.internal` and the port the provisioner declares. **TCP only**: a UDP port is not forwarded. See [machines](machines.md#need-offerings). |
-| [systemd](machines.md#need-offerings) | At the offering environment's own address and a port number, both kept for its life. |
+| [systemd](machines.md#need-offerings) | At the offering app's own address and a port number, both kept for its life. |
 | [This computer](studio.md#this-computer) | At `127.0.0.1` and the port number. |
 
 **This computer isolates nothing**: every program on it reaches the port. A provisioner from
 someone else has to listen on loopback itself, or its port is open to your network. Register
 one there only if it has a variable for the address it listens on, and set it to `127.0.0.1`.
 
-**On Kubernetes** the app connects to the Service of the offering's environment, and network
-policies admit the namespaces of the apps that claim from it. Where its environment
+**On Kubernetes** the app connects to the Service of the offering's app, and network
+policies admit the apps that claim from it and no other: also where a stage's apps
+[share a namespace](kubernetes.md#one-namespace-for-a-stage), its others stay out. Where the offering's app
 [scales to zero](scale-to-zero.md#kubernetes), a connection of one of those apps starts it, as a
 claim does. A provisioner that drives an
 operator, as `cnpg-provisioner` does, asks for rights in its own namespace
-(`Kubernetes.NamespaceAccess`), which the target gives only to the projects listed in its
+(`Kubernetes.NamespaceAccess`), which keeps it out of its stage's, and which the target gives only to the projects listed in its
 `namespaceAccess.allowedProjectIds` setting. See
 [Kubernetes](kubernetes.md#need-offerings), its
 [namespace access](kubernetes.md#namespace-access) and the
@@ -205,7 +206,7 @@ for it. `cnpg-provisioner` has `CNPG_EXTERNAL_SOURCE_RANGES` for it.
 
 ## A shared host
 
-Whoever may deploy to a provisioner's environment decides what it runs, and so what happens to
+Whoever may deploy a provisioner to its stage decides what it runs, and so what happens to
 every app's data in it. Keep it in a project of its own, with a protected stage, where deploying
 needs the role `admin`:
 
@@ -239,7 +240,7 @@ An offering is removed only once it holds no claim, detached ones included.
 3. Delete the detached claims with `telo deploy claims delete`, or wait 30 days.
 4. `telo deploy offerings delete queue`.
 
-While an environment holds an offering it cannot be deleted, nor its app, and its machine
+While an app holds an offering it cannot be removed from its stage or deleted, and its machine
 cannot be drained. Delete the offering first.
 
 ## Updating a provisioner
@@ -253,7 +254,7 @@ telo deploy oci://ghcr.io/acme/provisioners/queue@<version> --name queue -s prod
 
 - **`--name`** is the app's name at the control plane. Without it, a project that holds a second
   server from the same source may have the wrong one updated.
-- **`--telo`** moves the environment to that Telo release. Left out, it stays on the one it ran
+- **`--telo`** moves the app to that Telo release. Left out, it stays on the one it ran
   before, and a newer provisioner may need a newer one.
 
 After the deployment the host asks the provisioner what it supplies, and confirms each claim
@@ -313,9 +314,9 @@ control plane can read, or [set the values by hand](#naming-an-offering-or-value
 since the restored store may never have asked for what it names. Claims come back from the machines that hold
 them; an offering registered after the backup has to be registered again, and until then its
 claims appear among the machine's checks as `orphaned_need_claim`, with nothing deleted. No
-claim is deleted by its time before its environment's machine has said what it runs since the
-restore. Until then, a deleted environment or application past its 30 days stays where it has
-claims, or where other environments' claims may be on the offering it ran; purging it removes it.
+claim is deleted by its time before its app's machine has said what it runs since the
+restore. Until then, a deleted app, or one deleted from a stage, past its 30 days stays where it has
+claims, or where other apps' claims may be on the offering it ran; purging it removes it.
 
 ### By hand
 
@@ -336,7 +337,7 @@ The offering <name> is not seeded: <reason>. To make it by hand: https://github.
 | `the project <slug> has an app <app>`, `the project <slug> has an app of <repository>` | If that app is your provisioner, register it. Else deploy under another `--name`. |
 | `there is a need offering <name> already` | Choose another offering name. |
 | `the app <app> declares no single telo.run/provisioner+http port` | Use a source that is a provisioner. |
-| `the environment of the app <app> holds the need offering <name>` | Nothing: it is registered under that name. |
+| `the app <app> holds, in its stage, the need offering <name>` | Nothing: it is registered under that name. |
 
 Fix the warning's reason, then run the commands, naming the stage with `-s`, and the target
 with `--target` where several targets take the project:
@@ -393,7 +394,7 @@ not set: jobs url; jobs: offering queue has not answered yet: connection refused
 Fix what the offering's line says, or set the values by hand. A line reading `target <target>
 does not allow <what> for project <project>` is not about an offering: add the project to that
 setting of the target. `target <target>'s agent makes no need claims: update it` is about the
-app's own machine, and `offering <name> is this environment's own` says a provisioner is not
+app's own machine, and `offering <name> is this app's own` says a provisioner is not
 supplied by itself.
 
 ### `need_claim_unavailable`
@@ -404,13 +405,13 @@ detail starts with the need's name:
 | Detail | What to do |
 | --- | --- |
 | `there is no offering <name> any more` | Name another, or unset the need. |
-| `offering <name> is this environment's own` | Name an offering another environment runs. |
+| `offering <name> is this app's own` | Name an offering another app provides. |
 | `target <target>'s agent makes no need claims: update it` | Update the agent of the app's machine. |
 | `offering <name> is closed to project <slug>` | The admin opens it, or name another. |
-| `offering <name> is not available: its environment is suspended` (or `is deleted`, or its version `declares no provisioner port`) | Resume or repair the provisioner. |
+| `offering <name> is not available: its app is suspended in its stage` (or `its app is deleted from its stage`, or `its app's version declares no provisioner port`) | Resume or repair the provisioner. |
 | `offering <name> is not available: its target has no agent` (or `its target's agent makes no need claims: update it`) | Enroll or update the agent of the provisioner's machine. |
 | `offering <name> has not answered yet` | Read the provisioner's logs, then redeploy. |
-| `offering <name> supplies … ; its environment now answers …` | Deploy a provisioner version that supplies the first type. |
+| `offering <name> supplies … ; its app now answers …` | Deploy a provisioner version that supplies the first type. |
 | `offering <name> supplies <module> <type>; this app takes <type> from <module>` | Name an offering of the app's need type. |
 | `offering <name> is version <version>, and the need asks for <range>` | Update the provisioner's product, or name another offering. |
 | `offering <name> carries no feature <feature>` | Enable the feature on the provisioner, or name another offering. |
@@ -433,11 +434,11 @@ prints.
 
 | Code | When |
 | --- | --- |
-| `validation_failed` | `offerings create`: the environment `runs no healthy version yet`, does not declare exactly one `telo.run/provisioner+http` port, or is on a target being drained. `needs set --offering`: no such offering is open to the project, or it is the environment's own; the message lists those that can be named. |
+| `validation_failed` | `offerings create`: the app `runs no healthy version yet`, does not declare exactly one `telo.run/provisioner+http` port, or is on a target being drained. `needs set --offering`: no such offering is open to the project, or it is the app's own; the message lists those that can be named. |
 | `slug_taken` | There is an offering of that name. |
-| `need_offering_exists` | The environment already holds an offering, or you are removing an environment or app that holds one, or draining its machine. |
+| `need_offering_exists` | The app already holds an offering, or you are removing an app, from a stage or altogether, that holds one, or draining its machine. |
 | `need_claim_exists` | `offerings delete` while claims remain; the detail lists them, and why each one being deleted still is. |
-| `need_claim_attached` | `claims delete` of a claim in use. Only detached claims are deleted. After a restore, also of one whose environment's machine has not yet said what it runs. |
+| `need_claim_attached` | `claims delete` of a claim in use. Only detached claims are deleted. After a restore, also of one whose app's machine has not yet said what it runs. |
 
 A public address that names a provisioner's port fails `routing_unavailable`: that port is
 never public.

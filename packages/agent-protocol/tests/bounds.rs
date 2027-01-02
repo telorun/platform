@@ -336,7 +336,7 @@ fn present_environment() -> Value {
     });
     json!({
         "state": "present", "environmentId": id("env"), "generation": 9_007_199_254_740_991_u64,
-        "projectId": id("prj"), "needOfferingId": id("nof"),
+        "projectId": id("prj"), "stageId": id("stg"), "needOfferingId": id("nof"),
         "names": { "project": free(128), "stage": free(128), "app": free(128), "label": word(24) },
         "deployment": deployment_of(DEPLOYMENT_BYTES),
         "retained": [retained],

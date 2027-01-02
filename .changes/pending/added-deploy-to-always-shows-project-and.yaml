@@ -1,0 +1,19 @@
+units:
+  apps/studio: Added
+body: >-
+  **Deploy to…** always shows **Project** and uses none you did not choose, and Studio
+  reads manifests as telo 0.153.0 does:
+
+  - **New project…** creates one with your own **Project name** and **Slug**.
+
+  - **Environment** is now called **Destination**.
+
+  - Breaking: a need is read as `needs.<name>`; `resources.<name>` is an error.
+
+  - Breaking: a control plane address whose host ends in a dot, or whose path has `%2f`,
+  `%5c` or `//`, is refused.
+
+  - An authoring agent on telo 0.153.0 shows each file write from a reply as one card.
+
+  - A `targets:` step that declares its resource inside `invoke:` shows it as a card in
+  the step, not as a separate box.

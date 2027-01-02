@@ -29,7 +29,8 @@
 //
 //   cluster shapes: ingress (ingress-nginx, no Gateway API), gateway (Gateway API and one
 //   implementation that programs routes), both (the two), unenforced (a CNI that does not enforce
-//   NetworkPolicy), rwx (ingress, and a provisioner that serves ReadWriteMany).
+//   NetworkPolicy), rwx (ingress, and a provisioner that serves ReadWriteMany), upgrade (ingress: the published agent
+//   chart `PUBLISHED_AGENT_CHART` names, upgraded to this tree's, rolled back and upgraded again).
 //
 //   options: --agent-image <ref> --control-plane-image <ref> --runtime-image <ref>
 //            --next-control-plane-image <ref> --next-agent-image <ref> --broken-control-plane-image <ref>
@@ -80,6 +81,8 @@ const APP = join(CHART, "ci/app");
 // An application that acts in its own namespace and supplies a need type, and one that needs it.
 const PROVISIONER_APP = join(CHART, "ci/provisioner");
 const CLAIMANT_APP = join(CHART, "ci/claimant");
+// One that keeps a volume.
+const KEEPER_APP = join(CHART, "ci/keeper");
 const KUBE_VERSION = "1.31.0";
 // The control plane the agent configurations enroll against: the `control-plane-only` configuration, a release
 // of its own beside the stack configurations' (`telo`).
@@ -106,6 +109,9 @@ const ENVOY_GATEWAY = { chart: "oci://docker.io/envoyproxy/gateway-helm", versio
 // The last chart whose agent routed the control plane's hosts itself and took the release's own name: what an upgrade
 // has to get past. It stays where it is as newer ones are published.
 const PUBLISHED_CHART = { chart: "oci://ghcr.io/telorun/charts/telo-control-plane", version: "0.10.2" };
+// The last agent chart before the apps of a stage shared a namespace: what an upgrade of the agent leaves as it is, and
+// what its rollback ends at. It stays where it is as newer ones are published.
+const PUBLISHED_AGENT_CHART = { chart: "oci://ghcr.io/telorun/charts/telo-agent", version: "0.11.0" };
 // The oldest CloudNativePG the cnpg provisioner works with: it makes a claim's role with `DatabaseRole`.
 const CLOUDNATIVE_PG = {
   manifest: "https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v1.30.3/cnpg-1.30.3.yaml",
@@ -313,6 +319,26 @@ function configurations() {
       }),
       prepare: () => kubectl(["-n", "telo-agent", "create", "secret", "docker-registry", PULL_SECRET, "--docker-server=kind-registry:5000", "--docker-username=e2e", "--docker-password=e2e"]),
       expect: { checks: "pass", route: "ingress", deploy: true, rwx: true, sleeps: true },
+    },
+    {
+      // Installed from the published chart with its own agent, then this tree's agent under that chart, then this tree's
+      // chart, back to the published one and forward again: what ran before stays as it was throughout.
+      name: "upgrade",
+      shape: "upgrade",
+      release: "telo-agent",
+      values: ({ image, enrollmentSecret }) => ({
+        image,
+        enrollment: { existingSecret: enrollmentSecret },
+        update: "manual",
+        routing: { mode: "ingress", ingressClassName: "nginx", ingressTlsSecret: TLS_SECRET },
+        certificates: { external: true },
+        storage: { storageClass: "standard" },
+        closures: { storageClass: "standard", size: "2Gi", accessMode: "ReadWriteOnce" },
+        // Five applications at once: each pod takes a CPU of its node all the same, its init container's.
+        limits: { memoryMiB: 4096, instance: { cpuMillicores: 250 }, preparation },
+      }),
+      prepare: () => selfSignedSecret("telo-agent", TLS_SECRET),
+      expect: { upgradedAgent: true, route: "ingress" },
     },
     {
       // An image by digest and the other architecture, which no kind node on CI has: rendered, never installed.
@@ -577,6 +603,7 @@ const REFUSALS = [
   { name: "two enrollments", set: ["enrollment.token=a", "enrollment.existingSecret=b"], enrollment: false, says: "exactly one of enrollment.token and enrollment.existingSecret" },
   { name: "a release namespace the agent makes namespaces under", set: [], namespace: "telo-state", says: "is a name the agent makes namespaces under" },
   { name: "an app namespace", set: [], namespace: "telo-app-shop", says: "is a name the agent makes namespaces under" },
+  { name: "a stage's namespace", set: [], namespace: "telo-stage-tools", says: 'the release namespace "telo-stage-tools" is a name the agent makes namespaces under (prefix "telo")' },
   { name: "mode gateway without a gateway", set: ["routing.mode=gateway"], says: "routing.mode gateway needs gateway.name" },
   { name: "an Ingress secret under a Gateway", set: ["routing.mode=gateway", "gateway.name=g", "routing.ingressTlsSecret=t"], says: "routing.ingressTlsSecret is for Ingress" },
   { name: "an issuer beside external certificates", set: ["certificates.external=true", "certificates.dns01Issuer=i"], says: "certificates.external means certificates are held outside Telo" },
@@ -730,6 +757,7 @@ function assertRights(configuration, objects) {
   const policy = objects.find((object) => object.kind === "ValidatingAdmissionPolicy");
   const sliceRule = policy?.spec.validations.find((validation) => validation.expression.includes("request.kind.kind != 'EndpointSlice'"))?.expression ?? "";
   if (!sliceRule.includes("object.metadata.name == 'app-activator'") || !sliceRule.includes("size(object.endpoints) <= 1") || !sliceRule.includes(`endpoint.targetRef.namespace == '${release}'`)) problems.push("the confinement does not hold an application's slices to app-activator and one pod of the release namespace");
+  if (!sliceRule.includes("object.metadata.name == object.metadata.labels['kubernetes.io/service-name'] + '-activator'") || !sliceRule.includes("-stage-')")) problems.push("the confinement does not hold the slices of a stage's namespace to one beside an application's Service");
   if (policy?.spec.failurePolicy !== "Fail" || objects.find((object) => object.kind === "ValidatingAdmissionPolicyBinding")?.spec.validationActions?.join() !== "Deny") problems.push("the confinement does not deny and fail closed");
   const namespacesRule = policy?.spec.matchConstraints.resourceRules.find((rule) => rule.resources.includes("namespaces"));
   if (!namespacesRule?.operations.includes("DELETE")) problems.push("the confinement does not judge the deletion of a namespace");
@@ -751,6 +779,9 @@ function assertRights(configuration, objects) {
   if (!statuses?.operations.includes("UPDATE")) problems.push("the confinement does not judge the status of the Gateway API's objects");
   const prefix = (configuration.chart === "control-plane" ? configuration.values(renderEnv).agent : configuration.values(renderEnv))?.namespacePrefix ?? "telo";
   const judges = policy?.spec.matchConditions.map((condition) => condition.expression).join(" ") ?? "";
+  for (const rule of [(text) => text.includes("request.kind.kind != 'Namespace' || request.operation == 'DELETE'"), (text) => text.includes("request.kind.kind != 'Namespace' || request.operation != 'DELETE'"), (text) => text.includes("object.metadata.name == 'agent'")]) {
+    if (!policy?.spec.validations.some(({ expression }) => rule(expression) && expression.includes(`startsWith('${prefix}-stage-')`))) problems.push(`the confinement does not admit a stage's namespace wherever it admits an application's own: ${rule}`);
+  }
   if (!judges.includes(`'system:serviceaccount:${release}:${release}'`) || !judges.includes(`startsWith('system:serviceaccount:${prefix}-app-')`) || !judges.includes("endsWith(':app')")) problems.push("the confinement does not judge both the agent's account and an application's");
   // One of those controllers binds a claim by an update of its volumeName, which the claim's rule refuses.
   if (!judges.includes("request.kind.kind == 'PersistentVolumeClaim' && request.operation == 'CREATE'")) problems.push("the confinement judges what Kubernetes' controllers change of a claim");
@@ -762,7 +793,7 @@ function assertRights(configuration, objects) {
     if (!["CREATE", "UPDATE", "DELETE"].every((operation) => routed(kind)?.operations.includes(operation))) problems.push(`the confinement does not judge the creation, change and deletion of ${kind}`);
   }
   const ofApplication = policy?.spec.variables.find((variable) => variable.name === "ofApplication")?.expression ?? "";
-  if (!ofApplication.includes("it.metadata.name == 'app'") || !ofApplication.includes("-app-')") || !ofApplication.includes("oldObject") || !ofApplication.includes("namespaceObject.metadata.labels['deploy.telo.run/install']")) problems.push("the confinement does not hold what gives rights to objects named app in an application's namespace of this install");
+  if (!ofApplication.includes("it.metadata.name == 'app'") || !ofApplication.includes("-app-')") || ofApplication.includes("-stage-") || !ofApplication.includes("oldObject") || !ofApplication.includes("namespaceObject.metadata.labels['deploy.telo.run/install']")) problems.push("the confinement does not hold what gives rights to objects named app in an application's namespace of this install");
   const judged = policy?.spec.validations.map((validation) => validation.expression) ?? [];
   if (!judged.some((expression) => expression.includes("variables.ofApplication") && expression.includes("['ServiceAccount', 'Role', 'RoleBinding']"))) problems.push("the confinement does not judge what gives rights");
   if (!judged.some((expression) => expression.includes("object.roleRef.kind == 'Role'") && expression.includes("object.roleRef.name == 'app'") && expression.includes("object.subjects[0].namespace == object.metadata.namespace"))) problems.push("the confinement does not hold the RoleBinding app to the Role and the account app of its namespace");
@@ -798,6 +829,7 @@ function activatorProblems(configuration, objects, rule) {
   const values = configuration.chart === "control-plane" ? given.agent ?? {} : given;
   const rendered = objects.filter((object) => object.kind === "ConfigMap").map((object) => object.data?.["config.yaml"]).find(Boolean);
   const config = rendered ? parse(rendered) : {};
+  if (config.kubernetes?.stageNamespaces !== true) problems.push(`the agent is told kubernetes.stageNamespaces ${config.kubernetes?.stageNamespaces}, and the confinement admits stages' namespaces`);
   const [first, last] = (config.kubernetes?.activatorPortRange ?? "").split("-").map(Number);
   if (JSON.stringify(rule?.ports) !== JSON.stringify([{ port: first, endPort: last, protocol: "TCP" }]) || !(first < last)) problems.push(`the activator listens at ${config.kubernetes?.activatorPortRange}, and the NetworkPolicy admits ${JSON.stringify(rule?.ports)}`);
   // An offering's claimants are admitted by the agent, at ports of either range: what the chart lets it write.
@@ -807,7 +839,7 @@ function activatorProblems(configuration, objects, rule) {
   if (JSON.stringify(policies) !== JSON.stringify([{ apiGroups: ["networking.k8s.io"], resources: ["networkpolicies"], verbs: ["get", "list", "watch", "create", "patch", "delete"] }])) problems.push(`Role ${agentNameOf(configuration.release)} holds ${JSON.stringify(policies)} on networkpolicies`);
   const confinement = objects.find((object) => object.kind === "ValidatingAdmissionPolicy")?.spec;
   const held = confinement?.validations.find((validation) => validation.expression.includes("request.kind.kind != 'NetworkPolicy' || request.namespace != '"))?.expression ?? "";
-  const wanted = [`startsWith('${configuration.release}-offering-')`, "matches('^[0-9a-f]{16}$')", `ownerReferences[0].name == '${configuration.release}-relay'`, "!has(peer.ipBlock) && !has(peer.podSelector)", "size(rule.from) > 0", "!has(port.endPort)", `port.port >= ${first} && port.port <= ${last}`, `port.port >= ${least} && port.port <= ${most}`];
+  const wanted = [`startsWith('${configuration.release}-offering-')`, "matches('^[0-9a-f]{16}$')", `ownerReferences[0].name == '${configuration.release}-relay'`, "!has(peer.ipBlock) && has(peer.namespaceSelector)", "size(rule.from) > 0", "-stage-')", "size(peer.podSelector.matchLabels) == 2", "peer.podSelector.matchLabels['deploy.telo.run/workload'] == 'app'", "'deploy.telo.run/app-label' in peer.podSelector.matchLabels", "!has(port.endPort)", `port.port >= ${first} && port.port <= ${last}`, `port.port >= ${least} && port.port <= ${most}`];
   const missing = wanted.filter((text) => !held.includes(text));
   if (missing.length > 0) problems.push(`the confinement does not hold the release namespace's NetworkPolicies to an offering's: it says nothing of ${missing.join(", ")}`);
   const gateway = values.routing?.mode === "gateway" || (values.gateway?.name && (values.routing?.mode ?? "auto") === "auto");
@@ -1276,7 +1308,7 @@ async function ensureCloudNativePg() {
 }
 
 function ensureShape(shape) {
-  if (shape === "ingress" || shape === "rwx" || shape === "both") ensureIngressNginx();
+  if (["ingress", "rwx", "both", "upgrade"].includes(shape)) ensureIngressNginx();
   if (shape === "gateway" || shape === "both") ensureGatewayImplementation();
   if (shape === "rwx") ensureNfs();
 }
@@ -1573,8 +1605,32 @@ async function checkControlPlaneOnly(plane) {
 // Installing a configuration, and what is checked of it.
 
 function releaseNamespaces(prefix) {
-  return kubectl(["get", "namespaces", "-o", "name"]).split("\n").map((line) => line.replace("namespace/", "")).filter((name) => name.startsWith(`${prefix}-app-`));
+  return kubectl(["get", "namespaces", "-o", "name"]).split("\n").map((line) => line.replace("namespace/", "")).filter((name) => name.startsWith(`${prefix}-app-`) || name.startsWith(`${prefix}-stage-`));
 }
+
+/**
+ * Where each application of a prefix is: its namespace, what its workload and its Service are named there, and what its
+ * pods are selected by. In a namespace of its own that is `app`; in its stage's, beside others, `app-<its label>`.
+ */
+function placesIn(prefix) {
+  const spaces = releaseNamespaces(prefix);
+  const workloads = JSON.parse(kubectl(["get", "deployments,statefulsets", "-A", "-l", "deploy.telo.run/machine", "-o", "json"])).items;
+  return workloads.filter(({ metadata }) => spaces.includes(metadata.namespace)).map(({ metadata: { namespace, name }, spec }) => ({
+    namespace,
+    app: name,
+    label: name === "app" ? namespace.slice(`${prefix}-app-`.length) : name.slice("app-".length),
+    pods: spec.selector.matchLabels,
+  }));
+}
+
+/** The application of `app`, which its label begins with. */
+const placeOf = (prefix, app) => placesIn(prefix).find(({ label }) => label.startsWith(`${app}-`)) ?? (() => { throw new Error(`no application ${app} is among ${JSON.stringify(placesIn(prefix))}`); })();
+const podsOfPlace = ({ namespace, pods }) => JSON.parse(kubectl(["-n", namespace, "get", "pods", "-l", Object.entries(pods).map(([key, value]) => `${key}=${value}`).join(), "-o", "json"])).items;
+const addressOfPlace = ({ namespace, app }, port) => `${app}.${namespace}.svc.cluster.local:${port}`;
+const activatorSlice = ({ namespace, app }) => {
+  const found = tryRun("kubectl", ["-n", namespace, "get", "endpointslice", `${app}-activator`, "-o", "json"]);
+  return found.ok ? JSON.parse(found.stdout) : undefined;
+};
 
 async function install(configuration, images) {
   console.log(`\n=== ${configuration.name}`);
@@ -1600,8 +1656,11 @@ async function install(configuration, images) {
   const valuesFile = join(work, `${configuration.name}.json`);
   const installArgs = ["install", configuration.release, CHART, "-f", valuesFile, "--namespace", configuration.release, ...(configuration.expect.refusal ? [] : ["--wait", "--timeout", "5m"])];
   try {
-    run("helm", installArgs, { stdio: ["pipe", "inherit", "inherit"] });
-    await verify(configuration, { ...images, target, env });
+    if (configuration.expect.upgradedAgent) await verifyAgentUpgrade(configuration, { target, env });
+    else {
+      run("helm", installArgs, { stdio: ["pipe", "inherit", "inherit"] });
+      await verify(configuration, { ...images, target, env });
+    }
   } catch (error) {
     showCluster(configuration);
     throw error;
@@ -1628,8 +1687,8 @@ async function verify(configuration, { target, env, ...images }) {
     await checkRelayUnreachable(prefix, release);
     await checkRelaySlices(release);
     await checkAnswers(host, expect.route);
-    checkAccessConfined(release, host.namespace);
-    if (expect.offerings) await checkOfferings(configuration, target, prefix, host.namespace);
+    await checkAccessConfined(release, prefix, host);
+    if (expect.offerings) await checkOfferings(configuration, target, prefix, host);
     if (expect.sleeps) await checkSleepsAndWakes(host, expect.route, prefix, release);
     if (expect.sessionHosts) await checkSessionHosts(prefix);
     if (expect.sessions) await checkSessions({ name: configuration.name, plane: currentPlane, target, prefix, route: expect.route });
@@ -1669,26 +1728,43 @@ const roleBindingOf = (namespace, roleRef = { kind: "Role", name: "app" }, subje
 });
 
 /**
- * The agent gives rights by the account, the Role and the RoleBinding `app` of an application's own namespace alone.
- * Applied server-side, as the agent writes: its `escalate` and `bind` are on a name, which a create does not carry.
+ * The agent gives rights by the account, the Role and the RoleBinding `app` of an application's own namespace alone, and
+ * none in a stage's, where its neighbours are. Applied server-side, as the agent writes: its `escalate` and `bind` are
+ * on a name, which a create does not carry.
  */
-function checkAccessConfined(release, namespace) {
+async function checkAccessConfined(release, prefix, shared) {
   const as = `--as=${agentAccount(release)}`;
   const tried = (manifest) => tryRun("kubectl", ["apply", "--server-side", "--dry-run=server", as, "-f", "-"], { input: JSON.stringify(manifest) });
-  for (const manifest of [accountOf(namespace), roleOf(namespace), roleBindingOf(namespace)]) {
-    const result = tried(manifest);
-    if (!result.ok) throw new Error(`the agent may not make the ${manifest.kind} app in ${namespace}: ${result.output}`);
-  }
   const policy = `ValidatingAdmissionPolicy '${release}-confinement'`;
-  // RBAC refuses what the agent holds no `escalate` or `bind` on before any admission policy is asked.
-  const unheld = "attempting to grant RBAC permissions not currently held";
-  mustBeRefused("another account in an application's namespace", tried(accountOf(namespace, "other")), policy);
-  mustBeRefused("another Role in an application's namespace", tried(roleOf(namespace, "other")), policy, unheld);
-  mustBeRefused("a RoleBinding app to another Role", tried(roleBindingOf(namespace, { kind: "Role", name: "other" })), policy, unheld, "not found");
-  mustBeRefused("a RoleBinding app to a ClusterRole", tried(roleBindingOf(namespace, { kind: "ClusterRole", name: "cluster-admin" })), policy, unheld);
-  mustBeRefused("a RoleBinding app to an account of another namespace", tried(roleBindingOf(namespace, undefined, { name: "app", namespace: "default" })), policy);
-  for (const manifest of [accountOf(release), roleOf(release), roleBindingOf(release)]) mustBeRefused(`a ${manifest.kind} app in the release namespace`, tried(manifest));
-  mustBeRefused("deleting the RoleBinding agent", tryRun("kubectl", ["-n", namespace, "delete", "rolebinding", "agent", "--dry-run=server", as]), policy);
+  const slice = (namespace, name, service) => ({ apiVersion: "discovery.k8s.io/v1", kind: "EndpointSlice", metadata: { name, namespace, labels: { "kubernetes.io/service-name": service, "endpointslice.kubernetes.io/managed-by": "telo-agent" } }, addressType: "IPv4", ports: [{ name: "p80", port: 20000, protocol: "TCP" }], endpoints: [] });
+  if (!shared.namespace.startsWith(`${prefix}-stage-`)) throw new Error(`the first application of a stage is in ${shared.namespace}, not in the stage's namespace`);
+  for (const manifest of [accountOf(shared.namespace), roleOf(shared.namespace), roleBindingOf(shared.namespace)]) mustBeRefused(`a ${manifest.kind} app in a stage's namespace`, tried(manifest), policy);
+  const led = tried(slice(shared.namespace, `${shared.app}-activator`, shared.app));
+  if (!led.ok) throw new Error(`the agent may not lead the connections of ${shared.app} to itself: ${led.output}`);
+  mustBeRefused("an EndpointSlice app-activator in a stage's namespace", tried(slice(shared.namespace, "app-activator", "app")), policy);
+  mustBeRefused("an EndpointSlice named after another application than its Service's", tried(slice(shared.namespace, `${shared.app}-activator`, "app-other")), policy);
+
+  // As the agent makes one for an application with namespace access.
+  const namespace = `${prefix}-app-e2e-own`;
+  apply(JSON.stringify({ apiVersion: "v1", kind: "Namespace", metadata: { name: namespace, labels: { "deploy.telo.run/role": "environment", "deploy.telo.run/install": release, "pod-security.kubernetes.io/enforce": "restricted" } } }));
+  kubectl(["-n", namespace, "create", "rolebinding", "agent", `--clusterrole=${release}-namespace`, `--serviceaccount=${release}:${release}`]);
+  try {
+    for (const manifest of [accountOf(namespace), roleOf(namespace), roleBindingOf(namespace), slice(namespace, "app-activator", "app")]) {
+      const result = tried(manifest);
+      if (!result.ok) throw new Error(`the agent may not make the ${manifest.kind} ${manifest.metadata.name} in ${namespace}: ${result.output}`);
+    }
+    // RBAC refuses what the agent holds no `escalate` or `bind` on before any admission policy is asked.
+    const unheld = "attempting to grant RBAC permissions not currently held";
+    mustBeRefused("another account in an application's namespace", tried(accountOf(namespace, "other")), policy);
+    mustBeRefused("another Role in an application's namespace", tried(roleOf(namespace, "other")), policy, unheld);
+    mustBeRefused("a RoleBinding app to another Role", tried(roleBindingOf(namespace, { kind: "Role", name: "other" })), policy, unheld, "not found");
+    mustBeRefused("a RoleBinding app to a ClusterRole", tried(roleBindingOf(namespace, { kind: "ClusterRole", name: "cluster-admin" })), policy, unheld);
+    mustBeRefused("a RoleBinding app to an account of another namespace", tried(roleBindingOf(namespace, undefined, { name: "app", namespace: "default" })), policy);
+    for (const manifest of [accountOf(release), roleOf(release), roleBindingOf(release)]) mustBeRefused(`a ${manifest.kind} app in the release namespace`, tried(manifest));
+    for (const space of [namespace, shared.namespace]) mustBeRefused(`deleting the RoleBinding agent of ${space}`, tryRun("kubectl", ["-n", space, "delete", "rolebinding", "agent", "--dry-run=server", as]), policy);
+  } finally {
+    kubectl(["delete", "namespace", namespace, "--wait=true"]);
+  }
 }
 
 const confinedClaim = (namespace, spec = {}) => ({ apiVersion: "v1", kind: "PersistentVolumeClaim", metadata: { name: "e2e", namespace }, spec: { accessModes: ["ReadWriteOnce"], resources: { requests: { storage: "1Gi" } }, ...spec } });
@@ -1820,6 +1896,13 @@ function checkRights(release, prefix) {
   refused("one admitting everybody", admitting((_, rule) => { delete rule.from; }), policy);
   refused("one admitting an address", admitting((_, rule) => { rule.from = [{ ipBlock: { cidr: "0.0.0.0/0" } }]; }), policy);
   refused("one admitting a session", admitting((_, rule, peer) => { peer.namespaceSelector.matchLabels = labels(`${prefix}-session-e2e`); }), policy);
+  const pods = { matchLabels: { "deploy.telo.run/workload": "app", "deploy.telo.run/app-label": "e2e" } };
+  const inStage = (podSelector) => admitting((_, rule, peer) => { peer.namespaceSelector.matchLabels = labels(`${prefix}-stage-e2e`); if (podSelector) peer.podSelector = podSelector; });
+  const sharing = tryRun("kubectl", ["create", "--dry-run=server", as, "-f", "-"], { input: JSON.stringify(inStage(pods)) });
+  if (!sharing.ok) throw new Error(`the agent may not admit a claimant in a stage's namespace to its activator: ${sharing.output}`);
+  refused("one admitting every application of a stage", inStage(), policy);
+  refused("one admitting every application of a stage by a label they share", inStage({ matchLabels: { "deploy.telo.run/workload": "app" } }), policy);
+  refused("one admitting pods of an application's own namespace", admitting((_, rule, peer) => { peer.podSelector = pods; }), policy);
   refused("one admitting another install", admitting((_, rule, peer) => { peer.namespaceSelector.matchLabels["deploy.telo.run/install"] = "other"; }), policy);
   refused("one admitting to the relay", admitting((_, rule) => { rule.ports = [{ protocol: "TCP", port: 8443 }]; }), policy);
   refused("one admitting to a range", admitting((_, rule) => { rule.ports = [{ protocol: "TCP", port: 10000, endPort: 19999 }]; }), policy);
@@ -1832,18 +1915,20 @@ function checkRights(release, prefix) {
   console.log(`refused as the agent: deleting namespace ${release}`);
 }
 
-/** Deploys the probe application to the target and returns the host it is routed at. */
+const hostOf = (configuration, { label }) => `${label}.${configuration.baseDomain ?? BASE_DOMAIN}`;
+
+/** Deploys the probe application to the target and returns where it is and the host it is routed at. */
 async function deployApp(configuration, target, prefix) {
   const project = `e2e-${configuration.name}`;
   teloCli(["deploy", APP, "--create", "--project", project, "-s", "production", "--target", target, "--telo", thisTelo()], { stdio: ["ignore", "pipe", "inherit"] });
-  const space = await until("an application namespace is made", 120, () => {
-    const found = releaseNamespaces(prefix);
-    return { ok: found.length > 0, found, detail: "none yet" };
-  }).then(() => releaseNamespaces(prefix)[0]);
-  await until(`the application of ${space} is available`, 240, () => ({
-    ok: tryRun("kubectl", ["-n", space, "wait", "--for=condition=available", "deploy", "--all", "--timeout=5s"]).ok,
+  const { place } = await until("the application has a workload", 120, () => {
+    const [place] = placesIn(prefix);
+    return { ok: place !== undefined, place, detail: "none yet" };
+  });
+  await until(`the application of ${place.namespace} is available`, 240, () => ({
+    ok: tryRun("kubectl", ["-n", place.namespace, "wait", "--for=condition=available", "deploy", "--all", "--timeout=5s"]).ok,
   }));
-  return { namespace: space, host: `${space.slice(`${prefix}-app-`.length)}.${configuration.baseDomain ?? BASE_DOMAIN}` };
+  return { ...place, host: hostOf(configuration, place) };
 }
 
 /** What a pod with these labels says of a shell command it runs in `namespace`, ended within `seconds`. */
@@ -1881,6 +1966,50 @@ async function checkUnreachable(prefix, what, addresses) {
   console.log(`an application pod cannot reach ${what}`);
 }
 
+/** The id of a project, which a target's list of those with namespace access holds. */
+function projectId(project) {
+  const listed = JSON.parse(teloCli(["deploy", "projects", "list", "-o", "json"]));
+  return listed.projects.find((one) => one.slug === project)?.id ?? (() => { throw new Error(`project ${project} is not among ${JSON.stringify(listed)}`); })();
+}
+const allowAccess = (target, ids) => teloCli(["deploy", "targets", "update", target, "--set", `namespaceAccess.allowedProjectIds=${JSON.stringify(ids)}`]);
+
+/** Offers what the app `app` supplies to its own project, and waits until it said what that is. */
+async function offer(name, app, project) {
+  teloCli(["deploy", "offerings", "create", name, app, "-s", "production", "--project", project, "--allow-project", project]);
+  await until("the offering says what it supplies", 180, () => {
+    const result = telo(["deploy", "offerings", "list"]);
+    return { ok: result.ok && result.output.includes("postgres/DatabaseAccess"), detail: result.output };
+  });
+}
+
+/**
+ * Two applications of one stage: each Service leads to its own pod alone, and neither's pods reach the other's. One
+ * with a public `host` has a Service; one with no port routed or claimed has none, and is tried at its pod alone.
+ */
+async function checkNeighbours(prefix, one, other) {
+  const store = `closure-store.${prefix}-closures.svc.cluster.local:8080`;
+  for (const [from, to] of [[one, other], [other, one]]) {
+    const pods = podsOfPlace(to).map((pod) => pod.status.podIP).sort();
+    if (pods.length === 0) throw new Error(`${to.label} has no pod to try`);
+    const neighbour = [`${pods[0]}:8080`];
+    const service = JSON.parse(kubectl(["-n", to.namespace, "get", "services", "-o", "json"])).items.find(({ metadata }) => metadata.name === to.app);
+    if (to.host && !service) throw new Error(`${to.label} is public at ${to.host} and has no Service ${to.app}`);
+    if (service) {
+      const { items } = JSON.parse(kubectl(["-n", to.namespace, "get", "endpointslices", "-l", `kubernetes.io/service-name=${to.app}`, "-o", "json"]));
+      const led = items.flatMap((slice) => (slice.endpoints ?? []).flatMap((endpoint) => endpoint.addresses)).sort();
+      if (!isDeepStrictEqual(led, pods)) throw new Error(`Service ${to.app} leads to ${led.join() || "nothing"}, and its application's pods are ${pods.join()}`);
+      neighbour.push(addressOfPlace(to, service.spec.ports[0].port));
+    }
+    // What an application's pod is let to reach shows that the probe is under its policies.
+    await until(`a pod of ${from.label} reaches ${store}`, 60, async () => {
+      const reached = await reachedFrom(from.namespace, [store, ...neighbour], from.pods);
+      if (reached.some((address) => neighbour.includes(address))) throw new Error(`${from.label} reaches its neighbour ${to.label}: ${reached.join()}`);
+      return { ok: reached.includes(store), detail: "nothing" };
+    });
+  }
+  console.log(`${one.label} and ${other.label} are in ${one.namespace} and reach nothing of each other's`);
+}
+
 /**
  * An application of a listed project acts in its own namespace, and may no more once the project is off the list, its
  * pods running on; an offering of it is claimed from; and who claims reaches its port and not its provisioner's, while
@@ -1889,67 +2018,61 @@ async function checkUnreachable(prefix, what, addresses) {
 async function checkOfferings(configuration, target, prefix, bystander) {
   const project = `e2e-${configuration.name}`;
   const deploy = (path) => telo(["deploy", path, "--create", "--project", project, "-s", "production", "--target", target, "--telo", thisTelo()]);
-  const madeSince = (before) => releaseNamespaces(prefix).find((name) => !before.includes(name)) ?? (() => { throw new Error(`no application namespace was made beside ${before.join()}`); })();
-  const allow = (ids) => teloCli(["deploy", "targets", "update", target, "--set", `namespaceAccess.allowedProjectIds=${JSON.stringify(ids)}`]);
-  const podOf = (namespace) => JSON.parse(kubectl(["-n", namespace, "get", "pods", "-l", "deploy.telo.run/workload=app", "-o", "json"])).items[0];
+  const madeSince = (before) => placesIn(prefix).find(({ label }) => !before.some((one) => one.label === label)) ?? (() => { throw new Error(`no application was made beside ${JSON.stringify(before)}`); })();
+  const podOf = (place) => podsOfPlace(place)[0];
 
-  // Before the refused deployment, whose environment may have its namespace already.
-  const before = releaseNamespaces(prefix);
+  const before = placesIn(prefix);
   const unlisted = deploy(PROVISIONER_APP);
   if (unlisted.ok || !unlisted.output.includes(`does not allow namespace access for project ${project}`)) throw new Error(`a project off the list is not refused namespace access: ${unlisted.output}`);
-  const listed = JSON.parse(teloCli(["deploy", "projects", "list", "-o", "json"]));
-  const id = listed.projects.find((one) => one.slug === project)?.id;
-  if (!id) throw new Error(`project ${project} is not among ${JSON.stringify(listed)}`);
-  allow([id]);
+  allowAccess(target, [projectId(project)]);
   const deployed = deploy(PROVISIONER_APP);
   if (!deployed.ok) throw new Error(`the provisioner is not deployed: ${deployed.output}`);
   const provisioner = madeSince(before);
   // Made by the application itself, as it started.
-  kubectl(["-n", provisioner, "get", "configmap", "made"]);
+  kubectl(["-n", provisioner.namespace, "get", "configmap", "made"]);
+  if (provisioner.namespace !== `${prefix}-app-${provisioner.label}`) throw new Error(`an application with namespace access is in ${provisioner.namespace}, not in one of its own`);
   const plain = podOf(bystander).spec;
-  if (plain.serviceAccountName !== "default" || plain.automountServiceAccountToken !== false) throw new Error(`an application that asks for no namespace access runs as ${plain.serviceAccountName} in ${bystander}`);
+  if (plain.serviceAccountName !== "default" || plain.automountServiceAccountToken !== false) throw new Error(`an application that asks for no namespace access runs as ${plain.serviceAccountName} in ${bystander.namespace}`);
 
-  teloCli(["deploy", "offerings", "create", "e2e", "provisioner", "-s", "production", "--project", project, "--allow-project", project]);
-  await until("the offering says what it supplies", 180, () => {
-    const result = telo(["deploy", "offerings", "list"]);
-    return { ok: result.ok && result.output.includes("postgres/DatabaseAccess"), detail: result.output };
-  });
-  const others = releaseNamespaces(prefix);
+  await offer("e2e", "provisioner", project);
+  const others = placesIn(prefix);
   const claiming = deploy(CLAIMANT_APP);
   if (!claiming.ok) throw new Error(`the claimant is not deployed: ${claiming.output}`);
   const claimant = madeSince(others);
+  // Of one stage: only its pods' labels tell who claims from who does not.
+  if (claimant.namespace !== bystander.namespace) throw new Error(`two applications of one stage are in ${claimant.namespace} and ${bystander.namespace}`);
   const pod = podOf(provisioner);
-  const [entry, ...entries] = JSON.parse(kubectl(["-n", provisioner, "get", "service", "app", "-o", "json"])).spec.ports;
+  const [entry, ...entries] = JSON.parse(kubectl(["-n", provisioner.namespace, "get", "service", provisioner.app, "-o", "json"])).spec.ports;
   const ports = pod.spec.containers.find((container) => container.name === "app").ports.map((port) => port.containerPort);
   const called = ports.filter((port) => port !== entry.targetPort);
-  if (entries.length !== 0 || called.length !== 1) throw new Error(`Service app of ${provisioner} has ${entries.length + 1} entries for ports ${ports.join()}: one, and none for the provisioner's`);
-  const claimed = `app.${provisioner}.svc.cluster.local:${entry.port}`;
+  if (entries.length !== 0 || called.length !== 1) throw new Error(`Service app of ${provisioner.namespace} has ${entries.length + 1} entries for ports ${ports.join()}: one, and none for the provisioner's`);
+  const claimed = addressOfPlace(provisioner, entry.port);
   const addresses = [claimed, `${pod.status.podIP}:${called[0]}`];
-  // As the application's own pods are: under the policies that select them.
-  const asApplication = { "deploy.telo.run/workload": "app" };
-  // A network learns of a pod's address a moment after the pod runs, and lets it nowhere before.
-  await until(`${claimant} reaches ${claimed}`, 60, async () => {
-    const reached = await reachedFrom(claimant, addresses, asApplication);
+  // A network learns of a pod's address a moment after the pod runs, and lets it nowhere before. A probe is labelled as
+  // the application's own pods are, so it is under the policies that select them.
+  await until(`${claimant.label} reaches ${claimed}`, 60, async () => {
+    const reached = await reachedFrom(claimant.namespace, addresses, claimant.pods);
     if (reached.includes(addresses[1])) throw new Error(`the claimant reaches the provisioner's port ${addresses[1]}`);
     return { ok: reached.join() === claimed, detail: reached.join() || "nothing" };
   });
-  const elsewhere = await reachedFrom(bystander, addresses, asApplication);
+  const elsewhere = await reachedFrom(bystander.namespace, addresses, bystander.pods);
   if (elsewhere.length > 0) throw new Error(`an application that claims nothing reaches ${elsewhere.join()}`);
-  checkApplicationConfined(configuration.release, provisioner);
+  await checkNeighbours(prefix, claimant, bystander);
+  checkApplicationConfined(configuration.release, provisioner.namespace);
   await checkOfferingSleeps(configuration, target, prefix, { project, madeSince, bystander, provisioner, claimant, claimed });
 
   const woken = podOf(provisioner);
-  allow([]);
-  await until(`the rights in ${provisioner} are gone`, 60, () => {
-    const left = tryRun("kubectl", ["-n", provisioner, "get", "roles,rolebindings", "-o", "name"]);
+  allowAccess(target, []);
+  await until(`the rights in ${provisioner.namespace} are gone`, 60, () => {
+    const left = tryRun("kubectl", ["-n", provisioner.namespace, "get", "roles,rolebindings", "-o", "name"]);
     return { ok: left.ok && !left.output.includes("/app"), detail: left.output };
   });
-  const may = tryRun("kubectl", ["-n", provisioner, "auth", "can-i", "get", "configmaps", `--as=system:serviceaccount:${provisioner}:app`]).output.trim();
-  if (!may.startsWith("no")) throw new Error(`the application of ${provisioner} may still act there: ${may}`);
-  if (podOf(provisioner)?.metadata.uid !== woken.metadata.uid) throw new Error(`taking the project off the list remade the pod of ${provisioner}`);
+  const may = tryRun("kubectl", ["-n", provisioner.namespace, "auth", "can-i", "get", "configmaps", `--as=system:serviceaccount:${provisioner.namespace}:app`]).output.trim();
+  if (!may.startsWith("no")) throw new Error(`the application of ${provisioner.namespace} may still act there: ${may}`);
+  if (podOf(provisioner)?.metadata.uid !== woken.metadata.uid) throw new Error(`taking the project off the list remade the pod of ${provisioner.namespace}`);
   // The nodes are the sessions' from here on.
   for (const app of ["provisioner", "provisioner-beside", "claimant"]) teloCli(["deploy", "suspend", app, "-s", "production", "--project", project]);
-  console.log(`${claimant} claims from ${provisioner}, which acted in its namespace while its project was listed`);
+  console.log(`${claimant.label} claims from ${provisioner.label}, which acted in its namespace while its project was listed`);
 }
 
 /**
@@ -1960,8 +2083,7 @@ async function checkOfferings(configuration, target, prefix, bystander) {
  */
 async function checkOfferingSleeps(configuration, target, prefix, { project, madeSince, bystander, provisioner, claimant, claimed }) {
   const { release } = configuration;
-  const asApplication = { "deploy.telo.run/workload": "app" };
-  const before = releaseNamespaces(prefix);
+  const before = placesIn(prefix);
   const beside = "provisioner-beside";
   const deployed = telo(["deploy", PROVISIONER_APP, "--create", "--accept-source", "--name", beside, "--project", project, "-s", "production", "--target", target, "--telo", thisTelo()]);
   if (!deployed.ok) throw new Error(`another provisioner is not deployed: ${deployed.output}`);
@@ -1970,36 +2092,31 @@ async function checkOfferingSleeps(configuration, target, prefix, { project, mad
   for (const app of ["provisioner", beside]) teloCli(["deploy", "scale", app, "-s", "production", "--project", project, "--scale-to-zero"]);
 
   const admits = () => JSON.parse(kubectl(["-n", release, "get", "networkpolicies", "-l", "deploy.telo.run/machine", "-o", "json"])).items.map((policy) => ({ name: policy.metadata.name, uid: policy.metadata.uid, generation: policy.metadata.generation, spec: policy.spec }));
-  const instances = (namespace) => kubectl(["-n", namespace, "get", "pods", "-l", "deploy.telo.run/workload=app", "-o", "name"]).split("\n").filter(Boolean).length;
-  const activatorOf = (namespace) => {
-    const found = tryRun("kubectl", ["-n", namespace, "get", "endpointslice", "app-activator", "-o", "json"]);
-    return found.ok ? JSON.parse(found.stdout) : undefined;
-  };
-  for (const namespace of [provisioner, another]) {
-    await until(`the offering of ${namespace} is stopped once nobody uses it`, 900, () => ({ ok: instances(namespace) === 0 && activatorOf(namespace) !== undefined, detail: `${instances(namespace)} instances` }));
-  }
-  const held = (namespace) => {
-    const slice = activatorOf(namespace);
+  const instances = (place) => podsOfPlace(place).length;
+  for (const place of [provisioner, another]) await untilAsleep(place);
+  const held = (place) => {
+    const slice = activatorSlice(place);
     // A port with a public address is listened for among the routing layer's, any other among the claimants'.
-    const routed = kubectl(["-n", namespace, "get", "ingresses", "-o", "name"]).trim() !== "";
+    const routed = kubectl(["-n", place.namespace, "get", "ingresses", "-o", "name"]).trim() !== "";
     const [least, most] = routed ? [20000, 29999] : [10000, 19999];
-    if (slice.ports.length !== 1 || !(slice.ports[0].port >= least && slice.ports[0].port <= most)) throw new Error(`app-activator of ${namespace} names ports ${JSON.stringify(slice.ports)}: one from ${least} to ${most}`);
+    if (slice.ports.length !== 1 || !(slice.ports[0].port >= least && slice.ports[0].port <= most)) throw new Error(`app-activator of ${place.namespace} names ports ${JSON.stringify(slice.ports)}: one from ${least} to ${most}`);
     return `${slice.endpoints[0].addresses[0]}:${slice.ports[0].port}`;
   };
   const asleep = admits();
   const [{ from, ports }] = asleep[0]?.spec.ingress ?? [{}];
-  const admitted = from?.map((peer) => peer.namespaceSelector.matchLabels["kubernetes.io/metadata.name"]).join();
-  if (asleep.length !== 1 || admitted !== claimant || ports.map((port) => port.port).join() !== held(provisioner).split(":").at(-1)) throw new Error(`the agent's pod admits ${JSON.stringify(asleep)}: ${claimant} at ${held(provisioner)} alone`);
+  // The claimant's pods, and none of the other applications of its stage's.
+  const admitted = [{ namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": claimant.namespace, "deploy.telo.run/install": release } }, podSelector: { matchLabels: claimant.pods } }];
+  if (asleep.length !== 1 || !isDeepStrictEqual(from, admitted) || ports.map((port) => port.port).join() !== held(provisioner).split(":").at(-1)) throw new Error(`the agent's pod admits ${JSON.stringify(asleep)}: ${claimant.label} at ${held(provisioner)} alone`);
 
   const addresses = [claimed, held(provisioner)];
-  const theirs = [claimed.replace(provisioner, another), held(another)];
+  const theirs = [claimed.replace(provisioner.namespace, another.namespace), held(another)];
   const nobody = async (who, namespace, tried, labels) => {
     const reached = await reachedFrom(namespace, tried, labels);
     if (reached.length > 0) throw new Error(`${who} reaches ${reached.join()} while the offering sleeps`);
     console.log(`${who} reaches nothing of an offering that sleeps`);
   };
-  await nobody("an application that claims nothing", bystander, addresses, asApplication);
-  await nobody("an application that claims from another offering", claimant, theirs, asApplication);
+  await nobody("an application that claims nothing", bystander.namespace, addresses, bystander.pods);
+  await nobody("an application that claims from another offering", claimant.namespace, theirs, claimant.pods);
   // Namespaces of nobody's network policies, so that what keeps them out is who the agent's pod and the offering admit.
   const strangers = {
     "a session": [`${prefix}-session-e2e-stranger`, { "deploy.telo.run/role": "session", "deploy.telo.run/install": release }],
@@ -2018,15 +2135,18 @@ async function checkOfferingSleeps(configuration, target, prefix, { project, mad
   }
   if (instances(provisioner) !== 0 || instances(another) !== 0) throw new Error("whoever claims nothing of an offering woke it");
 
-  const answered = await saidIn(claimant, `wget -T 180 -q -O - http://${claimed}/`, asApplication, 240);
-  if (!answered.includes("data")) throw new Error(`the connection that woke ${provisioner} is answered ${answered || "nothing"}`);
-  await until(`${provisioner} runs and nothing of it leads to the agent`, 60, () => ({ ok: instances(provisioner) === 1 && activatorOf(provisioner) === undefined, detail: `${instances(provisioner)} instances` }));
+  const answered = await saidIn(claimant.namespace, `wget -T 180 -q -O - http://${claimed}/`, claimant.pods, 240);
+  if (!answered.includes("data")) throw new Error(`the connection that woke ${provisioner.label} is answered ${answered || "nothing"}`);
+  await until(`${provisioner.label} runs and nothing of it leads to the agent`, 60, () => ({ ok: instances(provisioner) === 1 && activatorSlice(provisioner) === undefined, detail: `${instances(provisioner)} instances` }));
   if (JSON.stringify(admits()) !== JSON.stringify(asleep)) throw new Error(`waking changed who the agent's pod admits: ${JSON.stringify(asleep)} is ${JSON.stringify(admits())}`);
   // What the rest of the run looks at runs.
   for (const app of ["provisioner", beside]) teloCli(["deploy", "scale", app, "-s", "production", "--project", project, "--no-scale-to-zero"]);
   await until("both offerings run, and the agent's pod admits nobody of theirs", 180, () => ({ ok: instances(provisioner) === 1 && instances(another) === 1 && admits().length === 0, detail: `${instances(provisioner)} and ${instances(another)} instances, ${admits().length} policies` }));
-  console.log(`${claimant} woke ${provisioner}, which slept while nobody used it`);
+  console.log(`${claimant.label} woke ${provisioner.label}, which slept while nobody used it`);
 }
+
+const untilAsleep = (place) =>
+  until(`${place.label} is stopped once nobody uses it`, 900, () => ({ ok: podsOfPlace(place).length === 0 && activatorSlice(place) !== undefined, detail: `${podsOfPlace(place).length} instances` }));
 
 const checkRelayUnreachable = (prefix, release) =>
   checkUnreachable(prefix, "the agent's relay", [`${kubectl(["-n", release, "get", "service", `${release}-relay`, "-o", "jsonpath={.spec.clusterIP}"]).trim()}:8443`]);
@@ -2064,27 +2184,28 @@ async function checkAnswers({ host }, route) {
 }
 
 /**
- * An environment nobody connects to is stopped and its connections led to the agent, beside Kubernetes' own slices of
+ * An application nobody connects to is stopped and its connections led to the agent, beside Kubernetes' own slices of
  * its Service; no application reaches the activator; and the next request starts it and is answered. The agent stops it
  * 600 seconds after the last connection, a time nothing shortens.
  */
-async function checkSleepsAndWakes({ namespace, host }, route, prefix, release) {
-  const slicesOf = () => JSON.parse(kubectl(["-n", namespace, "get", "endpointslices", "-l", "kubernetes.io/service-name=app", "-o", "json"])).items;
+async function checkSleepsAndWakes(place, route, prefix, release) {
+  const { namespace, app, host } = place;
+  const slicesOf = () => JSON.parse(kubectl(["-n", namespace, "get", "endpointslices", "-l", `kubernetes.io/service-name=${app}`, "-o", "json"])).items;
   const managedBy = (manager) => slicesOf().filter((slice) => slice.metadata.labels["endpointslice.kubernetes.io/managed-by"] === manager).map((slice) => slice.metadata.name);
-  const instances = () => kubectl(["-n", namespace, "get", "pods", "-l", "deploy.telo.run/workload=app", "-o", "name"]).split("\n").filter(Boolean).length;
+  const instances = () => podsOfPlace(place).length;
   const own = managedBy("endpointslice-controller.k8s.io");
-  await until(`the application of ${namespace} is stopped once nobody uses it`, 900, () => ({ ok: instances() === 0 && managedBy("telo-agent").join() === "app-activator", detail: `${instances()} instances, slices of the agent's: ${managedBy("telo-agent").join() || "none"}` }));
+  await until(`the application of ${namespace} is stopped once nobody uses it`, 900, () => ({ ok: instances() === 0 && managedBy("telo-agent").join() === `${app}-activator`, detail: `${instances()} instances, slices of the agent's: ${managedBy("telo-agent").join() || "none"}` }));
   const kept = managedBy("endpointslice-controller.k8s.io");
   if (own.length === 0 || own.some((name) => !kept.includes(name))) throw new Error(`Kubernetes' own slices of ${namespace} were ${own.join()} and are ${kept.join()}`);
-  const activator = slicesOf().find((slice) => slice.metadata.name === "app-activator");
+  const activator = slicesOf().find((slice) => slice.metadata.name === `${app}-activator`);
   const [endpoint] = activator.endpoints;
-  if (endpoint.targetRef?.kind !== "Pod" || endpoint.targetRef.namespace !== release) throw new Error(`app-activator leads to ${JSON.stringify(endpoint)}, not to the agent's pod`);
+  if (endpoint.targetRef?.kind !== "Pod" || endpoint.targetRef.namespace !== release) throw new Error(`${app}-activator leads to ${JSON.stringify(endpoint)}, not to the agent's pod`);
   await checkUnreachable(prefix, "the activator", [`${endpoint.addresses[0]}:${activator.ports[0].port}`]);
   if (instances() !== 0) throw new Error(`an application pod woke ${namespace}`);
   await checkAnswers({ host }, route);
   await until(`${namespace} runs and nothing of it leads to the agent`, 60, () => ({ ok: instances() === 1 && managedBy("telo-agent").length === 0, detail: `${instances()} instances, slices of the agent's: ${managedBy("telo-agent").join() || "none"}` }));
   // The sidecar's request equals its limit, so the pod it joins stays Guaranteed.
-  for (const pod of JSON.parse(kubectl(["-n", namespace, "get", "pods", "-l", "deploy.telo.run/workload=app", "-o", "json"])).items) {
+  for (const pod of podsOfPlace(place)) {
     if (pod.status.qosClass !== "Guaranteed") throw new Error(`the pod ${pod.metadata.name} of ${namespace} is ${pod.status.qosClass}, not Guaranteed`);
   }
   console.log(`${namespace} slept while nobody used it and its next request started it`);
@@ -2525,6 +2646,153 @@ async function checkUninstallKeepsApps(configuration, target, space, env) {
   console.log("helm uninstall left the application running, and installing again is the same target");
 }
 
+/**
+ * What an upgrade of the agent or its chart may not touch of these namespaces and of who the agent's pod admits: each
+ * object as it was made, and how often a pod of it restarted.
+ */
+function madeIn(namespaces, release) {
+  const kinds = "deployments,statefulsets,services,networkpolicies,persistentvolumeclaims,ingresses,secrets,pods";
+  const listed = (args) => JSON.parse(kubectl(["get", ...args, "-o", "json"])).items;
+  const objects = [
+    ...listed(["namespaces"]).filter(({ metadata }) => namespaces.includes(metadata.name)),
+    ...namespaces.flatMap((namespace) => listed([kinds, "-n", namespace])),
+    ...listed(["networkpolicies", "-n", release, "-l", "deploy.telo.run/machine"]),
+  ];
+  return new Map(objects.map(({ kind, metadata: { namespace = "", name, uid, labels, annotations }, spec, data, status }) => [
+    `${kind} ${namespace}/${name}`,
+    JSON.stringify({ uid, labels, applied: annotations?.["deploy.telo.run/applied-hash"], spec, data: data && sha256(JSON.stringify(data)).toString("hex"), restarts: kind === "Pod" ? (status.containerStatuses ?? []).map(({ restartCount }) => restartCount) : undefined }),
+  ]));
+}
+
+function assertUntouched(what, before, release) {
+  const after = madeIn([...before.keys()].filter((key) => key.startsWith("Namespace ")).map((key) => key.split("/")[1]), release);
+  const changed = [...new Set([...before.keys(), ...after.keys()])].filter((key) => before.get(key) !== after.get(key));
+  if (changed.length > 0) throw new Error(`${what} changed ${changed.map((key) => `${key}:\n    ${before.get(key) ?? "none"}\n    ${after.get(key) ?? "none"}`).join("\n  ")}`);
+  console.log(`${what} left ${before.size} objects as they were`);
+}
+
+/** One agent is left after a change of its release, and it holds the Lease: what it does of the applications it does from here on. */
+async function untilAgentLeads(release, prefix) {
+  kubectl(["-n", release, "rollout", "status", `deploy/${agentNameOf(release)}`, "--timeout=300s"], { stdio: ["pipe", "inherit", "inherit"] });
+  const { pod } = await until("the one agent left holds the Lease", 240, () => {
+    const pods = JSON.parse(kubectl(["-n", release, "get", "pods", "-l", `app.kubernetes.io/name=telo-agent,app.kubernetes.io/instance=${release}`, "-o", "json"])).items;
+    const holder = tryRun("kubectl", ["-n", `${prefix}-state`, "get", "lease", "agent", "-o", "jsonpath={.spec.holderIdentity}"]).output.trim();
+    return { ok: pods.length === 1 && holder.startsWith(`${pods[0].metadata.name}_`), pod: pods[0], detail: `agents ${pods.map(({ metadata }) => metadata.name).join()}, the Lease held by ${holder || "nobody"}` };
+  });
+  return pod;
+}
+
+/**
+ * What ran before an upgrade is left as it was, by this tree's agent under the published chart and by this tree's chart
+ * after it, and a stage's applications share a namespace from that chart on. Rolled back, the published agent reads
+ * that it may not go on and touches nothing; upgraded again, a connection starts what slept throughout, in a namespace
+ * of its own and in its stage's.
+ */
+async function verifyAgentUpgrade(configuration, { target, env }) {
+  const { release, name, expect: { route } } = configuration;
+  const prefix = "telo";
+  const project = `e2e-${name}`;
+  const deploy = (path, app) => teloCli(["deploy", path, "--create", "--accept-source", "--name", app, "--project", project, "-s", "production", "--target", target, "--telo", thisTelo()], { stdio: ["ignore", "pipe", "inherit"] });
+  const scale = (app, flag) => teloCli(["deploy", "scale", app, "-s", "production", "--project", project, flag]);
+  const answers = (app) => checkAnswers({ host: hostOf(configuration, placeOf(prefix, app)) }, route);
+  const ofItsOwn = (place) => {
+    if (place.app !== "app" || place.namespace !== `${prefix}-app-${place.label}`) throw new Error(`${place.label} is ${place.app} in ${place.namespace}, not app in a namespace of its own`);
+    return place;
+  };
+  const helm = (verb, chart, file) => run("helm", [verb, release, chart, "-f", file, "--namespace", release, "--wait", "--timeout", "5m"], { stdio: ["pipe", "inherit", "inherit"] });
+  const values = join(work, `${name}.json`);
+  const published = downloadChart(PUBLISHED_AGENT_CHART.chart, PUBLISHED_AGENT_CHART.version);
+
+  // The published chart, with the agent it was published with: an application and its volume.
+  const { image, ...rest } = configuration.values(env);
+  const ownAgent = join(work, `${name}-published.json`);
+  writeFileSync(ownAgent, JSON.stringify(rest, null, 2));
+  helm("install", published, ownAgent);
+  await checkTarget(target, "pass");
+  deploy(KEEPER_APP, "keeper");
+  const keeper = ofItsOwn(placeOf(prefix, "keeper"));
+  await answers("keeper");
+
+  // This tree's agent under that chart, as one that updated itself runs.
+  let made = madeIn([keeper.namespace], release);
+  helm("upgrade", published, values);
+  await untilAgentLeads(release, prefix);
+  await checkTarget(target, "pass");
+  assertUntouched(`this tree's agent under the chart of ${PUBLISHED_AGENT_CHART.version}`, made, release);
+  // An offering that sleeps, and who claims from it for the first time and connects while it does.
+  allowAccess(target, [projectId(project)]);
+  deploy(PROVISIONER_APP, "supply");
+  const supply = ofItsOwn(placeOf(prefix, "supply"));
+  await offer("e2e-upgrade", "supply", project);
+  scale("supply", "--scale-to-zero");
+  await untilAsleep(supply);
+  deploy(CLAIMANT_APP, "shop");
+  const shop = ofItsOwn(placeOf(prefix, "shop"));
+  const [{ port }] = JSON.parse(kubectl(["-n", supply.namespace, "get", "service", supply.app, "-o", "json"])).spec.ports;
+  const wakes = async () => {
+    await untilAsleep(supply);
+    const answered = await saidIn(shop.namespace, `wget -T 180 -q -O - http://${addressOfPlace(supply, port)}/`, shop.pods, 240);
+    if (!answered.includes("data")) throw new Error(`the connection that wakes ${supply.label} is answered ${answered || "nothing"}`);
+    await until(`${supply.label} runs`, 60, () => ({ ok: podsOfPlace(supply).length === 1 && activatorSlice(supply) === undefined, detail: `${podsOfPlace(supply).length} instances` }));
+  };
+  await wakes();
+
+  // This tree's chart: nothing of what there is changes, the policy of the offering's claimants among it.
+  const before = [keeper, supply, shop].map(({ namespace }) => namespace);
+  made = madeIn(before, release);
+  helm("upgrade", CHART, values);
+  await untilAgentLeads(release, prefix);
+  await checkTarget(target, "pass");
+  assertUntouched("the chart's upgrade", made, release);
+  checkRights(release, prefix);
+  // Its next deployment is another pod over the same volume, where the first was.
+  const [pod] = podsOfPlace(keeper);
+  const claims = () => JSON.parse(kubectl(["-n", keeper.namespace, "get", "persistentvolumeclaims", "-o", "json"])).items.map(({ metadata, spec }) => ({ uid: metadata.uid, volume: spec.volumeName }));
+  const kept = claims();
+  deploy(KEEPER_APP, "keeper");
+  const again = placeOf(prefix, "keeper");
+  if (again.namespace !== keeper.namespace || again.app !== keeper.app || kept.length !== 1 || !isDeepStrictEqual(claims(), kept)) throw new Error(`the next deployment of ${keeper.label} is ${again.app} in ${again.namespace} over ${JSON.stringify(claims())}: it was in ${keeper.namespace} over ${JSON.stringify(kept)}`);
+  if (podsOfPlace(keeper)[0]?.metadata.uid === pod.metadata.uid) throw new Error(`the next deployment of ${keeper.label} runs the pod of the one before`);
+
+  // What is deployed first from here on shares its stage's namespace.
+  for (const app of ["todo", "billing"]) deploy(APP, app);
+  const [todo, billing] = ["todo", "billing"].map((app) => {
+    const place = placeOf(prefix, app);
+    return { ...place, host: hostOf(configuration, place) };
+  });
+  const { metadata: { labels } } = JSON.parse(kubectl(["get", "namespace", todo.namespace, "-o", "json"]));
+  if (todo.namespace !== billing.namespace || !new RegExp(`^${prefix}-stage-${project}-production-[a-z0-9]{6}$`).test(todo.namespace)) throw new Error(`the applications of one stage are in ${todo.namespace} and ${billing.namespace}`);
+  if (labels["deploy.telo.run/project"] !== project || labels["deploy.telo.run/stage"] !== "production" || !labels["deploy.telo.run/stage-id"]) throw new Error(`the labels of ${todo.namespace} do not say whose it is: ${JSON.stringify(labels)}`);
+  for (const app of ["todo", "billing"]) await answers(app);
+  await checkNeighbours(prefix, todo, billing);
+
+  // Back to the published chart and its agent: it ends naming a record, and nothing of the applications is touched.
+  scale("billing", "--scale-to-zero");
+  for (const place of [billing, supply]) await untilAsleep(place);
+  const spaces = [...before, todo.namespace];
+  made = madeIn(spaces, release);
+  run("helm", ["rollback", release, "1", "--namespace", release], { stdio: ["pipe", "inherit", "inherit"] });
+  await until("the published agent refuses to start, naming a record", 300, () => {
+    const logs = ["", "--previous"].map((flag) => tryRun("kubectl", ["-n", release, "logs", `deploy/${agentNameOf(release)}`, ...(flag ? [flag] : [])]).output).join("");
+    return { ok: /the ledger: runs\/env_\w+ does not read/.test(logs), detail: logs.split("\n").slice(-3).join(" | ") };
+  });
+  assertUntouched("the published agent, started again", made, release);
+  await answers("todo");
+
+  // Forward again: the next connection starts what slept.
+  helm("upgrade", CHART, values);
+  const agent = await untilAgentLeads(release, prefix);
+  for (const place of [billing, supply]) {
+    await until(`the connections of ${place.label} are led to the agent there is`, 120, () => {
+      const led = (activatorSlice(place)?.endpoints ?? []).flatMap((endpoint) => endpoint.addresses);
+      return { ok: led.join() === agent.status.podIP, detail: `${led.join() || "nobody"}, and the agent is at ${agent.status.podIP}` };
+    });
+  }
+  await answers("billing");
+  await wakes();
+  console.log(`upgraded from ${PUBLISHED_AGENT_CHART.version}, back and forward again: nothing that ran was touched, and what slept in either layout was started`);
+}
+
 /** A request to a registry the run's own authority vouches for, read at `origin` whatever the name its images carry. */
 function authorityRequest(ca) {
   return (url, init) =>
@@ -2897,8 +3165,9 @@ async function checkDatabaseUnreachable(plane, prefix) {
   });
   const store = `closure-store.${prefix}-closures.svc.cluster.local:8080`;
   // Under the policies that select an application's own pods, which let it out.
+  const [app] = placesIn(prefix);
   await until(`an application's pod reaches ${store}`, 60, async () => {
-    const reached = await reachedFrom(releaseNamespaces(prefix)[0], [store, ...database], { "deploy.telo.run/workload": "app" });
+    const reached = await reachedFrom(app.namespace, [store, ...database], app.pods);
     if (reached.some((address) => database.includes(address))) throw new Error(`an application's pod reaches the control plane's database: ${reached.join()}`);
     return { ok: reached.includes(store), detail: "nothing" };
   });

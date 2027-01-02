@@ -31,7 +31,7 @@ describe("the Need offerings dialog", () => {
     const { controlPlane } = await registered();
     open(controlPlane);
     const facts = (await row("postgres")).querySelector("dl")!.textContent;
-    expect(facts).toContain("Environmentapi / postgres / production");
+    expect(facts).toContain("Provisionerapi / postgres / production");
     expect(facts).toContain("Targeteu-1");
     expect(facts).toContain("TypeDatabaseAccess of oci://ghcr.io/telorun/postgres");
     expect(facts).toContain("Version18.7.0");
@@ -94,8 +94,8 @@ describe("the Need offerings dialog", () => {
     const pick = async (appName: string) => {
       await waitFor(() => expect(screen.getByRole("combobox", { name: "App" })).toBeEnabled());
       await chooseOption(screen.getByRole("combobox", { name: "App" }), appName);
-      await waitFor(() => expect(screen.getByRole("combobox", { name: "Environment" })).toBeEnabled());
-      await chooseOption(screen.getByRole("combobox", { name: "Environment" }), "production");
+      await waitFor(() => expect(screen.getByRole("combobox", { name: "Stage" })).toBeEnabled());
+      await chooseOption(screen.getByRole("combobox", { name: "Stage" }), "production");
     };
     await pick("shop");
     fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: "postgres" } });
@@ -147,7 +147,7 @@ describe("the Need offerings dialog", () => {
     code = "not_found";
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     const facts = (await row("postgres")).querySelector("dl")!.textContent;
-    expect(facts).toContain(`Environment${environmentId}`);
+    expect(facts).toContain(`Provisioner${environmentId}`);
     expect(facts).toContain(`Target${targetId}`);
   });
 

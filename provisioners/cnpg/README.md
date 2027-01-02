@@ -14,6 +14,8 @@ host's admin registers the environment it runs in as an **offering**: see
 ## Requirements
 
 - A Kubernetes target.
+- **telo 0.153.0 or later** to run it. Updating one that runs on an older telo takes `--telo <version>`:
+  left out, the app stays on the telo it ran.
 - **CloudNativePG 1.30 or later** on that cluster: the claims are made with its `DatabaseRole` kind.
   Without the operator the deployment fails, saying which kind the cluster does not serve.
 - The project it is deployed into must be allowed namespace access on the target.

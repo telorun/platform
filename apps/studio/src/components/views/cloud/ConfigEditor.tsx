@@ -22,7 +22,7 @@ function configRefusalMessage(err: unknown): string {
     if (err.code === "invalid_config_key")
       return "That is not a usable name: use an environment-variable name. Names starting with TELO_ or npm_config_, and DOCKER_CONFIG, are reserved.";
     if (err.code === "config_limit_exceeded")
-      return "Too large: a value holds at most 32 KiB, and an environment's variables together at most 256 KiB.";
+      return "Too large: a value holds at most 32 KiB, and one stage's variables together at most 256 KiB.";
   }
   return deploymentRefusalMessage(err);
 }

@@ -24,8 +24,8 @@ use crate::bounds::HOLD_SECONDS;
 use crate::error::Failure;
 use crate::sealing::data_keys::DataKeys;
 use crate::store::records::{by_id, select, select_one};
-use crate::store::Tx;
-use crate::values;
+use crate::store::{Store, Tx};
+use crate::{in_read, in_write, values};
 
 pub const SEED_VARIABLE: &str = "TELO_HOST_SECRET_SEED";
 
@@ -219,6 +219,7 @@ async fn present_on(
             label: environment.label.clone(),
         },
         project_id: makes_claims.then(|| environment.project_id.clone()),
+        stage_id: Some(environment.stage_id.clone()),
         need_offering_id,
         routes: routes_on_target(tx, environment, &target, &addresses).await?,
         deployment,
@@ -514,6 +515,24 @@ pub async fn publish_volume(tx: &Tx<'_>, row: &VolumeRow, present: bool) -> Resu
         generation = generation.max(put_item(tx, &item, present, &content, row.generation).await?);
     }
     tx.run("UPDATE volumes SET generation = ? WHERE id = ?", values![generation, &row.id]).await?;
+    Ok(())
+}
+
+/// Sends again every environment whose item was published by a release whose items named no stage, which nothing of
+/// it may change for long. The member is added in place, so nothing is rolled out. One that cannot be published is
+/// logged and left for the next start or its next publication, and keeps neither the others nor the start waiting.
+pub async fn publish_without_stage(store: &Store, keys: &DataKeys) -> Result<(), Failure> {
+    let unnamed = in_read!(store, tx => {
+        let sql = "SELECT DISTINCT id FROM desired_items WHERE kind = 'environment' AND listed = 1 AND present = 1 \
+                   AND item_json NOT LIKE '%\"stageId\":%' ORDER BY id";
+        tx.all(sql, values![]).await?.into_iter().map(|mut row| row.take::<String>("id")).collect::<Result<Vec<_>, _>>()
+    })?;
+    for id in unnamed {
+        let published: Result<(), Failure> = in_write!(store, tx => publish_environment(&tx, keys, &id).await);
+        if let Err(failure) = published {
+            tracing::warn!(environment = id, error = %failure, "an environment could not be published with its stage");
+        }
+    }
     Ok(())
 }
 

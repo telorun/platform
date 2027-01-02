@@ -10,12 +10,13 @@
 {{- $metadataFields := list "labels" "annotations" }}
 {{- $offering := printf "%s-offering-" $release }}
 {{- $applications := printf "%s-app-" .Values.namespacePrefix }}
+{{- $stages := printf "%s-stage-" .Values.namespacePrefix }}
 {{- $newPod := "object.spec.template.spec" }}
 {{- $oldPod := "oldObject.spec.template.spec" }}
 # Refuses what the agent's account may not make, whatever its roles allow: the
 # RoleBinding that gives it rights anywhere but in a namespace of this install, an
-# account, a Role or a RoleBinding of an application but the ones named app in that
-# application's own namespace, a
+# account, a Role or a RoleBinding of an application but the ones named app in a namespace
+# that is that application's alone, so none where the applications of a stage are together, a
 # namespace outside `restricted`, the making, change or deletion of a namespace not
 # labelled deploy.telo.run/install with this release's name, a claim
 # that binds another's volume, a Service that takes an external address, any
@@ -25,9 +26,9 @@
 # NetworkPolicy but one admitting the claimants of one need offering to the activator's
 # ports of the agent's pod, and an
 # EndpointSlice that is neither the relay's own, owned by its Service alone, nor the one
-# beside an application's Service that leads to the agent while its environment sleeps.
+# beside an application's Service that leads to the agent while the application sleeps.
 #
-# It confines the account app of an application's namespace too, whose own rules are what the
+# It confines the account app of an application's own namespace too, whose own rules are what the
 # application asked for: what would reach beyond its namespace. It takes no external address and no
 # other's storage, as the agent; it is routed and given rights by the agent alone, so it writes no
 # route, no endpoint, no account, Role or RoleBinding, no status and not its namespace; its Services
@@ -148,7 +149,7 @@ spec:
       expression: >-
         !variables.byApplication || request.kind.kind != 'NetworkPolicy' || request.operation == 'DELETE'
         || !has(object.spec.egress) || size(object.spec.egress) == 0
-    - message: "in the release namespace a NetworkPolicy the agent writes is named {{ $offering }}<16 lowercase hex>, owned by the Service {{ $release }}-relay alone, and admits to the agent's pod only namespaces {{ $applications }}… of this install, only at TCP ports {{ include "telo-agent.activatorPortRange" . }} and {{ include "telo-agent.claimantPortRange" . }}"
+    - message: "in the release namespace a NetworkPolicy the agent writes is named {{ $offering }}<16 lowercase hex>, owned by the Service {{ $release }}-relay alone, and admits to the agent's pod only namespaces {{ $applications }}… of this install and, by exactly the labels deploy.telo.run/workload: app and deploy.telo.run/app-label, pods of its namespaces {{ $stages }}…, only at TCP ports {{ include "telo-agent.activatorPortRange" . }} and {{ include "telo-agent.claimantPortRange" . }}"
       expression: >-
         request.kind.kind != 'NetworkPolicy' || request.namespace != '{{ $namespace }}' || (
         variables.routed.metadata.name.startsWith('{{ $offering }}')
@@ -168,13 +169,20 @@ spec:
           && (!has(object.spec.egress) || size(object.spec.egress) == 0)
           && (has(object.spec.ingress) ? object.spec.ingress : []).all(rule,
             has(rule.from) && size(rule.from) > 0 && has(rule.ports) && size(rule.ports) > 0
-            && rule.from.all(peer, !has(peer.ipBlock) && !has(peer.podSelector) && has(peer.namespaceSelector)
+            && rule.from.all(peer, !has(peer.ipBlock) && has(peer.namespaceSelector)
               && (!has(peer.namespaceSelector.matchExpressions) || size(peer.namespaceSelector.matchExpressions) == 0)
               && has(peer.namespaceSelector.matchLabels) && size(peer.namespaceSelector.matchLabels) == 2
               && 'deploy.telo.run/install' in peer.namespaceSelector.matchLabels
               && peer.namespaceSelector.matchLabels['deploy.telo.run/install'] == '{{ $release }}'
               && 'kubernetes.io/metadata.name' in peer.namespaceSelector.matchLabels
-              && peer.namespaceSelector.matchLabels['kubernetes.io/metadata.name'].startsWith('{{ $applications }}'))
+              && (has(peer.podSelector)
+                ? (peer.namespaceSelector.matchLabels['kubernetes.io/metadata.name'].startsWith('{{ $stages }}')
+                  && (!has(peer.podSelector.matchExpressions) || size(peer.podSelector.matchExpressions) == 0)
+                  && has(peer.podSelector.matchLabels) && size(peer.podSelector.matchLabels) == 2
+                  && 'deploy.telo.run/workload' in peer.podSelector.matchLabels
+                  && peer.podSelector.matchLabels['deploy.telo.run/workload'] == 'app'
+                  && 'deploy.telo.run/app-label' in peer.podSelector.matchLabels)
+                : peer.namespaceSelector.matchLabels['kubernetes.io/metadata.name'].startsWith('{{ $applications }}')))
             && rule.ports.all(port, has(port.protocol) && port.protocol == 'TCP' && !has(port.endPort)
               && has(port.port) && type(port.port) == int
               && {{ include "telo-agent.activatorPort" (dict "root" . "var" "port.port") }})))))
@@ -252,7 +260,7 @@ spec:
         && oldObject.metadata.name.startsWith('control-plane-')
         && has(oldObject.metadata.labels) && 'deploy.telo.run/scope' in oldObject.metadata.labels
         && oldObject.metadata.labels['deploy.telo.run/scope'] == 'control-plane')
-    - message: "an EndpointSlice the agent writes is labelled endpointslice.kubernetes.io/managed-by: telo-agent and leads at most to one pod of the release namespace: there it is {{ $release }}-relay-ipv4 or -ipv6, labelled kubernetes.io/service-name: {{ $release }}-relay and owned by that Service alone; in an application's namespace it is app-activator, labelled kubernetes.io/service-name: app; elsewhere there is none"
+    - message: "an EndpointSlice the agent writes is labelled endpointslice.kubernetes.io/managed-by: telo-agent and leads at most to one pod of the release namespace: there it is {{ $release }}-relay-ipv4 or -ipv6, labelled kubernetes.io/service-name: {{ $release }}-relay and owned by that Service alone; in a namespace {{ $applications }}… it is app-activator, labelled kubernetes.io/service-name: app, and in one {{ $stages }}… app-<app label>-activator, labelled with the Service app-<app label>; elsewhere there is none"
       expression: >-
         request.kind.kind != 'EndpointSlice' || request.operation == 'DELETE' || (
         has(object.metadata.labels)
@@ -268,9 +276,12 @@ spec:
             && object.metadata.ownerReferences[0].apiVersion == 'v1'
             && object.metadata.ownerReferences[0].kind == 'Service'
             && object.metadata.ownerReferences[0].name == '{{ $release }}-relay')
-          : (request.namespace.startsWith('{{ .Values.namespacePrefix }}-app-')
-            && object.metadata.name == 'app-activator'
-            && object.metadata.labels['kubernetes.io/service-name'] == 'app'))
+          : request.namespace.startsWith('{{ $stages }}')
+            ? (object.metadata.labels['kubernetes.io/service-name'].startsWith('app-')
+              && object.metadata.name == object.metadata.labels['kubernetes.io/service-name'] + '-activator')
+            : (request.namespace.startsWith('{{ $applications }}')
+              && object.metadata.name == 'app-activator'
+              && object.metadata.labels['kubernetes.io/service-name'] == 'app'))
         && (!has(object.endpoints) || (size(object.endpoints) <= 1
           && object.endpoints.all(endpoint, has(endpoint.targetRef)
             && endpoint.targetRef.kind == 'Pod' && has(endpoint.targetRef.namespace)

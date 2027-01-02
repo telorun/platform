@@ -60,7 +60,7 @@ pub struct Unaddressed {
 }
 
 /// What is said of an address that cannot be routed.
-pub const NOT_ROUTABLE: &str = "The address cannot be routed where this environment runs.";
+pub const NOT_ROUTABLE: &str = "The address cannot be routed where this app runs.";
 /// What is said of an address that is routed and does not answer.
 pub const NOT_CERTIFIED: &str = "The address is routed, and it has no valid certificate.";
 

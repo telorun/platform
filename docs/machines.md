@@ -236,11 +236,11 @@ a redeploy there still wait for `stopSeconds` in full, as on every driver.
 
 ## Scale to zero
 
-An environment set to [scale to zero](scale-to-zero.md), or every one where the agent's
+An app set to [scale to zero](scale-to-zero.md), or every one where the agent's
 `limits.scaleToZero` is `required`, is stopped once nobody has been connected to it for 600
 seconds, and started by the next connection, which waits for the start. Its address leads to the
 agent while it sleeps and to the instances while it runs, by the same change of the packet filter
-that moves an address between versions, so a connection to a running environment never passes
+that moves an address between versions, so a connection to a running app never passes
 through the agent.
 
 - **Idle is read twice:** the kernel's connection tracking must hold no connection to the address
@@ -248,21 +248,21 @@ through the agent.
   last look, every 30 seconds. Reading the tracking needs `nf_conntrack_netlink`, which the kernel
   loads when asked; where it cannot be read every application is taken to be in use, and the
   agent's output says so. Application and session networks coming and going start nothing over.
-- **While the agent restarts, nothing listens for a sleeping environment.** The edge dials again for
-  30 seconds, or the environment's `holdSeconds`, and the agent that comes back answers it.
-- **A sleeping environment keeps its claim** on the machine's memory and CPU, so a wake finds room; its
+- **While the agent restarts, nothing listens for a sleeping app.** The edge dials again for
+  30 seconds, or the app's `holdSeconds`, and the agent that comes back answers it.
+- **A sleeping app keeps its claim** on the machine's memory and CPU, so a wake finds room; its
   memory and processes are freed. What sleeps stays asleep over a restart of the machine.
 - **Every held connection is two open files,** so the agent raises its open-file limit to the hard
-  limit as it starts, and says in its output where it cannot. At most 256 are held per environment.
+  limit as it starts, and says in its output where it cannot. At most 256 are held per app.
 
 ## Need offerings
 
-An environment that holds a need offering, such as a server that makes a database for each app
+An app that holds a need offering, such as a server that makes a database for each app
 that needs one, is reached on a systemd machine by the apps that claim from it, and by no other
 app or machine ([need offerings](need-offerings.md) says what offerings and claims are):
 
-- **Each of its ports open to the network has one address for the environment's life:** the
-  environment's service address and a port number kept by the port's name. A new version or a
+- **Each of its ports open to the network has one address for as long as the app is in the stage:** the
+  app's service address and a port number kept by the port's name. A new version or a
   restart changes neither, so an app keeps the address it was given. The provisioner's port, whose
   `protocol` is `telo.run/provisioner+http`, has none: the agent alone calls it, on an instance. A
   deployment that gives that port a public address fails with `routing_unavailable`.
@@ -272,7 +272,7 @@ app or machine ([need offerings](need-offerings.md) says what offerings and clai
   updating the agent cuts none of them.
 - **Asleep, it is started** by a claiming app's connection and by the agent's own calls of its
   provisioner. A claiming app's connection is held at the machine's own address in the
-  environment's range, on a port from 20000 to 29999, so a firewall of yours that drops what comes
+  app's range, on a port from 20000 to 29999, so a firewall of yours that drops what comes
   in must let the interfaces `telo-*` reach those ports. A UDP port starts nothing.
 - **What a provisioner answers is sealed** to the control plane as it is read. No value is written
   to the machine, in the clear or sealed, and none is logged.
@@ -284,7 +284,7 @@ On a **Docker** machine the packet filter lets nothing pass between two apps' ne
 apps reach the offering through one container beside it, `telo-<machine>-<environment>-claim-relay`:
 
 - **The address is a name,** `offering-<16 hex digits>.internal`, with the port the app declares.
-  The name is the environment's for its life, so a new version, a restart or an update of the agent
+  The name is the app's for as long as it is in the stage, so a new version, a restart or an update of the agent
   changes neither. It resolves in the networks of claiming apps alone; no other app resolves it or
   reaches what is behind it.
 - **It forwards the ports open to the network, over TCP.** Nothing it listens on leads to the

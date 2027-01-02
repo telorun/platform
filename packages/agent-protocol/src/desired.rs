@@ -240,6 +240,10 @@ objects! {
         /// hold `needClaims`.
         #[serde(skip_serializing_if = "Option::is_none")]
         project_id: Option<String> = "projectId", optional(id());
+        /// The stage it is in, by which a driver tells the apps of one stage together; left out by a control plane
+        /// from before it. An agent may ignore it, so no feature gates it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stage_id: Option<String> = "stageId", optional(id());
         /// The need offering registered on it: its provisioner is asked what it supplies, and makes the claims whose
         /// `offeringEnvironmentId` it is. Left out where it holds none, and as `projectId` is.
         #[serde(skip_serializing_if = "Option::is_none")]

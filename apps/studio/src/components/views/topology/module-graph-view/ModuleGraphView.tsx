@@ -106,7 +106,7 @@ import {
 } from "./collapsible";
 import { concretePathOf } from "@telorun/sdk";
 import { cardKey, isShapeEdge, namesShape, railPorts, slotCanvas, type CardPlacement, type IsOpen, type SlotSite } from "./box-geometry";
-import { dockOf, drawsSlots, hostOf, hostPath, ownershipIndex } from "./ownership";
+import { declaredAtSites, dockOf, drawsSlots, hostOf, hostPath, ownershipIndex } from "./ownership";
 import { rowInputsSelection } from "./row-inputs";
 import { isPickerPort, pickerCandidates } from "./picker-port";
 import { applyEdgeSelection } from "./edge-selection";
@@ -414,11 +414,11 @@ export function ModuleGraphView({
     graph: null,
     edits: [],
   });
-  const moduleGraph = useMemo(
-    () =>
-      drawnBase && pendingEdits.graph === drawnBase ? withEdits(drawnBase, pendingEdits.edits) : drawnBase,
-    [drawnBase, pendingEdits],
-  );
+  const moduleGraph = useMemo(() => {
+    const edited =
+      drawnBase && pendingEdits.graph === drawnBase ? withEdits(drawnBase, pendingEdits.edits) : drawnBase;
+    return edited && declaredAtSites(edited);
+  }, [drawnBase, pendingEdits]);
   /** The picture on screen, read when an edit replaces it. */
   const shown = useRef<{ graph: ModuleGraph | null; layout: ModuleGraphLayout | null }>({ graph: null, layout: null });
   const drawEdit = useCallback(

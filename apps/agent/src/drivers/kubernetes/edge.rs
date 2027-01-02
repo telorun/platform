@@ -33,7 +33,6 @@ use super::edge_objects::{
     SERVICE_PORT,
 };
 use super::environments::ClusterRun;
-use super::objects::APP;
 use super::router::{ROUTER, ROUTER_ANNOTATION, TOKEN_ENTRY};
 use super::routing::{health, object_routing, tls_secret, verdict, CertificateSource, Layer, Protocol, RoutedPort};
 use super::session_objects::image_of;
@@ -547,11 +546,11 @@ impl Kubernetes {
             return Ok(None);
         }
         let run: Option<ClusterRun> = read_document(holdings.ledger(), Kind::Run, id).await.map_err(unread)?;
-        let Some(serving) = run.as_ref().and_then(|run| run.serving.clone()) else { return Ok(None) };
+        let Some((serving, place)) = run.and_then(|run| Some((run.serving?, run.place?))) else { return Ok(None) };
         let Some(route) = environment.routes.iter().find(|route| forwards::same_address(&route.at, &forward.at)) else { return Ok(None) };
         let Some(port) = serving.deployment.ports.iter().find(|port| port.name == route.port) else { return Ok(None) };
-        let namespace = self.settings.app_namespace(&environment.names.label);
-        let service = self.cluster.read(&Resource::services(), Some(&namespace), APP).await.map_err(|error| error.why())?;
+        let namespace = place.namespace(&self.settings);
+        let service = self.cluster.read(&Resource::services(), Some(&namespace), &place.app()).await.map_err(|error| error.why())?;
         let Some(address) = service.and_then(|service| service["spec"]["clusterIP"].as_str()?.parse().ok()) else { return Ok(None) };
         Ok(Some(EdgeRoute {
             environment_id: id.clone(),

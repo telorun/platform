@@ -1,5 +1,6 @@
 //! **Namespace access**: the need `Kubernetes.NamespaceAccess`, which the driver supplies itself to the environments
-//! of the projects `namespaceAccess.allowedProjectIds` lists, each in its own namespace. What a version asks and the
+//! of the projects `namespaceAccess.allowedProjectIds` lists, each in a namespace of its own: an app in its stage's
+//! namespace is given none, where it would read every neighbour's Secrets. What a version asks and the
 //! shape of its pods (the account `app`, a projected token, the need's variables) are pinned in the record as it
 //! rolls out; whether it may is the setting's at every step, as the Role and the RoleBinding `app` are there or not.
 //! What a provisioner makes there, which carries no label of the agent's, is reached as the policy `provisioned`
@@ -10,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use telo_agent_protocol::{
-    with_module_locations, ApplicationContract, Deployment, NeedType, PresentEnvironment, SuppliedNeed,
+    with_module_locations, ApplicationContract, Deployment, NeedType, PresentEnvironment, SuppliedNeed, INPUTS_MISSING,
 };
 use telorun_deploy_protocol::OutcomeCode;
 
@@ -18,8 +19,9 @@ use super::api::Resource;
 use super::checks;
 use super::driver::Kubernetes;
 use super::environments::{ClusterEnvironment, ClusterRun, Failure};
-use super::objects::{dns, policy, scope_of_label, APP};
-use super::offerings::namespace_peers;
+use super::objects::{dns, policy, APP};
+use super::places::{peers, Place};
+use super::settings::Settings;
 use super::MACHINE_LABEL;
 use crate::driver::outcome;
 use crate::machine::run::Version;
@@ -144,11 +146,11 @@ fn api_server(ports: &BTreeSet<u16>) -> Value {
     json!({ "ports": ports })
 }
 
-/// What reaches the pods a version makes in its namespace, and what they reach: their own namespace and the claimants'
+/// What reaches the pods a version makes in its namespace, and what they reach: their own namespace and the claimants
 /// in, the cluster's DNS, their own namespace and the API server out.
-fn provisioned(namespace: &str, claimants: &[String], ports: &BTreeSet<u16>) -> Value {
+fn provisioned(settings: &Settings, namespace: &str, claimants: &[Place], ports: &BTreeSet<u16>) -> Value {
     let mut from = vec![json!({ "podSelector": {} })];
-    from.extend(namespace_peers(claimants));
+    from.extend(peers(settings, claimants));
     policy(
         namespace,
         "provisioned",
@@ -195,18 +197,20 @@ impl ClusterEnvironment {
         let Some(need) = need.filter(|need| !need.access.is_set(deployment)) else { return Ok(()) };
         if !run.accesses.contains_key(&deployment.id) {
             let project = environment.project_id.as_deref().unwrap_or("it is of");
-            let withheld = match (self.driver.grants_access(), self.driver.permits(environment)) {
-                (true, true) => None,
-                (true, false) => Some(format!("this target does not allow {LABEL} for project {project}")),
-                (false, _) => Some(format!("the agent's account lacks the rights {LABEL} takes: upgrade the agent's chart")),
+            let withheld = match (run.placed()?.in_stage(), self.driver.grants_access(), self.driver.permits(environment)) {
+                (Some(_), ..) => {
+                    Some(format!("this app runs in its stage's namespace, where {LABEL} is not given: deploy it as a new app"))
+                }
+                (None, true, true) => None,
+                (None, true, false) => Some(format!("this target does not allow {LABEL} for project {project}")),
+                (None, false, _) => Some(format!("the agent's account lacks the rights {LABEL} takes: upgrade the agent's chart")),
             };
             if let Some(why) = withheld {
                 if !need.missed {
                     return Ok(());
                 }
                 let detail = format!("{} (Kubernetes.{NEED}): {why}", need.path);
-                let message = "The app needs values its environment does not set.";
-                return Err(Failure::Final(outcome(OutcomeCode::InputsMissing, message, Some(detail))));
+                return Err(Failure::Final(outcome(OutcomeCode::InputsMissing, INPUTS_MISSING, Some(detail))));
             }
         }
         // Before any pod is made that the policies could not let to it.
@@ -222,11 +226,11 @@ impl ClusterEnvironment {
         run: &ClusterRun,
         namespace: &str,
         versions: &[&Version],
-        claimants: &[String],
+        claimants: &[Place],
     ) -> Result<Option<Granted>, Failure> {
         let Some(rules) = run.rules_of(versions) else { return Ok(None) };
         let ports = self.driver.api_server_ports().await?;
-        let mut objects = vec![(Resource::network_policies(), provisioned(namespace, claimants, &ports))];
+        let mut objects = vec![(Resource::network_policies(), provisioned(&self.driver.settings, namespace, claimants, &ports))];
         // Under a chart taken back to one that gives no right to them, they are left as they are.
         if self.driver.grants_access() {
             objects.push((Resource::service_accounts(), account(namespace)));
@@ -238,13 +242,14 @@ impl ClusterEnvironment {
     }
 
     /// Takes the rights of an environment whose project is listed no more, ahead of all else of its step.
-    pub(super) async fn withdraw(&self, environment: &PresentEnvironment, run: &ClusterRun, label: &str) -> Result<(), String> {
+    pub(super) async fn withdraw(&self, environment: &PresentEnvironment, run: &ClusterRun) -> Result<(), String> {
         if run.accesses.is_empty() || !self.driver.grants_access() || self.driver.permits(environment) {
             return Ok(());
         }
-        let namespace = self.driver.settings.app_namespace(label);
+        let place = run.placed()?;
+        let namespace = place.namespace(&self.driver.settings);
         for resource in [Resource::role_bindings(), Resource::roles()] {
-            let removed = self.driver.applier.remove_first(&scope_of_label(label), &resource, &namespace, APP).await;
+            let removed = self.driver.applier.remove_first(&place.scope(), &resource, &namespace, APP).await;
             let Err(error) = removed else { continue };
             // Deleted by hand, it has nothing left to take, and the step goes on to make it again.
             let there = self.driver.cluster.read(&Resource::namespaces(), None, &namespace).await;
@@ -261,7 +266,7 @@ impl ClusterEnvironment {
 pub fn settings_schema() -> Map<String, Value> {
     let mut schema = crate::machine::settings_schema();
     let access = json!({
-        "description": "Which projects' environments may act in their own namespace (Kubernetes.NamespaceAccess).",
+        "description": "Which projects' apps may act in their own namespace (Kubernetes.NamespaceAccess).",
         "type": "object",
         "additionalProperties": false,
         "properties": {

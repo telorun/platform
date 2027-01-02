@@ -259,7 +259,7 @@ async fn insert_deployment(
 }
 
 pub fn environment_suspended() -> Refusal {
-    Refusal::new(ProblemCode::EnvironmentSuspended).detail("The environment is suspended.")
+    Refusal::new(ProblemCode::EnvironmentSuspended).detail("The app is suspended in this stage.")
 }
 
 /// A suspended environment takes no deployment, unless its user closed it.
@@ -400,11 +400,32 @@ pub async fn finish(
     Ok(())
 }
 
+/// The sentence a deployment's error says of a code: the deploy protocol's example, but for those that call an app an
+/// environment.
+fn sentence(code: OutcomeCode) -> &'static str {
+    match code {
+        OutcomeCode::InputsMissing => telo_agent_protocol::INPUTS_MISSING,
+        OutcomeCode::InputsInvalid => "A value given to the app in this stage is not one the app accepts.",
+        OutcomeCode::TargetUnreachable => "The place the app runs on could not be reached.",
+        OutcomeCode::AgentUnsupported => "The place the app runs on needs an update.",
+        OutcomeCode::StorageUnavailable => "The storage of the app's volumes is not available.",
+        OutcomeCode::StorageSingleWriter => {
+            "A durable directory of the app may be used by one instance at a time, and the app in this stage is set to \
+             run more."
+        }
+        OutcomeCode::CapacityExceeded => "There is no room for this where the app runs.",
+        OutcomeCode::RoutingUnavailable => {
+            "The app declares a public address, and it cannot be routed where the app runs."
+        }
+        other => other.info().example,
+    }
+}
+
 /// An outcome as a deployment's error, its sentence being the host's own.
 pub fn outcome(code: OutcomeCode, detail: impl Into<String>) -> DeploymentError {
     DeploymentError {
         code: code.as_str().to_owned(),
-        message: code.info().example.to_owned(),
+        message: sentence(code).to_owned(),
         detail: Some(detail.into().chars().take(DETAIL_CHARACTERS).collect()),
         diagnostics: None,
     }
@@ -537,4 +558,16 @@ async fn spec_of(tx: &Tx<'_>, keys: &DataKeys, row: &DeploymentRow) -> Result<De
         ports: parsed(row.ports_json.as_deref())?.unwrap_or_default(),
         closure: row.closure_digest.clone(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_sentence_of_a_deployment_s_error_calls_an_app_an_environment() {
+        let telling: Vec<&str> =
+            OutcomeCode::ALL.iter().map(|code| sentence(*code)).filter(|said| said.contains("environment")).collect();
+        assert_eq!(telling, Vec::<&str>::new());
+    }
 }

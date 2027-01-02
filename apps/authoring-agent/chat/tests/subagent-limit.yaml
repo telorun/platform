@@ -22,7 +22,7 @@ imports:
   App: oci://ghcr.io/telorun/app@0.12.1#sha256-wH6E93o9pdEsGmLb0x1S7uMdBUXr7GdtrqveTdKSAdE
   Stream: oci://ghcr.io/telorun/stream@0.16.1#sha256-cu9FmcehPfL9yfZDpgh4eweuN9mW1OpbZyJRTNAj1kY
   HttpClient: oci://ghcr.io/telorun/http-client@0.30.0#sha256-xtS3fDpBsmyIZo7WgMoNlYLMldA3GcG225wKWN_rBwI
-  Assert: oci://ghcr.io/telorun/assert@0.26.2#sha256-FTuCbnqsYdPSL8wys7tsoOPJ_ohQNQCx0OPA1LUct3g
+  Assert: oci://ghcr.io/telorun/assert@0.26.3#sha256-5ZiF6dfMgkl64MzudBUV5OZZTz4RuEchm8M-FDZzBjY
 variables:
   scratch:
     env: CHAT_TEST_SUBAGENT_LIMIT_SCRATCH
@@ -90,5 +90,5 @@ steps:
             + replace(replace(steps.answers.result[20], 'Error: ', ''), '20', '<n>') + '` **Do not do the rest yourself**')
       expected:
         started: 20
-        refused: "Error: this run already started 20 subagents. Do the rest of the work yourself."
+        refused: "Error: the limit of 20 subagents is reached, so this one was not started and no other can be. Go on without it, and say in your answer what is left undone."
         overruled: true

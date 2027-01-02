@@ -23,7 +23,7 @@ metadata:
     fixed text starting with the marker HUB_GUIDE_TEXT — the shape of the hub's
     authoring guides.
 imports:
-  Mcp: oci://ghcr.io/telorun/mcp-server@0.31.0#sha256-y4c-kh95D0wSHT656bCfl8cESj0x0uvAN2FfVOoq5YM
+  Mcp: oci://ghcr.io/telorun/mcp-server@0.32.1#sha256-GnKtZqNmpfVNKXnrPXNd78Y5IyLVpaeR6EmY4pUKuFA
 exports: { resources: [endpoint] }
 ---
 # Every tool answers from its own `result:`; the handler has nothing to do.

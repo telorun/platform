@@ -19,16 +19,16 @@ metadata:
 requires: { telo: ">=0.128.0" }
 include: [./architecture-files.yaml]
 imports:
-  Anthropic: oci://ghcr.io/telorun/anthropic@0.20.0#sha256-t-RAZGv7ZZ04NAxnJUFgmQCcbcbd3iIEhJ2ZFGngUtk
+  Anthropic: oci://ghcr.io/telorun/anthropic@0.22.0#sha256-UkfY-kGcHaBC2l66cU2YgLio7WDrADxfpwbpE5ykB3k
   HttpClient: oci://ghcr.io/telorun/http-client@0.30.0#sha256-xtS3fDpBsmyIZo7WgMoNlYLMldA3GcG225wKWN_rBwI
-  AiMcp: oci://ghcr.io/telorun/ai-mcp@0.40.0#sha256-pEA2ZGuIHBCK-Z6tN-yrrJaaSLInnhr1LgINQFkOs-E
+  AiMcp: oci://ghcr.io/telorun/ai-mcp@0.42.0#sha256-h9N4KdJnW7qdHyHC_A7iVtXfFAJ7GGVQYB-PTdbyN5M
   Mcp: oci://ghcr.io/telorun/mcp-client@0.21.2#sha256-RaXa77BiQYjBf-5eCr3zNQHLYlrexWAsroQqcpTG74Y
-  Fs: oci://ghcr.io/telorun/fs@0.17.1#sha256-yTpLX4hliPcCTwkwKi3U_KakbMIsogUa_P33JiT13PM
+  Fs: oci://ghcr.io/telorun/fs@0.17.2#sha256-A01iAcFEKhOd9SG4LoA-TbdW1cxjZA3ErB881EiW5JE
   TextDiff: oci://ghcr.io/telorun/text-diff@0.5.1#sha256-voVZAv6Ue6QU_dpRt5qrs-w3SuiWeNQUXDTGn6pDw8o
   Shell: oci://ghcr.io/telorun/shell@0.15.1#sha256-iZjlW7ejg9vnwFd8SFzdtJcSFhLcX8XLyVHlUeYoWWg
-  SQLite: oci://ghcr.io/telorun/sqlite@0.20.3#sha256-HwovXkuIEphaPS6elUTH2IVBunlAiN6jarM4-WmQxvo
-  RecordStream: oci://ghcr.io/telorun/record-stream@0.24.1#sha256-50-fAzmCbbTSdl7nUJGeFvGRxYFEyRpdACQO42zMtic
-  RecordStreamSql: oci://ghcr.io/telorun/record-stream-sql@0.16.1#sha256-wNYco4S_aQ3kikVs5tlTAiPkU4bbHwZIIlWsVX7fjhU
+  SQLite: oci://ghcr.io/telorun/sqlite@0.21.0#sha256-vaXZyhF54P2VWCNRa7C7E5TOT994rzq08Ob9IF0QgYk
+  RecordStream: oci://ghcr.io/telorun/record-stream@0.24.2#sha256-5rxfw36Dp7O6I2XT1BOGBhOVP2U9KqqAVvubE-l650k
+  RecordStreamSql: oci://ghcr.io/telorun/record-stream-sql@0.17.1#sha256-ebWX1rRlOczLfIP6UOD4-oC9PCVNn8PI22PhVkMfZOU
   Stream: oci://ghcr.io/telorun/stream@0.16.1#sha256-cu9FmcehPfL9yfZDpgh4eweuN9mW1OpbZyJRTNAj1kY
   Run: oci://ghcr.io/telorun/run@0.39.0#sha256-Oy86lK7tmF9ZoW6ur-Map5fsxTbaMCbeNLN6ht4ziF0
   Lease: oci://ghcr.io/telorun/lease@0.18.1#sha256-l93rP3blI9vGvLLPXuQFZLMua4xzcardpidKSzElM_o
@@ -36,14 +36,14 @@ imports:
   CacheMemory: oci://ghcr.io/telorun/cache-memory@0.14.1#sha256-2nr5RJExSJIVQFCaiXzkdkumnjk2UjQA2f_IBN4DMj4
   RateLimit: oci://ghcr.io/telorun/rate-limit@0.16.1#sha256-DYqEm1PHVpEd3KlZKfZAd6jqjc4D_q3wnGs1JTgqwBg
   Idempotency: oci://ghcr.io/telorun/idempotency@0.16.1#sha256-tyX_kOcu1t1O7owAgsrudJrDC7PHw-s3AwGmlyjReOM
-  KvStoreSql: oci://ghcr.io/telorun/kv-store-sql@0.22.1#sha256-kppwkhlFvGSKSxY_CGgNVtgJbQpdz7idmXBPm3a_Lp0
+  KvStoreSql: oci://ghcr.io/telorun/kv-store-sql@0.23.0#sha256-uLvByBELoPjWXtZN-QPR9HXc1aAlsTC7o_DVweWGQtk
   SecretScan: oci://ghcr.io/telorun/secret-scan@0.4.1#sha256-ZC30NuuUIoeH0T3qXfkCRxRY7e1Li1Z5pqfzhgsmKY4
-  Log: oci://ghcr.io/telorun/log@0.4.1#sha256-3tDPhBvK657gpwCj2aF5KwMc2fEMLnEQYZUg7gSMTFw
+  Log: oci://ghcr.io/telorun/log@0.5.0#sha256-pffMINXVmDS0moApsLsOb2OTdzfZbKwHltyZEEfBO3Y
   Timer: oci://ghcr.io/telorun/timer@0.12.1#sha256-XnF3HCe8O-U4McJn5eDKJMt8RKmNRBoosF2s_hpqfUY
-  BlobFs: oci://ghcr.io/telorun/blob-fs@0.5.1#sha256-35AaJo4Mi_5BgCFOAEgK3FevZ_ZNbnMkWIFgpPEh4CU
+  BlobFs: oci://ghcr.io/telorun/blob-fs@0.6.1#sha256-vC2v05MwMOFlpr5cC8TBemEc3N9zYXxFBKoCAQXQ3qo
   MediaType: oci://ghcr.io/telorun/media-type@0.4.1#sha256-SPax5x-R_Lsdxo_M5UA3foWpEIBWw65QQnqNeMXBqig
-  Multipart: oci://ghcr.io/telorun/multipart@0.6.1#sha256-ci0CMuyRpWtyxoPIxqRrBKHXxrTBieGRnkaBe8V1ZhM
-  Octet: oci://ghcr.io/telorun/octet-codec@0.16.0#sha256-T8KeNYDg8ZO90-mV4hjLfTEnjaaEyg5aVR2MwLd3YKw
+  Multipart: oci://ghcr.io/telorun/multipart@0.6.2#sha256-QSaexPJG_a59lfBpoWBrahLh8Sgn7FHzYyqDXizz6tI
+  Octet: oci://ghcr.io/telorun/octet-codec@0.17.0#sha256-Q20KpX1TXJVhfbhQDyDrGwSYzwVEegjiLPXAVcM0Wj0
   Yaml: oci://ghcr.io/telorun/yaml@0.12.1#sha256-mqxAlEuA8qzKS_IY93SND7OPCGC8nAmXvfmlr0XYsu0
 resources:
   # The Telo hub the agent discovers modules through. An input rather than a
@@ -54,7 +54,7 @@ resources:
     description: The Telo hub's MCP endpoint, which discovery reads.
 # The agent's own state — `agent.sqlite` (conversation history and the
 # admission record `Idempotency-Key` replays from), the checkpoints and the
-# attachments — read as `resources.agentState.path`. Every tool and route
+# attachments — read as `needs.agentState.path`. Every tool and route
 # refuses a path inside it, wherever it lies. One writer at a time, which
 # SQLite relies on.
 needs:
@@ -239,7 +239,7 @@ exports:
 ---
 kind: SQLite.Connection
 metadata: { name: chatDb }
-file: !cel "resources.agentState.path.joinPath('agent.sqlite')"
+file: !cel "needs.agentState.path.joinPath('agent.sqlite')"
 ---
 kind: SQLite.Schema
 metadata: { name: initSchema }
@@ -516,8 +516,8 @@ client: !ref hub
 # What the model calls in a turn's records cost, as a list of usages: the naming
 # and summary calls, and each attempt's agent. An attempt whose agent finished
 # counts its `finish`, which sums every subagent's calls too; one that did not
-# counts the calls of its own agent that ended, since a subagent's are reported
-# nowhere else. What `find_kinds` spent is in no record: it is a `discovery` of
+# counts the calls of its own agent that ended, since a subagent's are in no
+# record of the journal. What `find_kinds` spent is in no record: it is a `discovery` of
 # `tool_outcomes`.
 kind: Telo.Function
 metadata:
@@ -758,7 +758,7 @@ outputType:
     properties: { content: { type: string }, size: { type: integer } }
 steps:
   - name: confine
-    if: !cel "Self.outsideWorkspace(inputs.path, string(variables.workspaceDir), string(resources.agentState.path))"
+    if: !cel "Self.outsideWorkspace(inputs.path, string(variables.workspaceDir), string(needs.agentState.path))"
     then:
       - name: reject
         throw:
@@ -799,7 +799,7 @@ outputType:
           properties: { path: { type: string }, type: { type: string } }
 steps:
   - name: confine
-    if: !cel "Self.outsideWorkspace(inputs.path, string(variables.workspaceDir), string(resources.agentState.path))"
+    if: !cel "Self.outsideWorkspace(inputs.path, string(variables.workspaceDir), string(needs.agentState.path))"
     then:
       - name: reject
         throw:
@@ -884,7 +884,7 @@ outputType:
       skipped: { type: array, items: { type: string } }
 steps:
   - name: confine
-    if: !cel "Self.outsideWorkspace(inputs.path, string(variables.workspaceDir), string(resources.agentState.path))"
+    if: !cel "Self.outsideWorkspace(inputs.path, string(variables.workspaceDir), string(needs.agentState.path))"
     then:
       - name: reject
         throw:
@@ -952,7 +952,7 @@ outputType:
       changes: { type: array, items: { $ref: "telo://Self/Change" } }
 steps:
   - name: confine
-    if: !cel "Self.outsideWorkspace(inputs.path, string(variables.workspaceDir), string(resources.agentState.path))"
+    if: !cel "Self.outsideWorkspace(inputs.path, string(variables.workspaceDir), string(needs.agentState.path))"
     then:
       - name: reject
         throw:
@@ -960,7 +960,7 @@ steps:
           message: !cel "Self.outsideWorkspaceMessage(inputs.path)"
   # Before anything is listed, captured or removed.
   - name: whole
-    if: !cel "Self.unremovable(inputs.path, string(variables.workspaceDir), string(resources.agentState.path))"
+    if: !cel "Self.unremovable(inputs.path, string(variables.workspaceDir), string(needs.agentState.path))"
     then:
       - name: refuseWhole
         throw:
@@ -1081,15 +1081,15 @@ body: !cel >-
 # directory per turn, never shared between turns.
 kind: Fs.FileWrite
 metadata: { name: writeBlob }
-cwd: !cel "resources.agentState.path.joinPath('checkpoints')"
+cwd: !cel "needs.agentState.path.joinPath('checkpoints')"
 ---
 kind: Fs.File
 metadata: { name: readBlob }
-cwd: !cel "resources.agentState.path.joinPath('checkpoints')"
+cwd: !cel "needs.agentState.path.joinPath('checkpoints')"
 ---
 kind: Fs.DirectoryListing
 metadata: { name: listBlobs }
-cwd: !cel "resources.agentState.path.joinPath('checkpoints')"
+cwd: !cel "needs.agentState.path.joinPath('checkpoints')"
 ---
 kind: SQLite.Command
 metadata: { name: checkpointCommand }
@@ -1097,7 +1097,7 @@ connection: !ref chatDb
 ---
 kind: Fs.TreeSync
 metadata: { name: blobSync }
-cwd: !cel "resources.agentState.path.joinPath('checkpoints')"
+cwd: !cel "needs.agentState.path.joinPath('checkpoints')"
 ---
 # What is at each workspace path right now, from METADATA alone: a path's kind
 # and size are its entry in its parent directory's listing — a regular `file`,
@@ -2994,8 +2994,8 @@ outputType:
 steps:
   - name: outside
     value: !cel >-
-      inputs.write.map(w, w.path).filter(p, Self.outsideWorkspace(p, string(variables.workspaceDir), string(resources.agentState.path)))
-        + inputs.delete.filter(p, Self.outsideWorkspace(p, string(variables.workspaceDir), string(resources.agentState.path)))
+      inputs.write.map(w, w.path).filter(p, Self.outsideWorkspace(p, string(variables.workspaceDir), string(needs.agentState.path)))
+        + inputs.delete.filter(p, Self.outsideWorkspace(p, string(variables.workspaceDir), string(needs.agentState.path)))
   - name: confine
     if: !cel "size(steps.outside.result) > 0"
     then:
@@ -3007,7 +3007,7 @@ steps:
             paths: !cel "steps.outside.result"
   - name: whole
     value: !cel >-
-      inputs.delete.filter(p, Self.unremovable(p, string(variables.workspaceDir), string(resources.agentState.path)))
+      inputs.delete.filter(p, Self.unremovable(p, string(variables.workspaceDir), string(needs.agentState.path)))
   - name: keep
     if: !cel "size(steps.whole.result) > 0"
     then:
@@ -3984,7 +3984,9 @@ outputs:
 # `turn-continued` record closes the interrupted call the same way a
 # `step-finish` does and adds its note as a user message, so a continued turn
 # replays every attempt in order. A tool call with no recorded result is left
-# out — the provider refuses a call with no answer, and the note names it.
+# out — the provider refuses a call with no answer, and the note names it. So is
+# a text call, which a `tool-call` of `origin: text` announces: its call is the
+# blocks in the reply's text, and its result goes back as a part of a user message.
 # Reasoning deltas are display-only (the reasoning itself rides providerState),
 # and a call cut off mid-stream keeps the text it had streamed. An upload the
 # message names is a reference part, `attachment:<id>`, which the agent's
@@ -4019,7 +4021,8 @@ body: !cel >-
                       'kind': 'text-tool-result', 'toolCallId': r.toolResult.toolCallId})}]
                   : [])
             + cel.bind(text, join(segment.filter(r, r.type == 'text-delta').map(r, r.delta), ''),
-                cel.bind(calls, segment.filter(r, r.type == 'tool-call' && r.toolCall.id in answered).map(r, r.toolCall),
+                cel.bind(calls, segment.filter(r, r.type == 'tool-call' && (!has(r.origin) || r.origin != 'text')
+                    && r.toolCall.id in answered).map(r, r.toolCall),
                   size(calls) > 0
                     ? [{'role': 'assistant', 'content': text, 'toolCalls': calls}]
                     : text != '' ? [{'role': 'assistant', 'content': text}] : []))
@@ -4181,13 +4184,17 @@ body: !cel >-
             : r.role == 'assistant' ? 'ASSISTANT: ' : 'TOOL RESULT: ')
           + Self.contentText(parseJson(r.content))
           + (!has(r.tool_calls) || r.tool_calls == null ? ''
-              : join(parseJson(r.tool_calls).map(c, '\nTOOL CALL ' + string(c.name) + ' ' + json(c.arguments)), ''))),
+              : join(parseJson(r.tool_calls).map(c,
+                  '\nTOOL CALL ' + string(c.name) + ' ' + (has(c.arguments) ? json(c.arguments) : '{}')), ''))),
       '\n\n')
 ---
 # The note a continued turn's model reads after everything the interrupted
 # attempt recorded: what ended that attempt, and every tool call it started with
 # no recorded result — named with its path, as an effect nobody observed, so the
-# model checks before repeating it rather than assuming either outcome.
+# model checks before repeating it rather than assuming either outcome. A text
+# call is one of them: it is announced before any call of its reply runs, so its
+# tool may have written files whose result was never recorded. A call whose
+# arguments could not be read never runs, and is not named.
 kind: Telo.Function
 metadata:
   name: interruptionNote
@@ -4200,7 +4207,8 @@ body: !cel >-
   cel.bind(leads, enumerate(records).filter(e, e.value.type in ['user-message', 'turn-continued']).map(e, e.index),
     cel.bind(attempt, size(leads) == 0 ? records : slice(records, leads[size(leads) - 1] + 1, size(records)),
       cel.bind(answered, attempt.filter(r, r.type == 'tool-result').map(r, r.toolResult.toolCallId),
-        cel.bind(unresolved, attempt.filter(r, r.type == 'tool-call' && !(r.toolCall.id in answered)).map(r, r.toolCall),
+        cel.bind(unresolved, attempt.filter(r, r.type == 'tool-call' && !has(r.toolCall.argumentsError)
+            && !(r.toolCall.id in answered)).map(r, r.toolCall),
           'TURN CONTINUED: the previous attempt at this turn was interrupted'
           + (failure == null ? '' : ' by ' + (has(failure.code) ? failure.code + ': ' : '') + failure.message)
           + '. Everything above it happened, and every tool result above is real. '
@@ -5791,7 +5799,7 @@ steps:
 # same ids again.
 kind: BlobFs.Store
 metadata: { name: attachmentStore }
-root: !cel "resources.agentState.path.joinPath('attachments')"
+root: !cel "needs.agentState.path.joinPath('attachments')"
 ---
 kind: BlobFs.Put
 metadata: { name: putAttachment }
@@ -6370,7 +6378,7 @@ outputType:
       checkMessages: { type: string }
 steps:
   - name: confine
-    if: !cel "Self.outsideWorkspace(inputs.path, string(variables.workspaceDir), string(resources.agentState.path))"
+    if: !cel "Self.outsideWorkspace(inputs.path, string(variables.workspaceDir), string(needs.agentState.path))"
     then:
       - name: reject
         throw:
@@ -6441,7 +6449,7 @@ steps:
     value: !cel >-
       inputs.args
         .map(a, a.startsWith('-') && a.contains('=') ? a.substring(a.indexOf('=') + 1) : a)
-        .filter(p, Self.outsideWorkspace(p, string(variables.workspaceDir), string(resources.agentState.path)))
+        .filter(p, Self.outsideWorkspace(p, string(variables.workspaceDir), string(needs.agentState.path)))
   - name: confine
     if: !cel "size(steps.outside.result) > 0"
     then:
@@ -6502,7 +6510,7 @@ steps:
             Running manifests is not enabled in this deployment. Validate the
             tests with telo_check instead, and say they are ready to run.
   - name: confine
-    if: !cel "Self.outsideWorkspace(inputs.path, string(variables.workspaceDir), string(resources.agentState.path))"
+    if: !cel "Self.outsideWorkspace(inputs.path, string(variables.workspaceDir), string(needs.agentState.path))"
     then:
       - name: rejectPath
         throw:
@@ -6562,7 +6570,7 @@ outputType:
       hunks: { type: [array, "null"] }
 steps:
   - name: confine
-    if: !cel "Self.outsideWorkspace(inputs.path, string(variables.workspaceDir), string(resources.agentState.path))"
+    if: !cel "Self.outsideWorkspace(inputs.path, string(variables.workspaceDir), string(needs.agentState.path))"
     then:
       - name: reject
         throw:
@@ -6640,7 +6648,7 @@ outputType:
       hunks: { type: [array, "null"] }
 steps:
   - name: confine
-    if: !cel "Self.outsideWorkspace(inputs.path, string(variables.workspaceDir), string(resources.agentState.path))"
+    if: !cel "Self.outsideWorkspace(inputs.path, string(variables.workspaceDir), string(needs.agentState.path))"
     then:
       - name: reject
         throw:
@@ -6796,7 +6804,7 @@ tools:
         - name: outside
           value: !cel >-
             inputs.changes.map(c, c.path)
-              .filter(p, Self.outsideWorkspace(p, string(variables.workspaceDir), string(resources.agentState.path)))
+              .filter(p, Self.outsideWorkspace(p, string(variables.workspaceDir), string(needs.agentState.path)))
         - name: confine
           if: !cel "size(steps.outside.result) > 0"
           then:
@@ -6904,7 +6912,7 @@ tools:
         - name: outside
           value: !cel >-
             [inputs.path, inputs.destination]
-              .filter(p, Self.outsideWorkspace(p, string(variables.workspaceDir), string(resources.agentState.path)))
+              .filter(p, Self.outsideWorkspace(p, string(variables.workspaceDir), string(needs.agentState.path)))
         - name: confine
           if: !cel "size(steps.outside.result) > 0"
           then:
@@ -6913,7 +6921,7 @@ tools:
                 code: ERR_PATH_OUTSIDE_WORKSPACE
                 message: !cel "Self.outsideWorkspaceMessage(steps.outside.result[0])"
         - name: whole
-          if: !cel "Self.unremovable(inputs.path, string(variables.workspaceDir), string(resources.agentState.path))"
+          if: !cel "Self.unremovable(inputs.path, string(variables.workspaceDir), string(needs.agentState.path))"
           then:
             - name: refuseWhole
               throw:
@@ -7018,7 +7026,7 @@ tools:
         - name: outside
           value: !cel >-
             [inputs.path, inputs.destination]
-              .filter(p, Self.outsideWorkspace(p, string(variables.workspaceDir), string(resources.agentState.path)))
+              .filter(p, Self.outsideWorkspace(p, string(variables.workspaceDir), string(needs.agentState.path)))
         - name: confine
           if: !cel "size(steps.outside.result) > 0"
           then:
@@ -7039,7 +7047,7 @@ tools:
                     'the destination is the source or lies inside it.')
         # A directory holding the state directory is copied entry by entry, never whole.
         - name: whole
-          if: !cel "Self.unremovable(inputs.path, string(variables.workspaceDir), string(resources.agentState.path))"
+          if: !cel "Self.unremovable(inputs.path, string(variables.workspaceDir), string(needs.agentState.path))"
           then:
             - name: refuseWhole
               throw:
@@ -9355,5 +9363,13 @@ steps:
             : 'WORKSPACE STATE: the workspace contains these paths (caches and vendor directories omitted). Read them before asking anything they already answer.\n' +
               join(steps.listWorkspace.result.entries.map(e, '- ' + e.path + (e.type == 'directory' ? '/' : '')), '\n')
         }]
+  # A specialist's run is reported part by part, its conversation and its
+  # reasoning included; the turn shows its `run_subagent` call and answer alone.
+  - name: own
+    invoke:
+      kind: Stream.FlatMap
+      values: !cel "item.type in ['subagent-start', 'subagent-part', 'subagent-finish'] ? [] : [item]"
+    inputs:
+      input: !cel "steps.ask.result.output"
 outputs:
-  output: !cel "steps.ask.result.output"
+  output: !cel "steps.own.result.output"

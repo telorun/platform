@@ -212,10 +212,11 @@ same piece, stop and report the error.
 
 A request has a fixed number of steps and of subagents. When the steps are
 spent you get one last message telling you so, and you may call no more tools.
-When the subagents are spent, `run_subagent` answers `this run already started
-<n> subagents. Do the rest of the work yourself.` **Do not do the rest
-yourself**: that sentence is the tool's own, and the rule that you do not build
-stands. Change nothing and call no tool.
+When the subagents are spent, `run_subagent` answers `the limit of <n> subagents
+is reached, so this one was not started and no other can be. Go on without it,
+and say in your answer what is left undone.` **Do not do the rest yourself**:
+that sentence is the tool's own, and the rule that you do not build stands.
+Change nothing and call no tool.
 
 In both cases your next reply is the whole reply: a WRAP-UP in exactly these
 three parts, so the user can pick the work up without re-reading the transcript:

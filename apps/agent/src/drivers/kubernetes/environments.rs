@@ -25,16 +25,18 @@ use tokio::sync::Notify;
 use tokio::time::{sleep, Instant};
 
 use super::api::Resource;
-use super::driver::VolumeStanding;
+use super::apply::Shown;
+use super::driver::{ClaimAt, Declared, VolumeStanding};
 use super::closure_store::{closure_init_container, token_secret};
 use super::connection_counter::{counter_container, status_port};
 use super::driver::{Gate, Kubernetes};
 use super::objects::{
-    claim_name, copies, copy_policies, environment_objects, namespace as namespace_object, scope_of_label, values_secret, volume_claims,
+    claim_name, copies, copy_policies, environment_objects, namespace as namespace_object, values_secret, volume_claims,
     volumes_init_container, ClaimMount, EnvironmentWorkload, Rendered, VolumeClaim, APP, CLAIM_OFFERING, STATE_ROOT,
 };
 use super::namespace_access::{Access, ROOT_CA};
-use super::offerings::{namespace_peers, ClaimedPort};
+use super::offerings::ClaimedPort;
+use super::places::{peers, Place};
 use super::pod_output::last_words;
 use super::pods::{container, deployment_of, instance_of, unschedulable, Pods};
 use super::routing::{health, object_routing, verdict, CertificateSource, Protocol, RoutedPort};
@@ -100,8 +102,10 @@ pub struct ClusterRun {
     /// that no setting changes a pod.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub accesses: BTreeMap<String, Access>,
-    /// The label its namespace and objects are named after, for life.
-    pub label: Option<String>,
+    /// Where its objects are and what they are called, for life; `None` while nothing of it was made and where it is
+    /// to be hangs on what its version asks for.
+    #[serde(rename = "label")]
+    pub place: Option<Place>,
 }
 
 /// The sidecar that counts the connections of a version's instances.
@@ -141,15 +145,20 @@ impl ClusterRun {
         word.map_or(Protocol::Http, |word| Protocol::of(word))
     }
 
-    /// What is kept of it while its volumes alone are: its label, and how what served was routed, since a move that
+    /// Where it is, or why nothing can be done there.
+    pub(super) fn placed(&self) -> Result<&Place, String> {
+        self.place.as_ref().ok_or_else(|| "where its objects are to be is not decided yet".to_owned())
+    }
+
+    /// What is kept of it while its volumes alone are: where they are, and how what served was routed, since a move that
     /// failed has the same deployment roll out here again.
-    fn left(&self, label: Option<String>) -> Self {
+    fn left(&self, place: Place) -> Self {
         let mut protocols = self.protocols.clone();
         if let Some(serving) = &self.serving {
             protocols.retain(|id, _| *id == serving.deployment.id);
             protocols.entry(serving.deployment.id.clone()).or_default();
         }
-        Self { label, protocols, ..Self::default() }
+        Self { place: Some(place), protocols, ..Self::default() }
     }
 
     fn give_up(&mut self) {
@@ -233,7 +242,7 @@ pub(super) fn no_room(claim: &Claim) -> Outcome {
         "{} instances of {} MiB and {} millicores{beside}, with room for one more while a version is replaced",
         claim.instances, claim.memory_mib, claim.cpu_millicores
     );
-    outcome(OutcomeCode::CapacityExceeded, "There is no room for this where the environment runs.", Some(detail))
+    outcome(OutcomeCode::CapacityExceeded, "There is no room for this where the app runs.", Some(detail))
 }
 
 /// How a route is made: the object its host is routed by, the cluster's proxy where a forward holds the host, or why
@@ -261,6 +270,8 @@ pub struct ClusterEnvironment {
     wake: Rc<Notify>,
     asked: Cell<u64>,
     view: RefCell<Option<EnvironmentView>>,
+    /// The stage its item named as it was looked for what is there of it already, where nothing was.
+    placed_by: RefCell<Option<Option<String>>>,
     pods: RefCell<Option<Rc<Pods>>>,
     /// Each route of the item's, by its index, with its host.
     routes: RefCell<Vec<(String, RouteSlot)>>,
@@ -269,6 +280,8 @@ pub struct ClusterEnvironment {
     pub(super) sleeping: Sleeping,
     /// The claimants its policies admit, as they were applied last; `None` before that.
     pub(super) admits: RefCell<Option<BTreeSet<String>>>,
+    /// Since when the version that rolls out waits for its stage's namespace to take it.
+    held: Cell<Option<Instant>>,
 }
 
 impl ClusterEnvironment {
@@ -280,10 +293,12 @@ impl ClusterEnvironment {
             wake: Rc::default(),
             asked: Cell::new(0),
             view: RefCell::default(),
+            placed_by: RefCell::default(),
             pods: RefCell::default(),
             routes: RefCell::default(),
             routed_since: RefCell::default(),
             admits: RefCell::default(),
+            held: Cell::default(),
             began: now(),
         })
     }
@@ -304,7 +319,8 @@ impl ClusterEnvironment {
 
     /// The addresses of its routes whose own route object the routing layer programmed.
     pub fn own_routed(&self) -> Vec<RouteAddress> {
-        let Some(namespace) = self.driver.namespace_of(&self.id) else { return Vec::new() };
+        let Some(place) = self.driver.place_of(&self.id) else { return Vec::new() };
+        let namespace = place.namespace(&self.driver.settings);
         let layer = &self.driver.layer;
         let slots = self.routes.borrow();
         slots
@@ -372,6 +388,10 @@ impl ClusterEnvironment {
         let Some(item) = holdings.environment(&self.id).await.map_err(unread)? else { return Ok(Next::Gone) };
         let run: Option<ClusterRun> = read_document(holdings.ledger(), Kind::Run, &self.id).await.map_err(unread)?;
         let mut run = run.unwrap_or_default();
+        // A record whose write was answered an error may be written all the same, and is gone by from here on.
+        if let Some(place) = &run.place {
+            self.driver.places.keep(&self.id, place);
+        }
         let before = run.clone();
         let present = match item {
             DesiredEnvironment::Absent(absent) => return self.absent(&run, absent.purge).await,
@@ -400,29 +420,43 @@ impl ClusterEnvironment {
                 holdings.forget_volume(&volume.volume_id).await.map_err(|error| error.to_string())?;
             }
         }
-        let named = holdings.environments.get(&self.id).and_then(|head| head.names).map(|names| names.label);
-        let label = run.label.clone().or(named);
-        let kept = match &label {
-            Some(label) => self.rest(label).await?,
-            None => false,
-        };
+        let mut run = run.clone();
+        if run.place.is_none() {
+            // One whose record is gone is in a namespace of its own, where that is there.
+            let named = holdings.environments.get(&self.id).and_then(|head| head.names).map(|names| Place::Own(names.label));
+            if let Some(own) = named {
+                run.place = self.driver.stands(&own.namespace(&self.driver.settings)).await?.then_some(own);
+            }
+        }
+        let kept = self.rest(None, &mut run).await?;
         self.driver.admission.borrow_mut().release(&self.id);
         self.hold_no_more();
-        self.admit_nobody(run).await?;
+        self.admit_nobody(&run).await?;
         self.driver.callers.forget(&self.id);
         self.driver.release_activator_ports(&self.id);
         self.pods.borrow_mut().take();
         *self.view.borrow_mut() = None;
         self.driver.note_offered(&self.id, None);
-        if kept {
-            // Its volumes outlive it: the label their namespace is named after is kept with them.
-            let left = run.left(label);
-            if *run != left {
-                self.keep(&left).await?;
+        match (kept, run.place.clone()) {
+            (true, Some(place)) => {
+                // Its volumes outlive it: where they are is kept with them.
+                let left = run.left(place.clone());
+                if run != left || self.driver.places.get(&self.id).is_none() {
+                    self.keep(&left).await?;
+                    self.driver.places.keep(&self.id, &place);
+                }
+                return Ok(Next::Idle);
             }
-            return Ok(Next::Idle);
+            (true, None) => return Ok(Next::Idle),
+            (_, Some(Place::Stage(stage))) => {
+                let place = Place::Stage(stage.clone());
+                self.driver.leave_stage_namespace(&self.id, &place, &stage).await?;
+            }
+            _ => {
+                holdings.ledger().remove(Kind::Run, &self.id).await.map_err(|error| error.to_string())?;
+                self.driver.places.remove(&self.id);
+            }
         }
-        holdings.ledger().remove(Kind::Run, &self.id).await.map_err(|error| error.to_string())?;
         Ok(Next::Gone)
     }
 
@@ -445,64 +479,170 @@ impl ClusterEnvironment {
     }
 
     /// Tells the driver where each volume's claim is and why one cannot be had, and has each copy tended.
-    fn stand(&self, label: &str, volumes: &[PresentVolume]) {
-        let namespace = self.driver.settings.app_namespace(label);
+    fn stand(&self, place: Option<&Place>, volumes: &[PresentVolume]) {
         let standings = volumes.iter().map(|volume| {
-            (volume.volume_id.clone(), VolumeStanding { namespace: namespace.clone(), refused: volume_refusal(volume) })
+            (volume.volume_id.clone(), VolumeStanding { at: self.claim_at(place, volume), refused: volume_refusal(volume) })
         });
         self.driver.stand(&self.id, standings.collect());
         self.driver.tend_copies(volumes);
     }
 
-    /// Nothing of it runs: everything of it goes but its namespace and the claims of its volumes, which outlive
-    /// every version, with what a copy's Job of them needs (the agent image's pull secrets, its policies). Whether
-    /// anything is kept.
-    async fn rest(&self, label: &str) -> Result<bool, String> {
+    fn claim_at(&self, place: Option<&Place>, volume: &PresentVolume) -> Option<ClaimAt> {
+        let at = |place: &Place| ClaimAt { namespace: place.namespace(&self.driver.settings), name: claim_name(place, &volume.volume_id) };
+        place.map(at)
+    }
+
+    /// Nothing of it runs: everything of it goes but the claims of its volumes, which outlive every version, and their
+    /// namespace, with what a copy's Job of them needs (the agent image's pull secrets, its policies). Whether any is
+    /// kept, or is to be. `environment` is its item where it is present, and its stage's namespace stays then too.
+    async fn rest(&self, environment: Option<&PresentEnvironment>, run: &mut ClusterRun) -> Result<bool, String> {
         let volumes = self.volumes().await?;
         let claims: Vec<VolumeClaim> = volumes.iter().filter(|volume| claimable(volume)).map(claim_of).collect();
         self.routes.borrow_mut().clear();
-        if claims.is_empty() {
-            self.stand(label, &volumes);
-            let forgotten = self.driver.applier.forget(&scope_of_label(label)).await;
-            forgotten.map_err(|error| format!("its objects are not removed: {}", error.why()))?;
+        let driver = &self.driver;
+        if let Some(environment) = environment.filter(|_| run.place.is_none() && !claims.is_empty()) {
+            self.place_claims(environment, run).await?;
+        }
+        let Some(place) = run.place.clone() else {
+            // Nothing of it was made, and its claims wait for a version that says where.
+            self.stand(None, &volumes);
+            return Ok(!claims.is_empty());
+        };
+        let forgets = claims.is_empty() && (place.in_stage().is_none() || environment.is_none());
+        if forgets {
+            self.stand(Some(&place), &volumes);
+            if place.in_stage().is_none() {
+                self.forget(&place).await?;
+            }
             return Ok(false);
         }
-        let driver = &self.driver;
-        let namespace = driver.settings.app_namespace(label);
+        let namespace = place.namespace(&driver.settings);
         let owner = driver.another_installs(&namespace).await;
         if let Some(why) = owner.map_err(|error| format!("{namespace} cannot be read: {}", error.why()))? {
             let taken = outcome(OutcomeCode::StorageUnavailable, "The volume's namespace is not this agent's.", Some(why.clone()));
             let standings = volumes.iter().map(|volume| {
                 let refused = volume_refusal(volume).unwrap_or_else(|| taken.clone());
-                (volume.volume_id.clone(), VolumeStanding { namespace: namespace.clone(), refused: Some(refused) })
+                (volume.volume_id.clone(), VolumeStanding { at: self.claim_at(Some(&place), volume), refused: Some(refused) })
             });
             driver.stand(&self.id, standings.collect());
             return Err(why);
         }
-        self.stand(label, &volumes);
-        let mut objects = vec![(Resource::namespaces(), namespace_object(&driver.settings, &namespace, &driver.machine, "environment", Some(&self.id)))];
-        objects.extend(volume_claims(&driver.settings, &namespace, &claims));
-        objects.extend(copies(&namespace, &driver.copied_into_applications()));
-        objects.extend(copy_policies(&namespace, &driver.agent_place()));
-        let wanted = driver.applier.want(&scope_of_label(label), &driver.application_kinds(), objects).await;
+        self.stand(Some(&place), &volumes);
+        let mut objects = Vec::new();
+        match place.in_stage() {
+            Some(stage) => driver.keep_stage_namespace(&self.id, stage, environment.map(|environment| &environment.names)).await?,
+            None => {
+                let own = namespace_object(&driver.settings, &namespace, &driver.machine, "environment", Some(&self.id));
+                objects.push((Resource::namespaces(), own));
+                objects.extend(copies(&namespace, &driver.copied_into_applications()));
+                objects.extend(copy_policies(&namespace, &driver.agent_place()));
+            }
+        }
+        if claims.is_empty() {
+            self.forget(&place).await?;
+            return Ok(false);
+        }
+        objects.extend(volume_claims(&driver.settings, &place, &claims));
+        let wanted = driver.applier.want(&place.scope(), &driver.application_kinds(), objects).await;
         wanted.map_err(|error| format!("its volumes' claims are not applied: {}", error.why()))?;
         Ok(true)
+    }
+
+    async fn forget(&self, place: &Place) -> Result<(), String> {
+        let forgotten = self.driver.applier.forget(&place.scope()).await;
+        forgotten.map(drop).map_err(|error| format!("its objects are not removed: {}", error.why()))
+    }
+
+    // ---- where it is
+
+    /// Decides where the claims of an app of which nothing runs are to be, by the version its item names. One without
+    /// a version, or whose version's contract is not had now, has none until the next look.
+    async fn place_claims(&self, environment: &PresentEnvironment, run: &mut ClusterRun) -> Result<(), String> {
+        let Some(deployment) = &environment.deployment else { return Ok(()) };
+        match self.driver.declared(&deployment.closure).await {
+            Ok(declared) => drop(self.driver.choose_place(&self.id, environment, run, Some(declared.access.is_some())).await?),
+            Err(why) => tracing::info!(environment = self.id, why, "where its volumes are to be is not known yet"),
+        }
+        Ok(())
+    }
+
+    /// Decides where a version that rolls out is to be, where nothing of its app was made yet, and waits while its
+    /// stage's namespace cannot take it: it is still being removed, or the Secrets it is given copies of are not read.
+    /// The wait is as long as the version is given to start, at most, and its start counts from when the wait is over.
+    /// `running` is what serves and runs meanwhile, which only a namespace that goes cannot keep.
+    async fn place_rolling(
+        &self,
+        environment: &PresentEnvironment,
+        run: &mut ClusterRun,
+        rolling: &Version,
+        running: Option<&Version>,
+    ) -> Result<Option<Next>, Failure> {
+        if run.place.is_none() {
+            let declared = self.supplied(rolling).await?;
+            self.driver.choose_place(&self.id, environment, run, Some(declared.access.is_some())).await?;
+        }
+        let Some(stage) = run.placed()?.in_stage() else { return Ok(None) };
+        let going = self.driver.is_going(stage).await?;
+        let why = match going {
+            true => Some(format!("the namespace {} is still being deleted", stage.namespace)),
+            false => self.driver.places.awaits_copies(),
+        };
+        let held = self.held.take();
+        let Some(why) = why else {
+            if let Some(rolling) = run.rolling.as_mut().filter(|_| held.is_some()) {
+                rolling.since = now();
+            }
+            return Ok(None);
+        };
+        let held = held.unwrap_or_else(Instant::now);
+        self.held.set(Some(held));
+        let within = Duration::from_secs(rolling.deployment.timeouts.start_seconds) + HEALTHY_FOR;
+        let Some(left) = within.checked_sub(held.elapsed()) else {
+            return Err(failed(OutcomeCode::RolloutTimeout, "No instance became healthy in time.", why));
+        };
+        tracing::info!(environment = self.id, why, "it waits for its stage's namespace");
+        if let Some(rolling) = &mut run.rolling {
+            rolling.since = now();
+        }
+        if let Some(running) = running.filter(|_| !going) {
+            self.want(run, running, run.admitted, None).await?;
+        }
+        // What ends the wait wakes it: the watch of namespaces, or the read of the Secrets.
+        Ok(Some(Next::After(left)))
+    }
+
+    /// Has the version's closure in the store; what its contract says.
+    async fn supplied(&self, rolling: &Version) -> Result<Rc<Declared>, Failure> {
+        let driver = &self.driver;
+        let (session, holdings) = (driver.session()?, driver.holdings()?);
+        let had = driver.closures.ensure(&session.control_plane, holdings.ledger(), &rolling.deployment.closure).await;
+        match had {
+            Ok(()) => {}
+            Err(Supply::Unavailable(why)) if now().saturating_sub(rolling.since) < millis(FETCH_WITHIN) => {
+                return Err(Failure::Stopped(why));
+            }
+            Err(error) => return Err(failed(OutcomeCode::ApplyFailed, PUT_IN_PLACE, error.why())),
+        }
+        Ok(driver.declared(&rolling.deployment.closure).await?)
     }
 
     // ---- there
 
     async fn present(&self, environment: &PresentEnvironment, run: &mut ClusterRun) -> Result<Next, String> {
-        let label = run.label.get_or_insert_with(|| environment.names.label.clone()).clone();
         self.choose(environment, run);
         self.leave(environment, run);
-        self.withdraw(environment, run, &label).await?;
+        if run.place.is_none() && *self.placed_by.borrow() != Some(environment.stage_id.clone()) {
+            self.driver.choose_place(&self.id, environment, run, None).await?;
+            *self.placed_by.borrow_mut() = Some(environment.stage_id.clone());
+        }
+        self.withdraw(environment, run).await?;
         if let Some(serving) = run.serving.clone().filter(|serving| !run.network_ports.contains_key(&serving.deployment.id)) {
             self.note_network_ports(run, &serving).await?;
         }
         self.keep_offered_ports(environment, run).await?;
         let turn = self.turn(environment, run).await?;
         match (turn, run.serving.clone()) {
-            (Turn::Suspended, _) => return self.suspend(environment, run, &label).await,
+            (Turn::Suspended, _) => return self.suspend(environment, run).await,
             (Turn::Stops, Some(serving)) => return self.stop(environment, run, &serving).await,
             (Turn::Sleeps(again), Some(serving)) => return self.sleep_on(environment, run, &serving, again).await,
             (Turn::Starts, Some(serving)) => return self.start_for_connections(environment, run, &serving).await,
@@ -515,18 +655,19 @@ impl ClusterEnvironment {
                 Err(Failure::Final(outcome)) => self.fail(environment, run, outcome).await,
             };
         }
-        self.serve(environment, run, &label).await
+        self.serve(environment, run).await
     }
 
     /// Watches the pods of its namespace, once that is set up: made, then the agent's binding, then its watches.
-    fn watch_pods(&self, namespace: &str) {
+    fn watch_pods(&self, place: &Place) {
         let mut pods = self.pods.borrow_mut();
+        let driver = &self.driver;
+        let namespace = place.namespace(&driver.settings);
         if pods.as_ref().is_some_and(|pods| pods.namespace() == namespace) {
             return;
         }
-        let driver = &self.driver;
         let (watches, bindings) = (&driver.watches, Rc::clone(&driver.bindings));
-        *pods = Some(Pods::watch(Rc::clone(&driver.cluster), watches, bindings, namespace, &driver.machine, Rc::clone(&self.wake)));
+        *pods = Some(Pods::watch(Rc::clone(&driver.cluster), watches, bindings, &namespace, place.pods_of(&driver.machine), Rc::clone(&self.wake)));
     }
 
     /// Which version is wanted, as a machine decides it.
@@ -556,6 +697,7 @@ impl ClusterEnvironment {
             return;
         }
         run.give_up();
+        self.held.set(None);
         let at = now();
         run.rolling = Some(Version { deployment: wanted.clone(), since: at });
         run.last = Some(ObservedDeployment {
@@ -610,7 +752,7 @@ impl ClusterEnvironment {
         Ok(Next::Now)
     }
 
-    async fn suspend(&self, environment: &PresentEnvironment, run: &mut ClusterRun, label: &str) -> Result<Next, String> {
+    async fn suspend(&self, environment: &PresentEnvironment, run: &mut ClusterRun) -> Result<Next, String> {
         if run.rolling.is_some() {
             run.give_up();
             run.last = run.last.take().filter(|last| last.finished_at.is_some());
@@ -627,7 +769,7 @@ impl ClusterEnvironment {
                 Failure::Final(outcome) => outcome.detail.unwrap_or(outcome.message),
             })?,
             None => {
-                self.rest(label).await?;
+                self.rest(Some(environment), run).await?;
                 self.admit_to_activator(environment, run).await?;
             }
         }
@@ -635,10 +777,10 @@ impl ClusterEnvironment {
         Ok(Next::Idle)
     }
 
-    async fn serve(&self, environment: &PresentEnvironment, run: &mut ClusterRun, label: &str) -> Result<Next, String> {
+    async fn serve(&self, environment: &PresentEnvironment, run: &mut ClusterRun) -> Result<Next, String> {
         let Some(serving) = run.serving.clone() else {
             // What a first rollout that failed left goes.
-            self.rest(label).await?;
+            self.rest(Some(environment), run).await?;
             self.admit_to_activator(environment, run).await?;
             return Ok(Next::Idle);
         };
@@ -705,6 +847,11 @@ impl ClusterEnvironment {
             }
             let volumes = self.volumes().await?;
             self.admissible(environment, run, &rolling, wanted, &volumes)?;
+            // One that sleeps was kept as it was put to rest.
+            let running = run.serving.clone().filter(|_| !asleep);
+            if let Some(next) = self.place_rolling(environment, run, &rolling, running.as_ref()).await? {
+                return Ok(next);
+            }
             // While its volume is still being received, or an offering it claims from does not admit it yet, what runs
             // goes on; the copy wakes it once it verified, and the offering's environment once it admits it.
             let waits = match self.driver.waits_for_copy(&rolling.deployment).await? {
@@ -712,10 +859,9 @@ impl ClusterEnvironment {
                 false => self.waits_to_be_admitted(&rolling)?.map(Next::After),
             };
             if let Some(next) = waits {
-                let label = run.label.clone().unwrap_or_default();
                 match run.serving.clone() {
                     Some(serving) => self.want(run, &serving, if asleep { 0 } else { run.admitted }, None).await?,
-                    None => drop(self.rest(&label).await?),
+                    None => drop(self.rest(Some(environment), run).await?),
                 }
                 return Ok(next);
             }
@@ -737,7 +883,7 @@ impl ClusterEnvironment {
         };
         self.want(run, &rolling, wanted, serving.as_ref()).await?;
         let of_it = |pod: &Value| deployment_of(pod) == Some(rolling.deployment.id.as_str());
-        if let Some(failure) = self.failed_pod(&self.namespace(run), &rolling.deployment.id, of_it, None).await {
+        if let Some(failure) = self.failed_pod(run.placed()?, &rolling.deployment.id, of_it, None).await {
             return Err(Failure::Final(failure));
         }
         match self.progress(run, &rolling, wanted) {
@@ -801,7 +947,7 @@ impl ClusterEnvironment {
         }
         let (_, refused) = routed_ports(environment, deployment, run);
         if let Some((_, why)) = refused.iter().find(|(at, _)| environment.routes[*at].r#use == RouteUse::Address) {
-            let message = "The addresses of this environment could not be routed.";
+            let message = "The addresses of the app in this stage could not be routed.";
             return Err(failed(OutcomeCode::RoutingUnavailable, message, why.clone()));
         }
         self.admit(run, rolling, wanted)
@@ -824,19 +970,10 @@ impl ClusterEnvironment {
     /// namespace pinned.
     async fn materials(&self, environment: &PresentEnvironment, run: &mut ClusterRun, rolling: &Version) -> Result<(), Failure> {
         let driver = &self.driver;
-        let (session, holdings) = (driver.session()?, driver.holdings()?);
-        let had = driver.closures.ensure(&session.control_plane, holdings.ledger(), &rolling.deployment.closure).await;
-        match had {
-            Ok(()) => {}
-            Err(Supply::Unavailable(why)) if now().saturating_sub(rolling.since) < millis(FETCH_WITHIN) => {
-                return Err(Failure::Stopped(why));
-            }
-            Err(error) => return Err(failed(OutcomeCode::ApplyFailed, PUT_IN_PLACE, error.why())),
-        }
+        let declared = self.supplied(rolling).await?;
         run.closure_images.entry(rolling.deployment.id.clone()).or_insert_with(|| driver.agent_image().to_owned());
         self.pin_counter(run, rolling).await?;
         self.note_network_ports(run, rolling).await?;
-        let declared = driver.declared(&rolling.deployment.closure).await?;
         run.protocols.entry(rolling.deployment.id.clone()).or_insert_with(|| declared.protocols.clone());
         self.pin_access(environment, run, rolling, declared.access.as_ref()).await
     }
@@ -847,24 +984,27 @@ impl ClusterEnvironment {
         if !matches!(self.driver.gate(), Gate::Passed(_)) {
             return Ok(());
         }
-        let label = run.label.clone().unwrap_or_default();
-        let namespace = self.driver.settings.app_namespace(&label);
+        let place = run.placed()?;
+        let namespace = place.namespace(&self.driver.settings);
         let owner = self.driver.another_installs(&namespace).await;
         let owner = owner.map_err(|error| Failure::Stopped(format!("{namespace} cannot be read: {}", error.why())))?;
         if let Some(why) = owner {
             return Err(failed(OutcomeCode::ApplyFailed, PUT_IN_PLACE, why));
         }
         let claimants = self.driver.claimants_of(&self.id)?;
-        let namespaces: Vec<String> = claimants.values().cloned().collect();
+        let places: Vec<Place> = claimants.values().cloned().collect();
         let holdings = self.driver.holdings()?;
         let Some(DesiredEnvironment::Present(environment)) = holdings.environment(&self.id).await.map_err(|error| error.to_string())? else {
             return Err(Failure::Stopped("it is asked for no more".to_owned()));
         };
+        if let Some(stage) = place.in_stage() {
+            self.driver.keep_stage_namespace(&self.id, stage, Some(&environment.names)).await?;
+        }
         let to_activator = self.admit_to_activator(&environment, run).await;
-        let (scope, objects, slots) = self.render(&environment, run, &label, version, replicas, beside, &namespaces).await?;
-        let wanted = self.driver.applier.want(&scope, &self.driver.application_kinds(), objects).await;
+        let (objects, slots) = self.render(&environment, run, place, version, replicas, beside, &places).await?;
+        let wanted = self.driver.applier.want(&place.scope(), &self.driver.application_kinds(), objects).await;
         wanted.map_err(|error| Failure::Stopped(format!("its objects are not applied: {}", error.why())))?;
-        self.watch_pods(&self.driver.settings.app_namespace(&label));
+        self.watch_pods(place);
         self.admitted(claimants.into_keys().collect(), to_activator);
         let mut since = self.routed_since.borrow_mut();
         for host in slots.iter().filter_map(|(host, slot)| matches!(slot, RouteSlot::Object { .. }).then_some(host)) {
@@ -874,33 +1014,33 @@ impl ClusterEnvironment {
         Ok(())
     }
 
-    /// Everything the environment is in the cluster while `version` runs, with `claimants` the namespaces its offering's
+    /// Everything the environment is in the cluster while `version` runs, with `claimants` those its offering's
     /// policies admit, and how each of its routes is made.
     async fn render(
         &self,
         environment: &PresentEnvironment,
         run: &ClusterRun,
-        label: &str,
+        place: &Place,
         version: &Version,
         replicas: u32,
         beside: Option<&Version>,
-        claimants: &[String],
-    ) -> Result<(String, Vec<(Resource, Value)>, Vec<(String, RouteSlot)>), Failure> {
+        claimants: &[Place],
+    ) -> Result<(Vec<(Resource, Value)>, Vec<(String, RouteSlot)>), Failure> {
         let driver = &self.driver;
         let deployment = &version.deployment;
-        let namespace = driver.settings.app_namespace(label);
+        let namespace = place.namespace(&driver.settings);
         let refused = |detail: String| failed(OutcomeCode::ApplyFailed, PUT_IN_PLACE, detail);
         let image = driver.runtime_image(&deployment.runtime).ok_or_else(|| refused("its runtime is had in no form this target runs".to_owned()))?;
         let values = self.values(deployment).map_err(refused)?;
         let closure_image = run.closure_images.get(&deployment.id).cloned().unwrap_or_else(|| driver.agent_image().to_owned());
         let digest = &deployment.closure.digest;
-        let (token_name, token) = token_secret(&namespace, digest, &driver.closures.store.token(digest));
+        let (token_name, token) = token_secret(place, &namespace, digest, &driver.closures.store.token(digest));
         let volumes = self.volumes().await?;
-        self.stand(label, &volumes);
+        self.stand(Some(place), &volumes);
         let claims: Vec<ClaimMount> = deployment
             .mounts
             .iter()
-            .map(|mount| ClaimMount { claim: claim_name(&mount.volume_id), at: mount.at.clone() })
+            .map(|mount| ClaimMount { claim: claim_name(place, &mount.volume_id), at: mount.at.clone() })
             .collect();
         let kept: Vec<VolumeClaim> = volumes.iter().filter(|volume| claimable(volume)).map(claim_of).collect();
         let mut init = vec![closure_init_container(&closure_image, driver.closures.store.read_base(), digest, &token_name)];
@@ -926,7 +1066,7 @@ impl ClusterEnvironment {
         let claimed_from = driver.claimed_from(&self.id)?;
         let mut egress = Vec::new();
         if !claimed_from.is_empty() {
-            egress.push(json!({ "to": namespace_peers(&claimed_from) }));
+            egress.push(json!({ "to": peers(&driver.settings, &claimed_from) }));
             egress.extend(driver.to_activator());
         }
         egress.extend(granted.iter().map(|granted| granted.egress.clone()));
@@ -939,7 +1079,7 @@ impl ClusterEnvironment {
             &driver.machine,
             &EnvironmentWorkload {
                 environment_id: &self.id,
-                names: &environment.names,
+                place,
                 deployment_id: &deployment.id,
                 image: &image,
                 arguments: &arguments,
@@ -965,19 +1105,19 @@ impl ClusterEnvironment {
                 activator: activator.as_ref(),
             },
         );
-        let Rendered { namespace, scope, mut objects, refused: unrouted } = rendered;
+        let Rendered { mut objects, refused: unrouted } = rendered;
         objects.push((Resource::secrets(), token));
         objects.extend(granted.into_iter().flat_map(|granted| granted.objects));
         if environment.need_offering_id.is_some() {
-            let policy = run.offering_policy(&namespace, &versions, &driver.agent_place(), claimants);
+            let policy = run.offering_policy(place, &driver.settings, &versions, &driver.agent_place(), claimants);
             objects.push((Resource::network_policies(), policy));
         }
         if let Some(beside) = beside.filter(|beside| beside.deployment.id != deployment.id) {
             // What a pod of it reads if it starts again before it is replaced.
             let values = self.values(&beside.deployment).map_err(refused)?;
-            objects.push((Resource::secrets(), values_secret(&namespace, &beside.deployment.id, &values).1));
+            objects.push((Resource::secrets(), values_secret(place, &namespace, &beside.deployment.id, &values).1));
             let digest = &beside.deployment.closure.digest;
-            objects.push((Resource::secrets(), token_secret(&namespace, digest, &driver.closures.store.token(digest)).1));
+            objects.push((Resource::secrets(), token_secret(place, &namespace, digest, &driver.closures.store.token(digest)).1));
         }
         for (host, why) in unrouted {
             if let Some(at) = environment.routes.iter().position(|route| host_of(route) == Some(host.as_str())) {
@@ -999,7 +1139,7 @@ impl ClusterEnvironment {
                 (host, slot)
             })
             .collect();
-        Ok((scope, objects, slots))
+        Ok((objects, slots))
     }
 
     /// An instance's whole environment, its sealed values opened.
@@ -1051,7 +1191,7 @@ impl ClusterEnvironment {
     /// its version, and its log with it. `told` is the failure known already, which is not read again.
     pub(super) async fn failed_pod(
         &self,
-        namespace: &str,
+        place: &Place,
         deployment_id: &str,
         of_it: impl Fn(&Value) -> bool,
         told: Option<&Outcome>,
@@ -1069,17 +1209,22 @@ impl ClusterEnvironment {
         let said = match app_ended(pod).and_then(said_of) {
             // Before it is cut, so that no part of a secret is left at the end.
             Some(said) => Some(redactor.redact(said).to_string()),
-            None => last_words(&self.driver, namespace, pod, &redactor).await,
+            None => last_words(&self.driver, place, pod, &redactor).await,
         };
         Some(outcome(OutcomeCode::RolloutFailed, failure.message, said))
+    }
+
+    /// The workload of a deployment of its, as the watch last showed it.
+    pub(super) fn shown_workload(&self, run: &ClusterRun, deployment: &Deployment) -> Option<Shown> {
+        let place = run.place.as_ref()?;
+        let resource = if alone(deployment) { Resource::stateful_sets() } else { Resource::deployments() };
+        self.driver.applier.shown(&resource, Some(&place.namespace(&self.driver.settings)), &place.app())
     }
 
     /// How the rollout of `version` stands, by its workload's status; none of its pods failed.
     fn progress(&self, run: &ClusterRun, version: &Version, wanted: u32) -> Progress {
         let deployment = &version.deployment;
-        let namespace = self.driver.settings.app_namespace(run.label.as_deref().unwrap_or_default());
-        let resource = if alone(deployment) { Resource::stateful_sets() } else { Resource::deployments() };
-        let Some(shown) = self.driver.applier.shown(&resource, Some(&namespace), APP) else { return Progress::Pending };
+        let Some(shown) = self.shown_workload(run, deployment) else { return Progress::Pending };
         let status = &shown.status;
         let count = |name: &str| status[name].as_u64().unwrap_or(0);
         let caught_up = shown.generation.is_some_and(|generation| count("observedGeneration") >= generation);
@@ -1119,7 +1264,8 @@ impl ClusterEnvironment {
 
     fn show(&self, environment: &PresentEnvironment, run: &ClusterRun) {
         let pods = self.pods();
-        let mut instances: Vec<Instance> = pods.iter().map(instance_of).collect();
+        let place = run.place.as_ref();
+        let mut instances: Vec<Instance> = place.map(|place| pods.iter().map(|pod| instance_of(place, pod)).collect()).unwrap_or_default();
         instances.sort_by(|a, b| a.label.cmp(&b.label));
         instances.truncate(INSTANCES);
         let serving = run.serving.as_ref();
@@ -1148,7 +1294,7 @@ impl ClusterEnvironment {
             }
             let stuck = pods.iter().filter(|pod| deployment_of(pod) == Some(version.deployment.id.as_str()));
             stuck.into_iter().find_map(unschedulable).map(|why| {
-                outcome(OutcomeCode::CapacityExceeded, "There is no room for this where the environment runs.", Some(why))
+                outcome(OutcomeCode::CapacityExceeded, "There is no room for this where the app runs.", Some(why))
             })
         });
         // Asleep, it lacks nothing it is asked for but what its last start could not do.
@@ -1187,7 +1333,7 @@ impl ClusterEnvironment {
     /// Each route as its layer took it: apart from whether the application answers.
     fn observed_routes(&self, environment: &PresentEnvironment, run: &ClusterRun) -> Vec<ObservedRoute> {
         let slots = self.routes.borrow();
-        let namespace = run.label.as_ref().map(|label| self.driver.settings.app_namespace(label));
+        let namespace = run.place.as_ref().map(|place| place.namespace(&self.driver.settings));
         let checked_at = this_instant();
         environment
             .routes
